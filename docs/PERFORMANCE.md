@@ -44,3 +44,20 @@ Small commands (median of 15): `decant --version` 2 ms (brew 18), `decant list` 
 1. Overlap the next download with the current extract and keg (the pipeline is serial today); measure again with `[bench]`.
 2. Add the warm mode for zerobrew and nanobrew when their reset can be driven without guessing, and 100 formulae as in zerobrew's table.
 3. Report the `time:` phases of `sample` runs, to see which formula is slow and why.
+
+## What the fsyncs cost (run 52336048336, same runner type, a second draw)
+
+decant syncs every file and directory it publishes (ADR-0010). The extra column runs the same binary under `eatmydata`, which makes `fsync` a no-op. It is an upper bound on what relaxing durability could buy, not a proposal.
+
+| formula | decant | decant, fsync off | nanobrew | zerobrew | brew |
+|---|---:|---:|---:|---:|---:|
+| tree cold | 224 | 160 | 288 | 862 | 2 595 |
+| jq cold | 416 | 312 | 318 | 761 | 4 129 |
+| wget cold | 5 575 | 2 716 | 3 445 | 6 603 | 34 418 |
+| git cold | 6 251 | 2 825 | 3 342 | 7 728 | 66 773 |
+
+Phases of the last cold `git` (ms): with fsync `download 1155, verify 27, extract 2208, keg 2043`; without `download 987, verify 28, extract 448, keg 1472`.
+
+- **Half of the cold time of a large install is fsync** (`wget` 5 575 to 2 716 ms, `git` 6 251 to 2 825). Extract falls by 80 %, keg by 28 %. Without it decant is ahead of nanobrew (2.8 against 3.3 s on `git`).
+- **The keg phase is still 1.5 s without fsync.** What is in it (hard links, relocated copies, link creation, the state file) has not been profiled.
+- **Noise**: the same decant `git` cold took 4 580 ms in the previous run and 6 251 ms in this one. Differences under about 35 % between runs are not findings; the 2x of the fsync column is.
