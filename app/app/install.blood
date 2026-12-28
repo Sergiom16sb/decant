@@ -4,8 +4,7 @@ namespace decant.app
 //   stage     materialize the keg from its store entry, record it unlinked
 //   link      symlinks and ledger in one transaction
 //   uninstall ledger and row first, files after
-//   switch    check the new links against the ledger first, then unlink the old keg, then link the new
-//             one; if linking the new one fails the old one is linked again.
+//   switch    check the new links against the ledger first, then unlink the old keg and link the new
 
 @derive(Eq, Show)
 pub enum InstallError {
@@ -122,8 +121,8 @@ fn remove_empty_parent(prefix: str, name: str) needs { std.sys.Fs } fails { std.
     if std.sys.Fs.exists(dir)? && std.sys.Fs.list(dir)?.len() == 0 { std.sys.Fs.remove_tree(dir)? }
 }
 
-/// Make `version` the linked version of `name`. The new links are checked before anything changes;
-/// the old keg is unlinked, the new one linked, and if that fails the old one is linked again.
+/// Make `version` the linked version of `name`: the new links are checked first, then the old keg is
+/// unlinked and the new one linked in one transaction.
 /// A keg whose Cellar directory is gone is rebuilt from its store entry first (no network).
 pub fn switch_to(mut db: decant.db.State, prefix: str, name: decant.core.ValidName, version: decant.core.PkgVersion) needs { std.sys.Fs } fails { InstallError } {
     let known = decant.db.kegs_named(mut db, name) catch { e => { fail db_fail(e) } }
@@ -133,22 +132,5 @@ pub fn switch_to(mut db: decant.db.State, prefix: str, name: decant.core.ValidNa
     decant.store.materialize(prefix, entry, name, version) catch { e => { fail InstallError.Cellar { why: e } } }
     let current: Option<decant.core.Keg> = .None
     for k in known { if k.state == decant.core.KegState.Linked { current = .Some(k.clone()) } }
-    let ignore: Option<i64> = match current.clone() { .Some(c) => .Some(c.id), .None => .None }
-    let bad = link_conflicts(mut db, prefix, target, ignore) catch { e => { fail from_link(e) } }
-    if bad.len() > 0 { fail InstallError.Link { why: LinkError.Conflicts { paths: bad } } }
-    match current.clone() {
-        .Some(c) => { let _ = unlink_keg(mut db, prefix, c) catch { e => { fail from_link(e) } } },
-        .None => {},
-    }
-    let outcome: Result<Linked, LinkError> = try { .Ok(link_keg(mut db, prefix, target)?) } catch { e => .Err(e) }
-    match outcome {
-        .Ok(_) => {},
-        .Err(e) => {
-            match current {
-                .Some(c) => { try { let _ = link_keg(mut db, prefix, c)? } catch { x => { let _ = dbg("could not relink the previous keg") } } },
-                .None => {},
-            }
-            fail from_link(e)
-        },
-    }
+    let _ = relink(mut db, prefix, target, current) catch { e => { fail from_link(e) } }
 }

@@ -1,0 +1,359 @@
+namespace decant.app
+
+// Crash sweeps over install, uninstall and version switch (ADR-0010, ADR-0013). Each runs the
+// operation once to count its filesystem edges, then again with the disk cut before and after every
+// edge and with 16 power-loss seeds, and calls `verify` on what survived. After a crash the rule
+// is: open the state file, run `doctor`, and what is left is the old state or the new one, never a
+// mix; then repeating the operation reaches the new state.
+
+const V1: str = "1.0"
+const V2: str = "2.0"
+
+fn entry_durable(digest: str, version: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = "${PREFIX}/store/${std.text.repeat(digest, 64)}/hello/${version}"
+    std.sys.Fs.make_dir_all("${root}/bin")?
+    std.sys.Fs.write_durable("${root}/bin/hello", std.bytes.of_str(content), std.os.SyncMode.Stable)?
+    std.sys.Fs.make_dir_all("${root}/share/doc")?
+    std.sys.Fs.write_durable("${root}/share/doc/README", std.bytes.of_str(content), std.os.SyncMode.Stable)?
+    decant.store.sync_tree(root)?
+}
+
+fn invalid(what: str) -> std.sys.IoError { std.sys.IoError { kind: std.sys.IoKind.Invalid, path: what.clone() } }
+
+/// The state file, or `None` when the engine refuses: after a cut that is the crash, not a bug.
+fn opened() -> Option<decant.db.State> needs { std.sys.Fs } {
+    try { .Some(decant.db.open_state(DB)?) } catch {
+        decant.db.DbError.Sql { .. } => .None,
+        decant.db.DbError.Constraint => .None,
+        decant.db.DbError.TooNew { .. } => .None,
+        decant.db.DbError.Corrupt { .. } => .None,
+    }
+}
+
+/// The state as one line: the keg rows and the ledger paths. `None` if the engine refuses.
+fn snapshot(mut db: decant.db.State) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let ks: Vec<str> = []
+        for k in decant.db.all_kegs(mut db)? { ks.push("${k.name.token()} ${k.version.raw()} ${k.state.text()}") }
+        ks.sort()
+        let ls = decant.db.all_link_paths(mut db)?
+        ls.sort()
+        .Some("${std.text.join(ks, ",")} | ${std.text.join(ls, ",")}")
+    } catch {
+        decant.db.DbError.Sql { .. } => .None,
+        decant.db.DbError.Constraint => .None,
+        decant.db.DbError.TooNew { .. } => .None,
+        decant.db.DbError.Corrupt { .. } => .None,
+    }
+}
+
+fn is(got: Option<str>, want: str) -> bool { match got { .Some(s) => s == want, .None => false } }
+
+const EMPTY: str = " | "
+/// A keg that is in the Cellar and the ledger but not linked: where an install stops between its two
+/// commits (`stage_keg`, then `link_keg`). A coherent state, not a damaged one; the retry links it.
+fn staged(v: str) -> str { "hello ${v} unlinked | " }
+fn installed(v: str) -> str { "hello ${v} linked | bin/hello,opt/hello,share/doc/README" }
+
+fn only_unknown_dirs(fs: Vec<Finding>) -> bool {
+    for f in fs { match f { Finding.KegDirUnknown { path } => {}, _ => { return false } } }
+    true
+}
+
+/// Every symlink under the link directories whose text points into the Cellar, by an independent walk
+/// (not `doctor`'s), relative to the prefix, sorted.
+fn cellar_links(rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let full = "${PREFIX}/${rel}"
+    let there: Result<bool, std.sys.IoError> = try { .Ok(std.sys.Fs.exists(full)?) } catch { std.sys.IoError { .. } => .Ok(false) }
+    match there { .Ok(true) => {}, _ => { return } }
+    let entries: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try { .Ok(std.sys.Fs.list(full)?) } catch { std.sys.IoError { .. } => .Ok([]) }
+    match entries {
+        .Err(_) => {},
+        .Ok(es) => {
+            for e in es {
+                let p = "${rel}/${e.name}"
+                if e.kind == std.sys.FileKind.Dir { cellar_links(p, mut out) }
+                else if e.kind == std.sys.FileKind.Symlink {
+                    let text: Result<str, std.sys.IoError> = try { .Ok(std.sys.Fs.read_link("${PREFIX}/${p}")?) } catch { std.sys.IoError { .. } => .Ok("") }
+                    match text { .Ok(t) => { if t.contains("Cellar/") { out.push(p) } }, .Err(_) => {} }
+                }
+            }
+        },
+    }
+}
+
+/// Do the symlinks on disk and the ledger name the same paths?
+fn disk_matches_ledger(mut db: decant.db.State) -> bool needs { std.sys.Fs } {
+    let disk: Vec<str> = []
+    for top in decant.core.link_dirs() { cellar_links(top, mut disk) }
+    cellar_links("opt", mut disk)
+    disk.sort()
+    let ledger: Vec<str> = try { decant.db.all_link_paths(mut db)? } catch {
+        decant.db.DbError.Sql { .. } => [],
+        decant.db.DbError.Constraint => [],
+        decant.db.DbError.TooNew { .. } => [],
+        decant.db.DbError.Corrupt { .. } => [],
+    }
+    ledger.sort()
+    disk == ledger
+}
+
+/// `doctor` over an open state file; `Some(snapshot)` if it leaves nothing but unknown keg
+/// directories.
+fn recovered_in(mut db: decant.db.State) -> Option<str> needs { std.sys.Fs } {
+    let verdict: Option<bool> = try {
+        let fixed = repair(mut db, PREFIX, diagnose(mut db, PREFIX)?)?
+        .Some(only_unknown_dirs(fixed.left) && only_unknown_dirs(diagnose(mut db, PREFIX)?))
+    } catch {
+        DoctorError.Db { .. } => .None,
+        DoctorError.Io { .. } => .None,
+    }
+    match verdict { .Some(true) => { if disk_matches_ledger(mut db) { snapshot(mut db) } else { .None } }, _ => .None }
+}
+
+/// What a crashed disk holds after `doctor`, or `None` if the state file cannot be opened or
+/// `doctor` leaves anything but unknown keg directories.
+fn recovered() -> Option<str> needs { std.sys.Fs } {
+    match opened() {
+        .None => .None,
+        .Some(db) => {
+            defer db.close()
+            recovered_in(mut db)
+        },
+    }
+}
+
+fn in_states(got: Option<str>, allowed: Vec<str>) -> bool {
+    match got {
+        .Some(s) => {
+            for a in allowed { if a == s { return true } }
+            false
+        },
+        .None => false,
+    }
+}
+
+fn make_db() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${PREFIX}/db")?
+    match opened() { .Some(db) => { db.close() }, .None => { fail invalid("open state") } }
+}
+
+/// Run `body` against the state file; the cut shows up as an error from the engine, which is the
+/// crash, so a refusal to open ends the run quietly.
+fn with_db(body: |mut decant.db.State| -> bool from { body }) needs { std.sys.Fs } {
+    match opened() {
+        .None => {},
+        .Some(db) => {
+            defer db.close()
+            let _ = body(mut db)
+        },
+    }
+}
+
+/// The arguments of the operations under test, parsed once.
+struct Pkg { digest: decant.core.Digest64, name: decant.core.ValidName, version: decant.core.PkgVersion }
+
+fn pkg(digest: str, version: str) -> Pkg fails { std.sys.IoError } {
+    let d = dg(digest) catch { e => { fail invalid("digest") } }
+    let n = nm("hello") catch { e => { fail invalid("name") } }
+    let v = ver(version) catch { e => { fail invalid("version") } }
+    Pkg { digest: d, name: n, version: v }
+}
+
+/// Does the operation succeed? Any refusal is a `false`: after the cut every call fails.
+fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
+    try { let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, no_deps(), 1)?; true } catch {
+        InstallError.Link { .. } => false,
+        InstallError.Cellar { .. } => false,
+        InstallError.Db { .. } => false,
+        InstallError.Io { .. } => false,
+        InstallError.HasDependents { .. } => false,
+        InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.NoSuchKeg { .. } => false,
+    }
+}
+
+fn stage_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
+    try { let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, no_deps(), 2)?; true } catch {
+        InstallError.Link { .. } => false,
+        InstallError.Cellar { .. } => false,
+        InstallError.Db { .. } => false,
+        InstallError.Io { .. } => false,
+        InstallError.HasDependents { .. } => false,
+        InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.NoSuchKeg { .. } => false,
+    }
+}
+
+fn setup_install(p: Pkg) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match opened() {
+        .None => { fail invalid("open state") },
+        .Some(db) => {
+            defer db.close()
+            if !install_once(mut db, p) { fail invalid("install in setup") }
+        },
+    }
+}
+
+// ---- install ---------------------------------------------------------------------------
+
+layer InstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
+    fn setup() fails { std.sys.IoError } { entry_durable("a", V1, "v1")?; make_db()? }
+    fn run() fails { std.sys.IoError } {
+        let p = pkg("a", V1)?
+        with_db(|mut db| install_once(mut db, p.clone()))
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        if !in_states(recovered(), [EMPTY, staged(V1), installed(V1)]) { return false }
+        // retry: the same install reaches the new state
+        let p = pkg("a", V1)?
+        match opened() {
+            .None => false,
+            .Some(db) => {
+                defer db.close()
+                install_once(mut db, p) && is(snapshot(mut db), installed(V1))
+            },
+        }
+    }
+}
+
+test "crash sweep: install is absent, staged or complete at every cut, and a retry completes it" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, InstallTarget } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        let _ = dbg(s.edges())
+        let _ = dbg(s.checks())
+        let _ = dbg(s.first_bad())
+        assert s.baseline()
+        assert s.passed()
+    }
+}
+
+// ---- uninstall -------------------------------------------------------------------------
+
+fn uninstall_once(mut db: decant.db.State, name: decant.core.ValidName) -> bool needs { std.sys.Fs } {
+    try {
+        for k in decant.db.kegs_named(mut db, name)? { uninstall_keg(mut db, PREFIX, k, false)? }
+        true
+    } catch {
+        decant.db.DbError.Sql { .. } => false,
+        decant.db.DbError.Constraint => false,
+        decant.db.DbError.TooNew { .. } => false,
+        decant.db.DbError.Corrupt { .. } => false,
+        InstallError.Link { .. } => false,
+        InstallError.Cellar { .. } => false,
+        InstallError.Db { .. } => false,
+        InstallError.Io { .. } => false,
+        InstallError.HasDependents { .. } => false,
+        InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.NoSuchKeg { .. } => false,
+    }
+}
+
+layer UninstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
+    fn setup() fails { std.sys.IoError } {
+        entry_durable("a", V1, "v1")?
+        make_db()?
+        setup_install(pkg("a", V1)?)?
+    }
+    fn run() fails { std.sys.IoError } {
+        let p = pkg("a", V1)?
+        with_db(|mut db| uninstall_once(mut db, p.name.clone()))
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        // After the ledger commit the symlinks and the keg directory may still be there; doctor
+        // removes the symlinks and reports the directory. Either way: installed, or gone.
+        if !in_states(recovered(), [EMPTY, installed(V1)]) { return false }
+        let p = pkg("a", V1)?
+        match opened() {
+            .None => false,
+            .Some(db) => {
+                defer db.close()
+                uninstall_once(mut db, p.name) && is(snapshot(mut db), EMPTY)
+            },
+        }
+    }
+}
+
+test "crash sweep: uninstall leaves the keg installed or gone at every cut, and a retry finishes it" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, UninstallTarget } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        let _ = dbg(s.edges())
+        let _ = dbg(s.checks())
+        let _ = dbg(s.first_bad())
+        assert s.baseline()
+        assert s.passed()
+    }
+}
+
+// ---- switch ----------------------------------------------------------------------------
+
+fn switch_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
+    try { switch_to(mut db, PREFIX, p.name, p.version)?; true } catch {
+        InstallError.Link { .. } => false,
+        InstallError.Cellar { .. } => false,
+        InstallError.Db { .. } => false,
+        InstallError.Io { .. } => false,
+        InstallError.HasDependents { .. } => false,
+        InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.NoSuchKeg { .. } => false,
+    }
+}
+
+fn both(first: str, second: str) -> str { "hello ${V1} ${first},hello ${V2} ${second} | bin/hello,opt/hello,share/doc/README" }
+
+/// What `bin/hello` holds, or `None` when it cannot be read.
+fn hello_text() -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text("${PREFIX}/bin/hello")?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+layer SwitchTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
+    fn setup() fails { std.sys.IoError } {
+        entry_durable("a", V1, "v1")?
+        entry_durable("b", V2, "v2")?
+        make_db()?
+        setup_install(pkg("a", V1)?)?
+        let p2 = pkg("b", V2)?
+        match opened() {
+            .None => { fail invalid("open state") },
+            .Some(db) => {
+                defer db.close()
+                if !stage_once(mut db, p2) { fail invalid("stage in setup") }
+            },
+        }
+    }
+    fn run() fails { std.sys.IoError } {
+        let p = pkg("b", V2)?
+        with_db(|mut db| switch_once(mut db, p.clone()))
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let old = both("linked", "unlinked")
+        let new = both("unlinked", "linked")
+        let got = recovered()
+        if !in_states(got, [old.clone(), new.clone()]) { return false }
+        // the files agree with the linked version
+        let want = if is(got, old) { "v1" } else { "v2" }
+        if !is(hello_text(), want) { return false }
+        let p = pkg("b", V2)?
+        match opened() {
+            .None => false,
+            .Some(db) => {
+                defer db.close()
+                switch_once(mut db, p) && is(snapshot(mut db), new) && is(hello_text(), "v2")
+            },
+        }
+    }
+}
+
+test "crash sweep: a version switch is the old version or the new one at every cut, never neither" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, SwitchTarget } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        let _ = dbg(s.edges())
+        let _ = dbg(s.checks())
+        let _ = dbg(s.first_bad())
+        assert s.baseline()
+        assert s.passed()
+    }
+}

@@ -83,3 +83,15 @@ test "classify: a path another keg owns is refused even when the text matches" {
     assert classify(lk(OURS), Existing.Missing, .Some(2), 1) == LinkAction.Conflict { kind: ConflictKind.OtherKeg }
     assert classify(lk(OURS), Existing.Symlink { target: OURS }, .Some(2), 1) == LinkAction.Conflict { kind: ConflictKind.OtherKeg }
 }
+
+test "classify_replacing: our own older version may be re-pointed, anything else is the user's" {
+    let spec = lk(OURS)
+    assert classify_replacing(spec, Existing.Missing, "hello") == LinkAction.Create
+    assert classify_replacing(spec, Existing.Symlink { target: OURS }, "hello") == LinkAction.Adopt
+    assert classify_replacing(spec, Existing.Symlink { target: "../Cellar/hello/1.0/bin/hello" }, "hello") == LinkAction.Replace
+    assert classify_replacing(spec, Existing.Symlink { target: "../Cellar/other/1.0/bin/hello" }, "hello") == LinkAction.Conflict { kind: ConflictKind.Foreign }
+    assert classify_replacing(spec, Existing.Symlink { target: "/usr/bin/hello" }, "hello") == LinkAction.Conflict { kind: ConflictKind.Foreign }
+    assert classify_replacing(spec, Existing.Symlink { target: "../../../../x" }, "hello") == LinkAction.Conflict { kind: ConflictKind.Foreign }
+    assert classify_replacing(spec, Existing.Other, "hello") == LinkAction.Conflict { kind: ConflictKind.Foreign }
+    assert classify_replacing(spec, Existing.Symlink { target: "../Cellar/hello2/1.0/bin/hello" }, "hello") == LinkAction.Conflict { kind: ConflictKind.Foreign }
+}

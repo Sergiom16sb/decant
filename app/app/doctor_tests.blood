@@ -1,0 +1,102 @@
+namespace decant.app
+
+fn world(mut db: decant.db.State) needs { std.sys.Fs } fails { std.sys.IoError, decant.core.DigestError, decant.core.NameError, decant.core.VersionError } {
+    put_entry("a", "hello", "2.12.3", hello_files(), none())?
+    let _ = install(mut db, "a", "hello", "2.12.3")?
+}
+
+fn findings(mut db: decant.db.State) -> Vec<Finding> needs { std.sys.Fs } fails { DoctorError } { diagnose(mut db, PREFIX)? }
+
+fn fix(mut db: decant.db.State) -> Repaired needs { std.sys.Fs } fails { DoctorError } {
+    let f = diagnose(mut db, PREFIX)?
+    repair(mut db, PREFIX, f)?
+}
+
+test "doctor: a clean install has nothing to report, and a user's own link is not an orphan" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        std.sys.Fs.symlink("/usr/bin/true", "${PREFIX}/bin/mytrue")?
+        assert findings(mut db)? == []
+    }
+}
+
+test "doctor: a link into the Cellar that the ledger does not know is an orphan, and is removed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        std.sys.Fs.make_dir_all("${PREFIX}/share/zzz")?
+        std.sys.Fs.symlink("../../Cellar/hello/2.12.3/bin/hello", "${PREFIX}/share/zzz/left-over")?
+        assert findings(mut db)? == [Finding.OrphanLink { path: "share/zzz/left-over", target: "../../Cellar/hello/2.12.3/bin/hello" }]
+        let r = fix(mut db)?
+        assert r.fixed == 1 && r.left.len() == 0
+        assert !exists("share/zzz")?
+        assert findings(mut db)? == []
+    }
+}
+
+test "doctor: a ledger link that is missing or points elsewhere is put back as the ledger says" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        std.sys.Fs.remove("${PREFIX}/bin/hello")?
+        std.sys.Fs.remove("${PREFIX}/opt/hello")?
+        std.sys.Fs.symlink("../Cellar/hello/0.1/x", "${PREFIX}/opt/hello")?
+        assert findings(mut db)?.len() == 2
+        let r = fix(mut db)?
+        assert r.fixed == 2 && r.left.len() == 0
+        assert target_of("bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"
+        assert target_of("opt/hello")? == "../Cellar/hello/2.12.3"
+        assert findings(mut db)? == []
+    }
+}
+
+test "doctor: a file of the user's where a link should be is reported and never replaced" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        std.sys.Fs.remove("${PREFIX}/bin/hello")?
+        std.sys.Fs.write("${PREFIX}/bin/hello", std.bytes.of_str("mine"))?
+        let r = fix(mut db)?
+        assert r.fixed == 0 && r.left.len() == 1
+        assert std.sys.Fs.read_text("${PREFIX}/bin/hello")? == "mine"
+    }
+}
+
+test "doctor: a missing keg directory is rebuilt from the store entry; without the entry it is reported" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        std.sys.Fs.remove_tree("${PREFIX}/Cellar/hello/2.12.3")?
+        assert findings(mut db)?.len() == 1
+        let r = fix(mut db)?
+        assert r.fixed == 1 && r.left.len() == 0
+        assert std.sys.Fs.read_text("${PREFIX}/bin/hello")? == "#!/bin/sh\necho hi\n"
+        std.sys.Fs.remove_tree("${PREFIX}/Cellar/hello/2.12.3")?
+        std.sys.Fs.remove_tree("${PREFIX}/store")?
+        let r2 = fix(mut db)?
+        assert r2.fixed == 0 && r2.left == [Finding.KegDirMissing { name: "hello", version: "2.12.3" }]
+    }
+}
+
+test "doctor: temporaries from an interrupted step are removed, an unknown keg directory is only reported" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        std.sys.Fs.make_dir_all("${PREFIX}/Cellar/hello/9.9.tmp/bin")?
+        std.sys.Fs.symlink("../Cellar/hello/2.12.3/bin/hello", "${PREFIX}/bin/hello.decant-new")?
+        std.sys.Fs.make_dir_all("${PREFIX}/Cellar/stray/1.0")?
+        let r = fix(mut db)?
+        assert r.fixed == 2
+        assert r.left == [Finding.KegDirUnknown { path: "Cellar/stray/1.0" }]
+        assert !exists("bin/hello.decant-new")?
+        assert std.sys.Fs.exists("${PREFIX}/Cellar/stray/1.0")?
+        assert target_of("bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"
+    }
+}

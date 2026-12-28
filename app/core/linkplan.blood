@@ -88,7 +88,7 @@ pub enum Existing { Missing, Symlink { target: str }, Other }
 pub enum ConflictKind { Foreign, OtherKeg }
 
 @derive(Eq, Show, Copy)
-pub enum LinkAction { Create, Adopt, Conflict { kind: ConflictKind } }
+pub enum LinkAction { Create, Adopt, Replace, Conflict { kind: ConflictKind } }
 
 /// Decide for one link of keg `keg`. `owner` is the keg that has this path in the ledger.
 ///
@@ -104,6 +104,23 @@ pub fn classify(spec: LinkSpec, existing: Existing, owner: Option<i64>, keg: i64
     match existing {
         .Missing => LinkAction.Create,
         .Symlink { target } => { if target == spec.target { LinkAction.Adopt } else { LinkAction.Conflict { kind: ConflictKind.Foreign } } },
+        .Other => LinkAction.Conflict { kind: ConflictKind.Foreign },
+    }
+}
+
+/// Classify a link whose path the keg being replaced owns (a version switch of the same formula).
+/// The same rules as `classify`, plus: a symlink that still points into this formula's Cellar may be
+/// re-pointed (`Replace`). A symlink to anywhere else, or a file, is the user's now.
+pub fn classify_replacing(spec: LinkSpec, existing: Existing, formula: str) -> LinkAction {
+    match existing {
+        .Missing => LinkAction.Create,
+        .Symlink { target } => {
+            if target == spec.target { return LinkAction.Adopt }
+            match resolve_link(spec.path, target) {
+                .Some(p) => { if p.starts_with("Cellar/${formula}/") { LinkAction.Replace } else { LinkAction.Conflict { kind: ConflictKind.Foreign } } },
+                .None => LinkAction.Conflict { kind: ConflictKind.Foreign },
+            }
+        },
         .Other => LinkAction.Conflict { kind: ConflictKind.Foreign },
     }
 }

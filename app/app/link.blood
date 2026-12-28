@@ -1,13 +1,13 @@
 namespace decant.app
 
-// Linking a keg into the prefix and taking it out again, with the ledger in step (ADR-0007,
-// docs/ARCHITECTURE.md 5.1 to 5.3).
+// Linking a keg into the prefix, with the ledger in step (ADR-0007, docs/ARCHITECTURE.md 5.1 to 5.3).
 //
-// Link: classify every link first (conflicts change nothing), then one database transaction that
-// marks the keg linked, creates the symlinks and writes the ledger rows. A crash before the commit
-// leaves symlinks with no row; each carries exactly our text, so a retry adopts them and `doctor`
-// can remove them. Unlink: the transaction first (rows gone, keg unlinked), the files after; a
-// crash leaves symlinks with no row, never a row with no keg (R16).
+// One database transaction marks the keg linked, creates the symlinks and writes the ledger rows; a
+// version switch does the same for two kegs in the same transaction, so the ledger always names one
+// linked version or the other, never none. Conflicts are found first and change nothing. A crash
+// leaves a filesystem that disagrees with the ledger in two ways only: symlinks the ledger does not
+// know (they carry a Cellar text) and ledger rows whose symlink is missing or points at the other
+// version; `doctor` makes the filesystem match the ledger again.
 
 @derive(Eq, Show)
 pub enum LinkError {
@@ -25,19 +25,23 @@ fn io_err(e: std.sys.IoError) -> LinkError { LinkError.Io { what: "${e.path}: ${
 fn db_err(move e: decant.db.DbError) -> LinkError { LinkError.Db { why: e } }
 fn lift_db(e: decant.db.DbError) -> LinkError { LinkError.Db { why: e.clone() } }
 
-struct Plan { spec: decant.core.LinkSpec, action: decant.core.LinkAction, owned: bool }
+/// One link to make: what to do, whether the ledger already has the row, and, for a replacement,
+/// the text the symlink has now.
+struct Plan { spec: decant.core.LinkSpec, action: decant.core.LinkAction, owned: bool, was: str }
 
-/// Classify every link of `specs` for keg `keg`. Paths owned by `ignore` are looked at as if they
-/// were free: that keg is about to be unlinked (a version switch).
-fn precheck(mut db: decant.db.State, prefix: str, keg: i64, ignore: Option<i64>, specs: Vec<decant.core.LinkSpec>) -> Vec<Plan> needs { std.sys.Fs } fails { LinkError } {
+/// Classify every link of `specs` for keg `keg`. Paths the keg `old` owns (a version switch of the
+/// same formula) may be re-pointed.
+fn precheck(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Option<decant.core.Keg>, specs: Vec<decant.core.LinkSpec>) -> Vec<Plan> needs { std.sys.Fs } fails { LinkError } {
     let out: Vec<Plan> = []
+    let formula = keg.name.token()
     for s in specs {
         let owner = decant.db.link_owner(mut db, s.path) catch { e => { fail db_err(e) } }
-        let freed = match owner { .Some(o) => ignore == .Some(o), .None => false }
-        let seen = if freed { decant.core.Existing.Missing } else { try { decant.store.existing_at("${prefix}/${s.path}")? } catch { e => { fail io_err(e) } } }
+        let seen = try { decant.store.existing_at("${prefix}/${s.path}")? } catch { e => { fail io_err(e) } }
+        let freed = match owner { .Some(o) => match old { .Some(k) => k.id == o, .None => false }, .None => false }
         let eff_owner: Option<i64> = if freed { .None } else { owner }
-        let action = decant.core.classify(s, seen, eff_owner, keg)
-        out.push(Plan { spec: s.clone(), action, owned: eff_owner == .Some(keg) })
+        let action = if freed { decant.core.classify_replacing(s, seen, formula) } else { decant.core.classify(s, seen, eff_owner, keg.id) }
+        let was = match seen { decant.core.Existing.Symlink { target } => target.clone(), _ => "" }
+        out.push(Plan { spec: s.clone(), action, owned: eff_owner == .Some(keg.id), was })
     }
     out
 }
@@ -57,64 +61,82 @@ fn specs_for(prefix: str, keg: decant.core.Keg) -> Vec<decant.core.LinkSpec> nee
     decant.core.plan_links(keg.name.token(), keg.version.raw(), entries)
 }
 
-/// Would linking `keg` be refused? The paths that conflict; empty means go. `ignore` is a keg that
-/// is about to be unlinked.
-pub fn link_conflicts(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, ignore: Option<i64>) -> Vec<str> needs { std.sys.Fs } fails { LinkError } {
-    conflicts_of(precheck(mut db, prefix, keg.id, ignore, specs_for(prefix, keg)?)?)
+/// Would linking `keg` be refused? The paths that conflict; empty means go. `old` is the keg it
+/// would replace.
+pub fn link_conflicts(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Option<decant.core.Keg>) -> Vec<str> needs { std.sys.Fs } fails { LinkError } {
+    conflicts_of(precheck(mut db, prefix, keg.clone(), old, specs_for(prefix, keg)?)?)
 }
 
-/// Remove the symlinks this call created: only where the link still has the text we gave it.
+/// Put back what a failed link changed: remove the links it created, re-point the ones it replaced.
 fn undo(prefix: str, plans: Vec<Plan>) needs { std.sys.Fs } {
     for p in plans {
-        if p.action != decant.core.LinkAction.Create { continue }
-        try { let _ = decant.store.remove_if_ours(prefix, p.spec.path, p.spec.target)? } catch { std.sys.IoError { .. } => { let _ = dbg("undo: could not remove a link") } }
+        match p.action {
+            decant.core.LinkAction.Create => {
+                try { let _ = decant.store.remove_if_ours(prefix, p.spec.path, p.spec.target)? } catch { std.sys.IoError { .. } => { let _ = dbg("undo: could not remove a link") } }
+            },
+            decant.core.LinkAction.Replace => {
+                try { decant.store.replace_symlink(prefix, decant.core.LinkSpec { path: p.spec.path.clone(), target: p.was.clone() })? } catch { std.sys.IoError { .. } => { let _ = dbg("undo: could not re-point a link") } }
+            },
+            _ => {},
+        }
     }
 }
 
-/// Create the symlinks and write the rows, inside the caller's transaction.
-fn apply_links(mut d: decant.db.State, prefix: str, keg_id: i64, plans: Vec<Plan>) needs { std.sys.Fs } fails { LinkError } {
+/// The keg changes, inside the caller's transaction.
+fn apply_links(mut d: decant.db.State, prefix: str, keg_id: i64, old: Option<decant.core.Keg>, plans: Vec<Plan>) needs { std.sys.Fs } fails { LinkError } {
+    match old {
+        .Some(o) => {
+            decant.db.delete_links(mut d, o.id) catch { e => { fail db_err(e) } }
+            decant.db.set_state(mut d, o.id, decant.core.KegState.Unlinked) catch { e => { fail db_err(e) } }
+        },
+        .None => {},
+    }
     decant.db.set_state(mut d, keg_id, decant.core.KegState.Linked) catch { e => { fail db_err(e) } }
     for p in plans {
-        if p.action == decant.core.LinkAction.Create { try { decant.store.make_symlink(prefix, p.spec)? } catch { e => { fail io_err(e) } } }
+        match p.action {
+            decant.core.LinkAction.Create => { try { decant.store.make_symlink(prefix, p.spec)? } catch { e => { fail io_err(e) } } },
+            decant.core.LinkAction.Replace => { try { decant.store.replace_symlink(prefix, p.spec)? } catch { e => { fail io_err(e) } } },
+            _ => {},
+        }
         if !p.owned { decant.db.add_link(mut d, keg_id, p.spec.path, p.spec.target) catch { e => { fail db_err(e) } } }
     }
 }
 
-/// Link `keg` (already in the ledger, unlinked or linked) into the prefix. Idempotent.
-pub fn link_keg(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> Linked needs { std.sys.Fs } fails { LinkError } {
-    let plans = precheck(mut db, prefix, keg.id, .None, specs_for(prefix, keg)?)?
+/// Remove the symlinks of the old keg that the new one does not have.
+fn drop_leftovers(prefix: str, rows: Vec<decant.core.LinkRow>, plans: Vec<Plan>) needs { std.sys.Fs } fails { LinkError } {
+    let keep: Set<str> = Set.new()
+    for p in plans { keep.insert(p.spec.path.clone()) }
+    let stale: Vec<decant.core.LinkRow> = []
+    for r in rows { if !keep.contains(r.path.clone()) { stale.push(r.clone()) } }
+    let _ = remove_rows(prefix, stale)?
+}
+
+/// Link `keg` into the prefix; if `old` is given, in the same transaction `old` is unlinked. Idempotent
+/// for a keg that is already linked.
+pub fn relink(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Option<decant.core.Keg>) -> Linked needs { std.sys.Fs } fails { LinkError } {
+    let plans = precheck(mut db, prefix, keg.clone(), old.clone(), specs_for(prefix, keg)?)?
     let bad = conflicts_of(plans)
     if bad.len() > 0 { fail LinkError.Conflicts { paths: bad } }
+    let old_rows: Vec<decant.core.LinkRow> = match old.clone() { .Some(o) => decant.db.links_of(mut db, o.id) catch { e => { fail db_err(e) } }, .None => [] }
     let created: u64 = 0
     let adopted: u64 = 0
-    for p in plans.clone() { match p.action { decant.core.LinkAction.Create => { created = created + 1 }, _ => { adopted = adopted + 1 } } }
+    for p in plans.clone() { match p.action { decant.core.LinkAction.Adopt => { adopted = adopted + 1 }, _ => { created = created + 1 } } }
     let outcome: Result<Linked, LinkError> = decant.db.atomically(mut db, lift_db, |mut d| {
-        try { apply_links(mut d, prefix, keg.id, plans.clone())?; .Ok(Linked { created, adopted }) } catch { e => .Err(e) }
+        try { apply_links(mut d, prefix, keg.id, old.clone(), plans.clone())?; .Ok(Linked { created, adopted }) } catch { e => .Err(e) }
     })
     match outcome {
-        .Ok(l) => l,
+        .Ok(l) => { drop_leftovers(prefix, old_rows, plans)?; l },
         .Err(e) => { undo(prefix, plans); fail e },
     }
 }
 
-fn drop_links(mut d: decant.db.State, keg_id: i64) needs { std.sys.Fs } fails { LinkError } {
-    decant.db.delete_links(mut d, keg_id) catch { e => { fail db_err(e) } }
-    decant.db.set_state(mut d, keg_id, decant.core.KegState.Unlinked) catch { e => { fail db_err(e) } }
-}
-
-/// Take `keg` out of the prefix: ledger first, files after. Safe to repeat. Returns how many
-/// symlinks were removed; a link that no longer has our text is left alone.
-pub fn unlink_keg(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> u64 needs { std.sys.Fs } fails { LinkError } {
-    let rows = decant.db.links_of(mut db, keg.id) catch { e => { fail db_err(e) } }
-    let outcome: Result<i64, LinkError> = decant.db.atomically(mut db, lift_db, |mut d| {
-        try { drop_links(mut d, keg.id)?; .Ok(0) } catch { e => .Err(e) }
-    })
-    match outcome { .Ok(_) => {}, .Err(e) => { fail e } }
-    remove_rows(prefix, rows)?
+/// Link `keg` (already in the ledger, unlinked or linked) into the prefix.
+pub fn link_keg(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> Linked needs { std.sys.Fs } fails { LinkError } {
+    relink(mut db, prefix, keg, .None)?
 }
 
 /// Remove the symlinks of ledger rows that are no longer in the ledger.
-fn remove_rows(prefix: str, rows: Vec<decant.core.LinkRow>) -> u64 needs { std.sys.Fs } fails { LinkError } {
+pub fn remove_rows(prefix: str, rows: Vec<decant.core.LinkRow>) -> u64 needs { std.sys.Fs } fails { LinkError } {
     let removed: u64 = 0
     for r in rows {
         let gone = try { decant.store.remove_if_ours(prefix, r.path, r.target)? } catch { e => { fail io_err(e) } }

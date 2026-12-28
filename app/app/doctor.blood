@@ -1,0 +1,169 @@
+namespace decant.app
+
+// `doctor`: compare the filesystem with the ledger and make the filesystem match. The ledger is the
+// truth because it is the part that commits atomically; everything a crash can leave behind is a
+// symlink the ledger does not know, a ledger row whose symlink is missing or points elsewhere, or a
+// half-made directory. docs/ARCHITECTURE.md 5.4, ADR-0010.
+
+@derive(Eq, Show)
+pub enum Finding {
+    /// A symlink into the Cellar that no ledger row names: what an interrupted link or unlink leaves.
+    OrphanLink { path: str, target: str },
+    /// A ledger row whose symlink is missing (`have` empty), has other text, or is not a symlink.
+    BadLink { path: str, want: str, have: str },
+    /// A keg row with no keg directory in the Cellar.
+    KegDirMissing { name: str, version: str },
+    /// A keg directory with no row (`cleanup` removes it; nothing links to it).
+    KegDirUnknown { path: str },
+    /// A temporary left by an interrupted step: `<keg>.tmp`, `<link>.decant-new`.
+    StaleWork { path: str },
+}
+
+@derive(Eq, Show)
+pub enum DoctorError { Db { why: decant.db.DbError }, Io { what: str } }
+
+fn dio(e: std.sys.IoError) -> DoctorError { DoctorError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } }
+fn ddb(e: decant.db.DbError) -> DoctorError { DoctorError.Db { why: e.clone() } }
+
+fn ends_with(s: str, suffix: str) -> bool { s.len() >= suffix.len() && s[s.len() - suffix.len()..s.len()] == suffix }
+
+/// Every symlink under `dir` (relative to the prefix), with its text; and every temporary link.
+fn scan_links(prefix: str, rel: str, mut links: Vec<decant.core.LinkRow>, mut work: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = "${prefix}/${rel}"
+    if !std.sys.Fs.exists(full)? { return }
+    for e in std.sys.Fs.list(full)? {
+        let p = "${rel}/${e.name}"
+        match e.kind {
+            std.sys.FileKind.Dir => { scan_links(prefix, p, mut links, mut work)? },
+            std.sys.FileKind.Symlink => {
+                if ends_with(e.name, ".decant-new") { work.push(p) } else {
+                    links.push(decant.core.LinkRow { path: p, target: std.sys.Fs.read_link("${prefix}/${p}")? })
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+fn list_dirs(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    if !std.sys.Fs.exists(path)? { return out }
+    for e in std.sys.Fs.list(path)? { if e.kind == std.sys.FileKind.Dir { out.push(e.name.clone()) } }
+    out.sort()
+    out
+}
+
+/// Ledger rows against the symlinks on disk.
+fn check_ledger(mut db: decant.db.State, prefix: str, kegs: Vec<decant.core.Keg>, mut known: Set<str>, mut out: Vec<Finding>) needs { std.sys.Fs } fails { DoctorError } {
+    for k in kegs {
+        let rows = decant.db.links_of(mut db, k.id) catch { e => { fail ddb(e) } }
+        for r in rows {
+            known.insert(r.path.clone())
+            let seen = try { decant.store.existing_at("${prefix}/${r.path}")? } catch { e => { fail dio(e) } }
+            match seen {
+                decant.core.Existing.Symlink { target } => { if target != r.target { out.push(Finding.BadLink { path: r.path.clone(), want: r.target.clone(), have: target.clone() }) } },
+                decant.core.Existing.Missing => { out.push(Finding.BadLink { path: r.path.clone(), want: r.target.clone(), have: "" }) },
+                decant.core.Existing.Other => { out.push(Finding.BadLink { path: r.path.clone(), want: r.target.clone(), have: "<not a symlink>" }) },
+            }
+        }
+    }
+}
+
+/// Symlinks into the Cellar that no row names, and temporary links.
+fn check_orphans(prefix: str, known: Set<str>, mut out: Vec<Finding>) needs { std.sys.Fs } fails { DoctorError } {
+    let links: Vec<decant.core.LinkRow> = []
+    let work: Vec<str> = []
+    for top in decant.core.link_dirs() { try { scan_links(prefix, top, mut links, mut work)? } catch { e => { fail dio(e) } } }
+    try { scan_links(prefix, "opt", mut links, mut work)? } catch { e => { fail dio(e) } }
+    for l in links {
+        if known.contains(l.path.clone()) { continue }
+        match decant.core.resolve_link(l.path, l.target) {
+            .Some(p) => { if p.starts_with("Cellar/") { out.push(Finding.OrphanLink { path: l.path.clone(), target: l.target.clone() }) } },
+            .None => {},
+        }
+    }
+    for w in work { out.push(Finding.StaleWork { path: w.clone() }) }
+}
+
+/// Keg directories against keg rows.
+fn check_cellar(prefix: str, kegs: Vec<decant.core.Keg>, mut out: Vec<Finding>) needs { std.sys.Fs } fails { DoctorError } {
+    let cellar = "${prefix}/Cellar"
+    let have: Set<str> = Set.new()
+    for k in kegs.clone() { have.insert("${k.name.token()}/${k.version.raw()}") }
+    for n in try { list_dirs(cellar)? } catch { e => { fail dio(e) } } {
+        for v in try { list_dirs("${cellar}/${n}")? } catch { e => { fail dio(e) } } {
+            if ends_with(v, ".tmp") { out.push(Finding.StaleWork { path: "Cellar/${n}/${v}" }) }
+            else if !have.contains("${n}/${v}") { out.push(Finding.KegDirUnknown { path: "Cellar/${n}/${v}" }) }
+        }
+    }
+    for k in kegs {
+        let dir = decant.store.keg_dir(prefix, k.name, k.version)
+        let there = try { std.sys.Fs.exists(dir)? } catch { e => { fail dio(e) } }
+        if !there { out.push(Finding.KegDirMissing { name: k.name.token(), version: k.version.raw() }) }
+    }
+}
+
+/// What is wrong, in a stable order: ledger rows first, then unknown links, then the Cellar.
+pub fn diagnose(mut db: decant.db.State, prefix: str) -> Vec<Finding> needs { std.sys.Fs } fails { DoctorError } {
+    let out: Vec<Finding> = []
+    let known: Set<str> = Set.new()
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail ddb(e) } }
+    check_ledger(mut db, prefix, kegs, mut known, mut out)?
+    check_orphans(prefix, known, mut out)?
+    check_cellar(prefix, kegs, mut out)?
+    out
+}
+
+@derive(Eq, Show)
+pub struct Repaired { fixed: u64, left: Vec<Finding> }
+
+/// Fix one finding if it can be fixed without a decision. False means it needs a person.
+fn repair_one(mut db: decant.db.State, prefix: str, f: Finding) -> bool needs { std.sys.Fs } fails { DoctorError } {
+    match f {
+        Finding.OrphanLink { path, target } => {
+            let _ = try { decant.store.remove_if_ours(prefix, path, target)? } catch { e => { fail dio(e) } }
+            try { decant.store.prune_empty(prefix, path)? } catch { e => { fail dio(e) } }
+            true
+        },
+        Finding.StaleWork { path } => {
+            try { std.sys.Fs.remove_tree("${prefix}/${path}")? } catch { e => { fail dio(e) } }
+            true
+        },
+        Finding.BadLink { path, want, have } => {
+            if have == "<not a symlink>" { return false }
+            let spec = decant.core.LinkSpec { path: path.clone(), target: want.clone() }
+            try {
+                if have.len() == 0 { decant.store.make_symlink(prefix, spec)? } else { decant.store.replace_symlink(prefix, spec)? }
+            } catch { e => { fail dio(e) } }
+            true
+        },
+        Finding.KegDirMissing { name, version } => rebuild_keg(mut db, prefix, name, version)?,
+        Finding.KegDirUnknown { path } => false,
+    }
+}
+
+/// Fix what can be fixed without a decision: remove orphan links and temporaries, put ledger links
+/// back as the ledger says, rebuild a missing keg directory from its store entry. What needs a person
+/// (a user's file where a link should be, an unknown keg directory) is returned in `left`.
+pub fn repair(mut db: decant.db.State, prefix: str, findings: Vec<Finding>) -> Repaired needs { std.sys.Fs } fails { DoctorError } {
+    let fixed: u64 = 0
+    let left: Vec<Finding> = []
+    for f in findings {
+        if repair_one(mut db, prefix, f)? { fixed = fixed + 1 } else { left.push(f.clone()) }
+    }
+    Repaired { fixed, left }
+}
+
+/// Rebuild a keg directory from its store entry. False when the store entry is gone too.
+fn rebuild_keg(mut db: decant.db.State, prefix: str, name: str, version: str) -> bool needs { std.sys.Fs } fails { DoctorError } {
+    let n = decant.core.ValidName.parse(name) catch { e => { fail DoctorError.Io { what: "keg name" } } }
+    let v = decant.core.PkgVersion.parse(version) catch { e => { fail DoctorError.Io { what: "keg version" } } }
+    let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail ddb(e) } }
+    for k in kegs {
+        if k.version != v { continue }
+        let entry = decant.store.Store.at(prefix).entry(k.store)
+        let made = try { decant.store.materialize(prefix, entry, n, v)? ; true } catch { decant.store.CellarError.NoSuchEntry { path } => false, decant.store.CellarError.Io { what } => { fail DoctorError.Io { what } } }
+        return made
+    }
+    false
+}

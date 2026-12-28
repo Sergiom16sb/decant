@@ -52,3 +52,13 @@ pub fn prune_empty(prefix: str, rel: str) needs { std.sys.Fs } fails { std.sys.I
         dir = parent_of(dir)
     }
 }
+
+/// Point the existing symlink `spec.path` at a new text, atomically: a temporary link next to it
+/// is renamed over it, so a reader sees the old text or the new one.
+pub fn replace_symlink(prefix: str, spec: decant.core.LinkSpec) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = "${prefix}/${spec.path}"
+    let fresh = "${full}.decant-new"
+    match existing_at(fresh)? { decant.core.Existing.Missing => {}, _ => { std.sys.Fs.remove(fresh)? } }
+    std.sys.Fs.symlink(spec.target, fresh)?
+    std.sys.Fs.rename(fresh, full)?
+}
