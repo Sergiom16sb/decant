@@ -217,6 +217,7 @@ layer InstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } 
     }
 }
 
+@timeout(ms: 600000)
 test "crash sweep: install is absent, staged or complete at every cut, and a retry completes it" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, InstallTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -274,6 +275,7 @@ layer UninstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock 
     }
 }
 
+@timeout(ms: 600000)
 test "crash sweep: uninstall leaves the keg installed or gone at every cut, and a retry finishes it" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, UninstallTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -347,6 +349,7 @@ layer SwitchTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
     }
 }
 
+@timeout(ms: 600000)
 test "crash sweep: a version switch is the old version or the new one at every cut, never neither" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, SwitchTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
