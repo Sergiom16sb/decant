@@ -2,7 +2,7 @@
 
 A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, verifies them, and can roll back.
 
-Status: **design phase; spike K0 done (2026-12-28), see [docs/K0-findings.md](docs/K0-findings.md); no product code yet.** Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
+Status: **K0 to K2 done (2026-12-28): the pure core and the store exist and are tested, there is no command yet** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
 
 ## Name
 
@@ -32,6 +32,7 @@ Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source
 | [docs/REFERENCES.md](docs/REFERENCES.md) | where each design element comes from (repo, file, line), what we take and what we refuse, licence duties |
 | [docs/SECURITY.md](docs/SECURITY.md) | threat model, the checklist drawn from the three clients, how Blood enforces each item, required tests |
 | [docs/BLOOD-FIT.md](docs/BLOOD-FIT.md) | what Blood 0.0.25 provides for each need, verified or not, and the spike that settles the unknowns |
+| [docs/PROBLEMS.md](docs/PROBLEMS.md) | running log of the friction met with Blood and its tools, with measurements |
 | [docs/PLAN.md](docs/PLAN.md) | milestones, acceptance, and kill criteria |
 | [docs/adr/](docs/adr/) | decision records |
 | [reference/](reference/) | read-only copies of upstream files we study (not built, not ours) |
