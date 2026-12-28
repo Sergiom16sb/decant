@@ -20,6 +20,12 @@ pub const PH_PREFIX: str = "@@HOMEBREW_PREFIX@@"
 pub const PH_CELLAR: str = "@@HOMEBREW_CELLAR@@"
 /// The prefix Homebrew builds Linux bottles under; pinned bottles hold it as it is.
 pub const PH_LITERAL: str = "/home/linuxbrew/.linuxbrew"
+/// The Perl a script names in its `#!` line (`vim`'s helper scripts). The system's, as Homebrew does when
+/// the formula does not depend on its own `perl`. Text files only: in a binary it stays a leftover.
+pub const PH_PERL: str = "@@HOMEBREW_PERL@@"
+pub const PERL_PATH: str = "/usr/bin/perl"
+/// The Java a script names (`bbtools`, as a `JAVA_HOME`): the `libexec` of the `openjdk` formula it depends on, through its `opt` link.
+pub const PH_JAVA: str = "@@HOMEBREW_JAVA@@"
 /// Every Homebrew placeholder starts with this.
 pub const PH_ANY: str = "@@HOMEBREW_"
 
@@ -63,34 +69,23 @@ pub fn has_placeholder(data: [u8]) -> bool {
 /// `data` with `@@HOMEBREW_PREFIX@@` and the build prefix replaced by `prefix`, and `@@HOMEBREW_CELLAR@@` by
 /// `prefix/Cellar`. Other placeholders stay, so the caller can see them.
 pub fn fill_placeholders(data: [u8], prefix: str) -> Vec<u8> {
-    let p = std.bytes.of_str(PH_PREFIX)
-    let c = std.bytes.of_str(PH_CELLAR)
-    let l = std.bytes.of_str(PH_LITERAL)
-    let pre = std.bytes.of_str(prefix)
-    let cel = std.bytes.of_str("${prefix}/Cellar")
+    // marker, and what replaces it
+    let table: Vec<(str, str)> = [(PH_PREFIX, prefix.clone()), (PH_CELLAR, "${prefix}/Cellar"), (PH_LITERAL, prefix.clone()), (PH_PERL, PERL_PATH), (PH_JAVA, "${prefix}/opt/openjdk/libexec")]
+    let pats: Vec<Vec<u8>> = []
+    let with: Vec<Vec<u8>> = []
+    for t in table { pats.push(std.bytes.of_str(t.0)); with.push(std.bytes.of_str(t.1)) }
     let out: Vec<u8> = []
     let i: u64 = 0
     loop {
         if i >= data.len() { break }
-        if data[i] == 64u8 {
-            if matches_at(data, i, p.view_of()) {
-                for b in pre.view_of() { out.push(b) }
-                i = i + p.len()
-                continue
-            }
-            if matches_at(data, i, c.view_of()) {
-                for b in cel.view_of() { out.push(b) }
-                i = i + c.len()
-                continue
-            }
-        }
-        if data[i] == 47u8 && matches_at(data, i, l.view_of()) {
-            for b in pre.view_of() { out.push(b) }
-            i = i + l.len()
+        let hit = marker_at(data, i, pats)
+        if hit >= pats.len() {
+            out.push(data[i])
+            i = i + 1
             continue
         }
-        out.push(data[i])
-        i = i + 1
+        for b in with[hit].view_of() { out.push(b) }
+        i = i + pats[hit].len()
     }
     out
 }

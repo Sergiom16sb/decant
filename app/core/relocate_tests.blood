@@ -174,6 +174,18 @@ test "elf: files that are not ELF64, or whose headers lie, are refused without a
     assert relocate_elf(mut big, "/tmp/dt") == .Err(RelocError.Malformed { what: "interpreter outside the file" })
 }
 
+test "text: the Java placeholder becomes the openjdk libexec directory" {
+    let src = std.bytes.of_str("exec @@HOMEBREW_JAVA@@ -cp x\n")
+    assert relocate_text(src.view_of(), "/tmp/dt")? == std.bytes.of_str("exec /tmp/dt/opt/openjdk/libexec -cp x\n").view_of().to_vec()
+}
+
+test "text: the Perl placeholder becomes the system's perl, and only in text" {
+    let src = std.bytes.of_str("#!@@HOMEBREW_PERL@@ -w\nuse strict;\n")
+    assert relocate_text(src.view_of(), "/tmp/dt")? == std.bytes.of_str("#!/usr/bin/perl -w\nuse strict;\n").view_of().to_vec()
+    let bin = std.bytes.of_str("a\u{0}@@HOMEBREW_PERL@@\u{0}")
+    assert relocate_file(bin.view_of().to_vec(), "/tmp/dt") == .Err(RelocError.Leftover { what: "a binary file that is not ELF" })
+}
+
 test "text: both placeholders are filled at any length, others are left and reported" {
     let src = std.bytes.of_str("prefix=@@HOMEBREW_CELLAR@@/libogg/1.3.6\nlibdir=@@HOMEBREW_PREFIX@@/lib\n")
     let out = relocate_text(src.view_of(), "/a/very/long/prefix/for/a/text/file")?

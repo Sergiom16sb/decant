@@ -4,7 +4,7 @@ namespace decant.db
 // of single statements run in one transaction together with the version bump, so a crash leaves
 // the old version or the new one. A file with a higher version is refused, never touched.
 
-pub const SCHEMA_VERSION: i64 = 1
+pub const SCHEMA_VERSION: i64 = 2
 
 fn migration_1() -> Vec<str> {
     [
@@ -14,6 +14,13 @@ fn migration_1() -> Vec<str> {
         "CREATE TABLE links(id INTEGER PRIMARY KEY, keg_id INTEGER NOT NULL REFERENCES kegs(id) ON DELETE CASCADE, link_path TEXT NOT NULL UNIQUE, target TEXT NOT NULL)",
     ]
 }
+
+/// Schema 2: a keg-only keg is linked into `opt/` alone (K5, docs/K5-findings.md F7). Rows of schema 1 are not keg-only.
+fn migration_2() -> Vec<str> {
+    ["ALTER TABLE kegs ADD COLUMN keg_only INTEGER NOT NULL DEFAULT 0 CHECK(keg_only IN (0, 1))"]
+}
+
+fn migration(version: i64) -> Vec<str> { if version == 1 { migration_1() } else { migration_2() } }
 
 fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Text(std.bytes.of_str(s)) }
 
@@ -29,11 +36,11 @@ pub fn migrate(mut db: bsqlite.Database) needs { std.sys.Fs } fails { DbError } 
     let _ = db.exec("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)") catch { e => { fail sql_error(e) } }
     let have = stored_version(mut db)?
     if have > SCHEMA_VERSION { fail DbError.TooNew { found: have, supported: SCHEMA_VERSION } }
-    if have < 1 {
+    for version in (have + 1)..(SCHEMA_VERSION + 1) {
         db.transaction(|mut d| {
-            for stmt in migration_1() { let _ = d.exec(stmt)? }
+            for stmt in migration(version) { let _ = d.exec(stmt)? }
             let _ = d.exec_params("DELETE FROM meta WHERE key = 'schema_version'", [])?
-            let _ = d.exec_params("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", [text("1")])?
+            let _ = d.exec_params("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", [text("${version}")])?
         }) catch { e => { fail sql_error(e) } }
     }
 }

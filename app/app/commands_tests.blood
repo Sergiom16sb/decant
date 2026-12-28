@@ -259,16 +259,24 @@ test "list and doctor report what the ledger says, and doctor --fix leaves a hea
     }
 }
 
-test "install: a keg-only formula is refused before anything is downloaded" {
+test "install: a keg-only formula is linked as opt/NAME only, and doctor agrees" {
     let bytes = bottle_bytes("tool", "1.0", "T")?
     let sha = sha_hex(bytes)
     let w = single("tool", formula_text_with("tool", "1.0", [], sha, ":any_skip_relocation", Odd { keg_only: true, post_install: false }), sha, bytes)
     provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let r = try_install(["tool"])?
-        assert match r { .Err(UseError.KegOnly { name }) => name == "tool", _ => false }
-        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
-        assert RegProbe.asked() == ["formula tool"]
-        assert kegs_line()? == ""
+        assert match r { .Ok(rep) => rep.keg_only == ["tool"] && rep.installed == ["tool 1.0"], .Err(_) => false }
+        assert list_kegs(PREFIX)? == ["tool 1.0 linked direct keg-only"]
+        assert target_of("opt/tool")? == "../Cellar/tool/1.0"
+        assert !exists("bin")?
+        assert read("opt/tool/bin/tool")? == "T"
+        let d = run_doctor(PREFIX, false)?
+        assert d.0.len() == 0
+        std.sys.Fs.remove_tree("${PREFIX}/opt/tool")?
+        let fixed = run_doctor(PREFIX, true)?
+        assert fixed.1.fixed == 1 && fixed.1.left.len() == 0
+        assert target_of("opt/tool")? == "../Cellar/tool/1.0"
+        assert !exists("bin")?
     }
 }
 

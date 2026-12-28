@@ -60,6 +60,7 @@ priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
     for a in rep.already { out("${decant.core.printable(a)} is already installed") }
     for i in rep.installed { out("installed ${i}") }
     for n in rep.not_run { err("${n} defines a post_install step; decant does not run it") }
+    for n in rep.keg_only { err("${n} is keg-only: it is not linked into bin or lib, only into opt/${n}") }
     0
 }
 

@@ -90,7 +90,6 @@ pub fn render_error(e: UseError) -> str {
         .Locked => "another decant is running (the lock is held)",
         .NotInstalled { name } => "${p(name)} is not installed",
         .NoPrevious { name } => "no older version of ${p(name)} is installed",
-        .KegOnly { name } => "${p(name)} is keg-only; decant does not install keg-only formulae yet",
         .Db { why } => "the state file: ${p(std.text.show(why))}",
         .Doctor { why } => "doctor: ${p(std.text.show(why))}",
         .Io { what } => p(what),

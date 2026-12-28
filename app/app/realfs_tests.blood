@@ -14,8 +14,8 @@ test "on a real filesystem: install twice, hard links to the store entry, uninst
         defer db.close()
         let n = nm("hello")?
         let v = ver("2.12.3")?
-        let first = install_keg(mut db, root, d, n, v, decant.core.Reason.Direct, no_deps(), 1)?
-        let second = install_keg(mut db, root, d, n, v, decant.core.Reason.Direct, no_deps(), 2)?
+        let first = install_keg(mut db, root, d, n, v, decant.core.Reason.Direct, false, no_deps(), 1)?
+        let second = install_keg(mut db, root, d, n, v, decant.core.Reason.Direct, false, no_deps(), 2)?
         assert first.new_row && first.new_files
         assert !second.new_row && !second.new_files
         assert std.sys.Fs.read_link("${root}/bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"

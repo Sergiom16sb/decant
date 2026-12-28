@@ -18,6 +18,8 @@ pub struct Keg {
     version: PkgVersion,
     store: Digest64,
     reason: Reason,
+    /// Keg-only: linked into `opt/` only, never into `bin`, `lib` and the rest (schema 2).
+    keg_only: bool,
     state: KegState,
 }
 

@@ -117,3 +117,18 @@ test "a link left by an interrupted install, with exactly our text, is adopted b
         assert decant.db.all_link_paths(mut db)?.len() == 3
     }
 }
+
+test "install: a keg symlink that leads back to its own link path is left unlinked, and another keg can fill that directory" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let own: Vec<(str, str)> = [("share/glvnd/egl_vendor.d", "../../../../../share/glvnd/egl_vendor.d")]
+        put_entry("a", "glvnd", "1.0", [("bin/glvnd", "x")], own)?
+        put_entry("b", "mesa", "1.0", [("share/glvnd/egl_vendor.d/50_mesa.json", "{}")], none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "glvnd", "1.0")?
+        let r = install(mut db, "b", "mesa", "1.0")?
+        assert match r { .Ok(_) => true, .Err(_) => false }
+        assert exists("share/glvnd/egl_vendor.d/50_mesa.json")?
+        assert decant.db.all_link_paths(mut db)? == ["bin/glvnd", "opt/glvnd", "share/glvnd/egl_vendor.d/50_mesa.json", "opt/mesa"]
+    }
+}

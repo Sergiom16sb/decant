@@ -10,14 +10,14 @@ test "entry paths: ordinary paths pass, one trailing slash is dropped" {
     assert check_entry_path("a") == .Ok("a")
 }
 
-test "entry paths: absolute, parent, dot, empty segments, backslash, NUL and empty are refused" {
+test "entry paths: absolute, parent, dot, empty segments, NUL and empty are refused; a backslash is a name byte" {
     assert fault_of("") == .Some(EntryFault.Empty)
     assert fault_of("/etc/passwd") == .Some(EntryFault.Absolute)
     assert fault_of("a/../b") == .Some(EntryFault.DotSegment)
     assert fault_of("../a") == .Some(EntryFault.DotSegment)
     assert fault_of("a/./b") == .Some(EntryFault.DotSegment)
     assert fault_of("a//b") == .Some(EntryFault.EmptySegment)
-    assert fault_of("a\\b") == .Some(EntryFault.Backslash)
+    assert check_entry_path("a\\x2db") == .Ok("a\\x2db")
     assert fault_of("a\u{0}b") == .Some(EntryFault.Nul)
     assert fault_of("a//") == .Some(EntryFault.EmptySegment)
 }

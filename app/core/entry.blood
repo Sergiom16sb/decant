@@ -6,17 +6,17 @@ namespace decant.core
 // S04, ADR-0008 item 4 and 5).
 
 @derive(Eq, Show, Copy)
-pub enum EntryFault { Empty, Nul, Backslash, Absolute, DotSegment, EmptySegment, Layout }
+pub enum EntryFault { Empty, Nul, Absolute, DotSegment, EmptySegment, Layout }
 
 /// The entry path without one trailing slash, or why it cannot be used: relative, no NUL, no
-/// backslash, no empty, `.` or `..` segment.
+/// empty, `.` or `..` segment. A backslash is an ordinary byte on the systems decant targets (systemd
+/// ships `system-systemd\x2dmute\x2dconsole.slice`).
 pub fn check_entry_path(p: str) -> Result<str, EntryFault> {
     let s = if p.len() > 1 && p.byte(p.len() - 1) == 47u8 { p[0..p.len() - 1].clone() } else { p.clone() }
     if s.len() == 0 { return .Err(EntryFault.Empty) }
     for i in 0..s.len() {
         let b = s.byte(i)
         if b == 0u8 { return .Err(EntryFault.Nul) }
-        if b == 92u8 { return .Err(EntryFault.Backslash) }
     }
     if s.byte(0) == 47u8 { return .Err(EntryFault.Absolute) }
     for seg in s.split("/") {

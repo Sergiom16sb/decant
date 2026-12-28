@@ -33,14 +33,14 @@ fn find_version(kegs: Vec<decant.core.Keg>, version: decant.core.PkgVersion) -> 
 }
 
 fn add_row(mut d: decant.db.State, name: decant.core.ValidName, version: decant.core.PkgVersion, digest: decant.core.Digest64,
-           reason: decant.core.Reason, deps: Vec<decant.core.ValidName>, now: i64) -> i64 needs { std.sys.Fs } fails { InstallError } {
-    decant.db.add_keg(mut d, name, version, digest, reason, decant.core.KegState.Unlinked, now, deps) catch { e => { fail db_fail(e) } }
+           reason: decant.core.Reason, keg_only: bool, deps: Vec<decant.core.ValidName>, now: i64) -> i64 needs { std.sys.Fs } fails { InstallError } {
+    decant.db.add_keg(mut d, name, version, digest, reason, keg_only, decant.core.KegState.Unlinked, now, deps) catch { e => { fail db_fail(e) } }
 }
 
 /// Make the keg exist in the Cellar and in the ledger, unlinked. Safe to repeat: an existing keg
 /// directory and an existing row are kept.
 pub fn stage_keg(mut db: decant.db.State, prefix: str, digest: decant.core.Digest64, name: decant.core.ValidName, version: decant.core.PkgVersion,
-                 reason: decant.core.Reason, deps: Vec<decant.core.ValidName>, now: i64) -> Staged needs { std.sys.Fs } fails { InstallError } {
+                 reason: decant.core.Reason, keg_only: bool, deps: Vec<decant.core.ValidName>, now: i64) -> Staged needs { std.sys.Fs } fails { InstallError } {
     let entry = decant.store.Store.at(prefix).entry(digest)
     let dir = decant.store.keg_dir(prefix, name, version)
     let had_files = try { std.sys.Fs.exists(dir)? } catch { e => { fail InstallError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
@@ -50,7 +50,7 @@ pub fn stage_keg(mut db: decant.db.State, prefix: str, digest: decant.core.Diges
         .Some(k) => Staged { id: k.id, new_row: false, new_files: !had_files },
         .None => {
             let made: Result<i64, InstallError> = decant.db.atomically(mut db, lift_install, |mut d| {
-                try { .Ok(add_row(mut d, name.clone(), version.clone(), digest.clone(), reason, deps.clone(), now)?) } catch { e => .Err(e) }
+                try { .Ok(add_row(mut d, name.clone(), version.clone(), digest.clone(), reason, keg_only, deps.clone(), now)?) } catch { e => .Err(e) }
             })
             match made {
                 .Ok(id) => Staged { id, new_row: true, new_files: !had_files },
@@ -75,12 +75,12 @@ fn keg_of(mut db: decant.db.State, id: i64, name: decant.core.ValidName, version
 /// Stage and link. If linking is refused the keg this call made is removed again and the prefix is
 /// as it was. Another linked version of the same formula is refused (`switch_to` is the way).
 pub fn install_keg(mut db: decant.db.State, prefix: str, digest: decant.core.Digest64, name: decant.core.ValidName, version: decant.core.PkgVersion,
-                   reason: decant.core.Reason, deps: Vec<decant.core.ValidName>, now: i64) -> Staged needs { std.sys.Fs } fails { InstallError } {
+                   reason: decant.core.Reason, keg_only: bool, deps: Vec<decant.core.ValidName>, now: i64) -> Staged needs { std.sys.Fs } fails { InstallError } {
     let known = decant.db.kegs_named(mut db, name) catch { e => { fail db_fail(e) } }
     for k in known.clone() {
         if k.state == decant.core.KegState.Linked && k.version != version { fail InstallError.AnotherVersionLinked { version: k.version.raw() } }
     }
-    let staged = stage_keg(mut db, prefix, digest, name, version, reason, deps, now)?
+    let staged = stage_keg(mut db, prefix, digest, name, version, reason, keg_only, deps, now)?
     let keg = keg_of(mut db, staged.id, name, version)?
     link_keg(mut db, prefix, keg) catch { e => {
         if staged.new_row { try { decant.db.remove_keg(mut db, staged.id)? } catch { x => { let _ = dbg("could not remove the keg row") } } }

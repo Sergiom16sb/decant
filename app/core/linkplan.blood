@@ -45,9 +45,11 @@ pub fn opt_spec(name: str, version: str) -> LinkSpec {
 
 /// Links for the files and symlinks of a keg that sit under a link directory, in the order given,
 /// then the `opt` link. `share/info/dir` is never linked (every package has one; Homebrew skips it).
-pub fn plan_links(name: str, version: str, entries: Vec<KegEntry>) -> Vec<LinkSpec> {
+/// A keg-only keg gets the `opt` link alone: other kegs reach it through `opt/<name>`.
+pub fn plan_links(name: str, version: str, entries: Vec<KegEntry>, keg_only: bool) -> Vec<LinkSpec> {
     let dirs = link_dirs()
     let out: Vec<LinkSpec> = []
+    if keg_only { out.push(opt_spec(name, version)); return out }
     for e in entries {
         if e.kind == EntryKind.Dir { continue }
         if e.path == "share/info/dir" { continue }
@@ -60,6 +62,17 @@ pub fn plan_links(name: str, version: str, entries: Vec<KegEntry>) -> Vec<LinkSp
     }
     out.push(opt_spec(name, version))
     out
+}
+
+/// A symlink inside a keg whose text leads to the very path it would be linked at. libglvnd ships
+/// `share/glvnd/egl_vendor.d -> ../../../../../share/glvnd/egl_vendor.d` (the keg's own link, which
+/// other formulae such as mesa fill): linked, it would point at itself. `rel` is the symlink's path in
+/// the keg, `text` its link text, `keg_root` the keg directory relative to the prefix (`Cellar/NAME/VERSION`).
+pub fn links_to_itself(keg_root: str, rel: str, text: str) -> bool {
+    match resolve_link("${keg_root}/${rel}", text) {
+        .Some(p) => p == rel,
+        .None => false,
+    }
 }
 
 /// Where the link at `path` points, as a prefix-relative path, resolved without touching the

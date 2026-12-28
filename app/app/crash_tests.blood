@@ -162,7 +162,7 @@ fn pkg(digest: str, version: str) -> Pkg fails { std.sys.IoError } {
 
 /// Does the operation succeed? Any refusal is a `false`: after the cut every call fails.
 fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
-    try { let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, no_deps(), 1)?; true } catch {
+    try { let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 1)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
         InstallError.Db { .. } => false,
@@ -174,7 +174,7 @@ fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
 }
 
 fn stage_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
-    try { let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, no_deps(), 2)?; true } catch {
+    try { let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 2)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
         InstallError.Db { .. } => false,

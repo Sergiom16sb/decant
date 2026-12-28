@@ -19,7 +19,7 @@ fn try_keg(mut db: State, name: str, v: str, state: decant.core.KegState) -> Res
     let n = nm(name)?
     let vv = ver(v)?
     let d = dg("a")?
-    try { .Ok(add_keg(mut db, n, vv, d, decant.core.Reason.Direct, state, 1, deps)?) } catch { e => .Err(e) }
+    try { .Ok(add_keg(mut db, n, vv, d, decant.core.Reason.Direct, false, state, 1, deps)?) } catch { e => .Err(e) }
 }
 
 /// Open, read the stored schema version, close.
