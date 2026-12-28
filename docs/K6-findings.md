@@ -15,6 +15,7 @@ Milestone K6 ([PLAN](PLAN.md)): macOS adapter, Apple silicon. Blood **0.0.25**, 
 | F7 | **`binfmt.verify_adhoc` refuses Homebrew's own signatures** (`VerifyError.BadBlob`): its SuperBlob holds a requirements and a CMS blob next to the code directory, and the verifier takes only the layout Blood writes. So decant reads the identifier itself (`signature_identifier`) instead of asking `verify_adhoc`. PROBLEMS P27; filed as anomalyco/blood#11101. | scratch test on the real `bin/jq` and `libjq.1.dylib` |
 | F8 | **`@@HOMEBREW_LIBRARY@@` (and `@@HOMEBREW_REPOSITORY@@`)** appear in text files of macOS bottles: `python@3.13`'s `_sysconfigdata__darwin_darwin.py` has `@@HOMEBREW_LIBRARY@@/Homebrew/shims/...`. Homebrew's own directories do not exist under a decant prefix; both now become directories under it, as paths that do not exist (text files only). | run 52399888050 (`python@3.13: cannot be relocated (Leftover { what: text })`), green in 52402725263 |
 | F9 | **The keg stage is slow on macOS**: `plan 1552 ms, fetch 4540 ms, keg 6555 ms` for those 37 kegs on a 3-core runner, where Linux makes `wget` and `git` kegs in 1.8 s. `[INFERENCE]` the cost is `fsync` on APFS (Blood's `Fs.sync` may ask for a full flush); not measured. | `time:` line of the run |
+| F10 | **The sample of 100 random formulae installs on macOS.** Seed 20261228 (the seed of K5's Linux sample), a pool of 7 090 formulae that have a bottle for one of the tags of macOS 15 and no `post_install`: 100 of 100 installed with their dependencies, and none had a Mach-O file that fails `codesign --verify --strict` where the bottle's own copy passes. The job took 10.8 minutes. The log does not say how many Mach-O files were checked (the detection was tried on the `jq` and `python@3.13` bottles on Linux: it finds 2 and 81); the sample does not run the programs. The run is not the Linux sample: macOS has no `shuf`, so the 100 are a hash order of the pool, not K5's 100. | run 52408910227, job `sample (macOS arm64)` |
 
 ## What was built
 
@@ -30,5 +31,5 @@ Milestone K6 ([PLAN](PLAN.md)): macOS adapter, Apple silicon. Blood **0.0.25**, 
 - **`clonefile`**: hard links are used. A clone would stop an edit of a keg file from reaching the store entry; no Blood binding found (BLOOD-FIT).
 - **Casks, `post_install`, services**: out of scope (ADR-0002).
 - **Gatekeeper and quarantine**: files come from `curl`-like downloads and carry no quarantine attribute; `.app` bundles were not opened.
-- **The sample of 100 random formulae** that K5 ran on Linux was not run on macOS. 11 formulae is a smoke test.
+- **Running the sampled programs.** The sample installs and checks signatures; only the 11 formulae of the smoke test were started.
 - **`codesign` objections to Blood's signature on other file kinds** (a dylib with resources, a framework `Versions/Current` link): the 229 files checked passed, nothing more is claimed.
