@@ -53,6 +53,21 @@ The CPU time is the same in every run (16 s to 19 s); the wall time moves by a f
 
 No difference. This benchmark was never slow (the load adds about 25 %, not a factor of 20), so it neither confirms nor refutes the hypothesis: the 102 s run has **not been reproduced**, before or after. The balance was worth doing on its own (a file system with no unallocated space and 93 % full metadata can fail writes with ENOSPC), but it is not shown to be the cause. What would settle it: log `/proc/pressure/io`, tasks in uninterruptible sleep and `btrfs-*` kernel threads every few seconds, and time every build, until a slow one is caught.
 
+**Experiment matrix, 2026-12-28 (a subagent, 48 runs, all `ok: check`; cold `blood check` of a copy of the workspace, cache on tmpfs or on btrfs):** the slowdown is general CPU oversubscription, not btrfs and not small-file IO.
+
+| Load during the build | Slowdown, cache on tmpfs | Slowdown, cache on btrfs |
+|---|---|---|
+| none (9.1 to 9.6 s) | 1.0x | 1.0x |
+| 16 CPU-bound processes | 2.9x | 3.1x |
+| 32 CPU-bound processes | 4.1x | 4.4x |
+| 4 processes writing small files with fsync | 1.25x | 1.4x |
+| 16 CPU + 4 file writers | 3.0x | 3.4x |
+| 12 GB of memory held (swap already 22 to 26 GB used) | 1.1x | 1.2x |
+| `BLOOD_JOBS=4`, no load | 1.4x | 1.6x |
+| `BLOOD_JOBS=4` under 16 CPU + 4 file writers | 4.8x | 5.1x |
+
+Cost of a CPU-bound neighbour: about one extra second of wall per runnable thread (wall/user rises from 0.15 to 0.53). `BLOOD_JOBS=4` is worse in every cell, so it is no mitigation. `strace`: the slowest file call in a build is 127 ms idle and about 15 ms under load; all file calls together are under 1 s of thread time; the build waits on futexes (16 workers) and the calls that slow down are `mprotect` (9 to 133 us per call) and `madvise` (19 to 194 us). The tmpfs and btrfs columns differ by less than the noise except under the combined load (+10 % on btrfs). A load average of 22 to 38 is reproduced at 28 to 42 s, so **the 102 s run is still not reproduced; the CPU-only fit would need a load near 100**. `[INFERENCE]` it needed a single stall of 60 s or more (a btrfs commit behind heavy writeback, or swap thrash: 22 to 26 GB of swap was in use throughout). What to capture next time: `/proc/pressure/{cpu,io,memory}` before and after, `vmstat 1`, tasks in D state. Full report and raw runs: `research/private/COLDBUILD-REPORT.md` of the research repo (not published).
+
 **Comparison with other tool chains: not measured.** The owner reports that cold builds feel slow compared with the alternatives. A fair comparison needs the same program in Rust, Go and Zig, built cold on the same disk in the same load; `go build` and `cargo` also write many files. Until that is done the claim is "Blood's wall time is sensitive to disk contention", not "Blood is slower".
 
 Reproduce:
@@ -71,7 +86,7 @@ Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that
 
 | # | Ours | Upstream |
 |---|---|---|
-| P1 | Not reproduced at idle (5 s cold). For the dev loop put the cache on tmpfs: `XDG_CACHE_HOME=/tmp/decant-cache BLOOD_PKG_CACHE=$HOME/.cache/blood/v1/pkgs blood test` (4.2 s cold on tmpfs while the same build took 102 s on btrfs, 83 MB written; lost at reboot, which only costs one cold build). Owner side: `btrfs balance` was done (P1: no effect on the cold-build benchmark), and `blood cache prune`. `BLOOD_JOBS` limits compiler workers when the machine is shared | Not a bug as measured. Related by title: #9670 (incremental build times out while a cold one finishes), #3325 (9 s instead of 1 s until a store directory is deleted). Candidate only if it reproduces under load with `--self-profile` showing which phase waits |
+| P1 | Not reproduced at idle (5 s cold; 9 s with the 16-thread default on this machine). The cause of slow runs is CPU contention first (3 to 4x at load 16 to 32): do not build while other builds run; `BLOOD_JOBS` does not help. For the dev loop put the cache on tmpfs: `XDG_CACHE_HOME=/tmp/decant-cache BLOOD_PKG_CACHE=$HOME/.cache/blood/v1/pkgs blood test` (4.2 s cold on tmpfs while the same build took 102 s on btrfs, 83 MB written; lost at reboot, which only costs one cold build). Owner side: `btrfs balance` was done (P1: no effect on the cold-build benchmark), and `blood cache prune`. `BLOOD_JOBS` limits compiler workers when the machine is shared | Not a bug as measured. Related by title: #9670 (incremental build times out while a cold one finishes), #3325 (9 s instead of 1 s until a store directory is deleted). Candidate only if it reproduces under load with `--self-profile` showing which phase waits |
 | P2 | `bandage` `layers` and the review rule in AGENTS.md already enforce the boundary. A manifest test that fails when a pure package declares `needs { std.sys.* }` would be cheaper than reading | #952 and #5499 touch the same semantics (what `caps` limits). Candidate U1: a lint or check for a `needs` the package's `caps` do not cover |
 | P3 | Put what needs `.Scheduler` or `.Env` (real threads for S13, `TempDir.with_prefix`) in a leaf test-only member with those caps. A leaf has no dependents, so the ceiling of P14 costs nothing there. This closes the "no real concurrency test" gap; it is a K4 task | Candidate U2: test-only caps. #10003 (a dependency's `caps` rejects unused ones) is the nearest |
 | P4 | Our guide topic for it is `docs/K2-findings.md`; the sweeps in `app/app/crash_tests.blood` are the worked example | Candidate U3: a guide topic for `std.sim` crash sweeps (no issue found) |
