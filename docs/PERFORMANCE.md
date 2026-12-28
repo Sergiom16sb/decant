@@ -69,3 +69,33 @@ Phases of the last cold `git` (ms): with fsync `download 1155, verify 27, extrac
 Prototype on the dev box (btrfs on NVMe, 16 threads, 3 000 freshly written files, one process per measurement): serial fsync 1 983, 2 043 and 2 177 ms; `par_map` 306, 590 and 306 ms. A first version of this measurement was wrong (the second pass found the files already flushed) and was redone with one process per mode.
 
 Mutation checks: removing the file syncs fails 1 of the 5 crash sweeps; **removing the directory syncs fails none**. `[INFERENCE]` that blind spot was already there before this change (the sweeps do not model the loss of an unsynced directory entry); not re-run on `main`.
+
+## Step 1, measured: the microbenchmark says yes, the install says not yet
+
+**What a cold `git` install does to the disk** (`strace -f`, `ubuntu-24.04` runner, job `trace`): 6 341 `fsync` calls, 5.2 s of wall time inside them under strace, mean 0.83 ms, slowest 937 ms. That is the same order as the 2.2 s the `eatmydata` column removes (strace slows every call).
+
+**`bench/fsync`** (job `fsbench`, 3 000 files of 40 KB, 2 vCPU runners, ext4, one process per mode):
+
+| mode | x86_64 | arm64 |
+|---|---:|---:|
+| serial | 2 311 ms | 1 955 ms |
+| `par_map` (one run per pool thread, 2) | 1 406 | 1 067 |
+| 8 tasks at once (`for_n_bounded`) | 1 047 | 805 |
+| 64 tasks at once | 930 | 716 |
+
+Raw write throughput of the same disks (`dd`, 120 MB, `conv=fsync`): 101 and 129 MB/s. On the dev box (btrfs, NVMe, 16 threads): serial 2 246 ms, 64 tasks 90 ms.
+
+Two mistakes on the way, kept here because the first set of numbers looked like a result: `std.sys.Fs.write` syncs the file and its directory itself (9 000 `fsync` calls for 3 000 files, by strace), so the first `fsbench` timed fsyncs of clean files (5 ms on the runners) and said "free". The files are now written with `open` and `write_at`, as decant does.
+
+**In the install** (`[bench]` job, branch binary against the binary built from `main` in the same job, median of 3):
+
+| formula | branch, 64 tasks | main | change |
+|---|---:|---:|---:|
+| tree cold | 352 | 362 | within noise |
+| jq cold | 752 | 619 | within noise |
+| wget cold | 5 720 | 5 520 | within noise |
+| git cold | 5 228 | 6 502 | 20 % less |
+
+An earlier run with `par_map` (not 64 tasks) gave `git` 4 929 against 4 534 on `main`. The same binary's `git` took 4 580 and 6 251 ms on two other runs: the noise between runs is as large as the effect, so **the install-level gain of this step is not established**. What is established: the sync part alone is 2.4 to 2.7 times faster on both runners with 64 tasks, the guarantee is unchanged (all syncs finish before the rename; removing the file syncs still fails a crash sweep), and nothing got slower beyond noise.
+
+Next for the measurement: more runs (7) with the two binaries alternated inside the job, so that a drifting runner hits both.
