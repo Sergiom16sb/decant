@@ -1,0 +1,91 @@
+namespace decant.app
+
+// A model of what a user can do to installed kegs, and a check that the implementation follows it.
+//
+// Three kegs: `a` 1, `a` 2 and `b` 1, where `b` depends on `a`. Each is absent (0), staged (1: in the
+// Cellar and the ledger, not linked) or linked (2). Actions: install (stage and link), stage,
+// switch (make a staged version the linked one), uninstall. Rules the model states once:
+//   - at most one version of a formula is linked;
+//   - install and switch change which version is linked, they never leave none linked by themselves;
+//   - uninstalling `a` is refused while any `b` is installed.
+// The model is pure; `verify` explores every state it reaches and checks the invariant. The same
+// transitions are then replayed on the real code over a filesystem: for each reachable state and
+// each action, the implementation must end in the state the model says (or, for an action the model
+// calls illegal, in the state it started in), with symlinks and ledger agreeing.
+
+@derive(Eq, Hash, Show, Copy)
+struct W { k0: u8, k1: u8, k2: u8 }
+
+@derive(Eq, Hash, Show, Copy)
+struct Act { kind: u8, k: u8 }
+
+@derive(Copy)
+struct KegModel { allow_two_linked: bool }
+
+fn get(w: W, k: u8) -> u8 { if k == 0u8 { w.k0 } else if k == 1u8 { w.k1 } else { w.k2 } }
+fn put(w: W, k: u8, s: u8) -> W {
+    if k == 0u8 { W { k0: s, k1: w.k1, k2: w.k2 } } else if k == 1u8 { W { k0: w.k0, k1: s, k2: w.k2 } } else { W { k0: w.k0, k1: w.k1, k2: s } }
+}
+fn formula_of(k: u8) -> u8 { if k == 2u8 { 1u8 } else { 0u8 } }
+
+fn other_linked(w: W, k: u8) -> bool {
+    for j in 0u8..3u8 { if j != k && formula_of(j) == formula_of(k) && get(w, j) == 2u8 { return true } }
+    false
+}
+
+impl verify.Model<W, Act> for KegModel {
+    fn init(_m: Self, mut out: Vec<W>) { out.push(W { k0: 0u8, k1: 0u8, k2: 0u8 }) }
+    fn actions(m: Self, s: W, mut out: Vec<Act>) {
+        for k in 0u8..3u8 { for kind in 0u8..4u8 {
+            let a = Act { kind, k }
+            match step_of(m, s, a) { .Some(_) => { out.push(a) }, .None => {} }
+        } }
+    }
+    fn step(m: Self, s: W, a: Act) -> Option<W> { step_of(m, s, a) }
+    fn check(_m: Self, s: W, mut broken: Vec<verify.FailureId>) {
+        for f in 0u8..2u8 {
+            let n: u64 = 0
+            for k in 0u8..3u8 { if formula_of(k) == f && get(s, k) == 2u8 { n = n + 1 } }
+            if n > 1 { broken.push(verify.FailureId.invariant("linked", verify.FailureKind.Custom("two versions of one formula are linked"))) }
+        }
+    }
+}
+
+impl verify.Named<Act> for KegModel {
+    fn action_name(_m: Self, a: Act) -> str {
+        let kind = if a.kind == 0u8 { "install" } else if a.kind == 1u8 { "stage" } else if a.kind == 2u8 { "switch" } else { "uninstall" }
+        "${kind}-${a.k}"
+    }
+}
+
+fn step_of(m: KegModel, s: W, a: Act) -> Option<W> {
+    let st = get(s, a.k)
+    if a.kind == 0u8 {
+        if st != 2u8 && (m.allow_two_linked || !other_linked(s, a.k)) { return .Some(put(s, a.k, 2u8)) }
+        return .None
+    }
+    if a.kind == 1u8 { if st == 0u8 { return .Some(put(s, a.k, 1u8)) } else { return .None } }
+    if a.kind == 2u8 {
+        if st != 1u8 { return .None }
+        let t = put(s, a.k, 2u8)
+        for j in 0u8..3u8 { if j != a.k && formula_of(j) == formula_of(a.k) && get(t, j) == 2u8 && !m.allow_two_linked { t = put(t, j, 1u8) } }
+        return .Some(t)
+    }
+    if st == 0u8 { return .None }
+    if formula_of(a.k) == 0u8 && get(s, 2u8) != 0u8 { return .None }
+    .Some(put(s, a.k, 0u8))
+}
+
+fn good_model() -> KegModel { KegModel { allow_two_linked: false } }
+
+test "model: every reachable state keeps at most one version of a formula linked" {
+    let sp = verify.spec<KegModel, W, Act>(good_model())
+    let space = sp.explore(.{ name: "kegs" })
+    let _ = space
+}
+
+test "model: a mutant that lets two versions be linked is caught by the exploration" {
+    let mutant = verify.spec<KegModel, W, Act>(KegModel { allow_two_linked: true })
+    let found = mutant.try_explore(.{ name: "kegs" })
+    verify.breaks("two linked", found.verdict, .{}).assert_caught()
+}

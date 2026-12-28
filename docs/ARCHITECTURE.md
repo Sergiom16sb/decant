@@ -37,10 +37,10 @@ flowchart TD
 |---|---|---|---|
 | `decant.core` | `Formula`, `Bottle`, `Tag`, `Version`, `Plan`, name/digest/path validators, resolver, bottle selection, pour check | none | pure functions; every rule that the three upstreams tested in unit tests lands here and is testable without a filesystem |
 | `decant.store` | content-addressed store, extraction, materialize, linker, atomic helpers, locks | `.Fs` | filesystem only |
-| `decant.db` | schema, migrations, queries (`bsqlite`) | `.Fs`, `.Clock` | the grants `sql.sqlite` asks for |
+| `decant.db` | `State` (the open state file; only this package names the SQL engine), schema, migrations, typed queries, `atomically` | `.Fs`, `.Clock`, `.Stdio` | the grants `bsqlite` asks for (docs/PROBLEMS.md P14) |
 | `decant.net.live` | `Http` service implementation | `.Net` | the only package with the network |
 | `decant.platform.linux` | `Platform` implementation: tags, hard-link/copy, ELF and text relocation | `.Fs` | |
-| `decant.app` | use cases; talks to `Http`, `Platform` and the store through services | `.Fs`, `.Clock` | orchestration |
+| `decant.app` | use cases: stage, install, uninstall, switch, doctor; the linker that needs both the ledger and the filesystem | `.Fs`, `.Clock`, `.Stdio` | a package holds the caps of everything it depends on (K3-findings F9) |
 | `decant.cli` | argument parsing (`std.cli`), rendering, composition root | `.Stdio`, `.Env` | wires live layers |
 
 `[INFERENCE]` how Blood scopes `caps` per workspace member and per dependency (the manifests we have seen use `caps` and `Dep { caps: [...] }` in single packages, not a workspace with several members). K0 verifies this and, if a workspace cannot give each member its own caps, falls back to one package with the `Http` implementation behind a `Dep` that carries the `.Net` grant. ADR-0003 records the outcome.
@@ -92,7 +92,7 @@ State machine words used below: **staged** (in `tmp/`), **published** (in `store
 3. Take the global lock `db/decant.lock` with a timeout and the PID written (R14).
 4. For each bottle, in parallel and bounded: if `store/<sha>` exists, skip the download. Otherwise stream to `tmp/<pid>-<n>/blob` while hashing, compare to the metadata digest, and only then extract (R06, R25). Extract with limits into `tmp/<pid>-<n>/tree`, then publish with one rename to `store/<sha>` (R09, R10). A rival that published first is not an error.
 5. In dependency order, serially: materialize into `Cellar/<name>/<pkg_version>.tmp`, relocate, verify, rename into place (R11, R18).
-6. Link phase in one SQLite transaction: check for conflicts with files we do not own, create symlinks, write ledger rows, create `opt/<name>`, record the keg (R12, R13). If any step fails, remove what this transaction created and leave the previous state.
+6. Stage (the keg in the Cellar and the ledger, unlinked) and link are two commits; a crash between them leaves a staged keg, which a retry links. Link phase in one SQLite transaction: check for conflicts with files we do not own, create symlinks, write ledger rows, create `opt/<name>`, record the keg (R12, R13). If any step fails, remove what this transaction created and leave the previous state.
 7. Report `post_install` formulae as "not run" (ADR-0002).
 
 ### 5.2 uninstall `<name>`
@@ -101,7 +101,7 @@ Resolve all names first, refuse if a dependent is installed unless `--force` (ma
 
 ### 5.3 upgrade and rollback
 
-- Upgrade installs the new keg completely (deps, download, materialize) **before** touching the old one, then swaps in one transaction: unlink old, record new, link new. The old Cellar directory is deleted only after commit. On failure the transaction rolls back and the new directory is removed (R16: malt `upgrade.zig:756-1000,2041-2061`; zerobrew's upgrade does not restore the old keg if it fails after uninstall, so it is not the model).
+- Upgrade installs the new keg completely (deps, download, materialize, `stage_keg`) **before** touching the old one, then swaps in one transaction (`relink`: old rows and state, new rows and state, symlinks re-pointed by rename). A crash leaves the old version or the new one; `doctor` makes the symlinks match the ledger. The old Cellar directory is deleted only after commit. On failure the transaction rolls back and the new directory is removed (R16: malt `upgrade.zig:756-1000,2041-2061`; zerobrew's upgrade does not restore the old keg if it fails after uninstall, so it is not the model).
 - Rollback needs no network: the previous version is a row with `state = unlinked` and a store entry that still exists. Materialize it if its Cellar directory is gone, then one transaction swaps which row is linked. An undo log restores links if the transaction fails (R16: malt `rollback.zig:194-360`, nanobrew `main.zig:5899-5985`).
 - `cleanup` is the only command that deletes store entries: those with no keg row referencing them.
 

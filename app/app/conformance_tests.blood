@@ -1,0 +1,146 @@
+namespace decant.app
+
+// Replay of the keg model (model_tests.blood) on the real install, uninstall and switch code over a
+// filesystem. `verify.Sut` cannot be used: its operations declare no `needs`, and ours need the
+// filesystem service (docs/PROBLEMS.md P17). So the walk is written here: a breadth-first pass over
+// the model's states gives a shortest path to each; for every state and every action, the world is
+// rebuilt, the path replayed, the action applied, and what is observed is compared with the model.
+
+fn k_name(k: u8) -> str { if k == 2u8 { "b" } else { "a" } }
+fn k_version(k: u8) -> str { if k == 1u8 { "2" } else { "1" } }
+fn k_digest(k: u8) -> str { if k == 0u8 { "a" } else if k == 1u8 { "b" } else { "c" } }
+fn k_text(k: u8) -> str { "${k_name(k)}${k_version(k)}" }
+
+/// A fresh prefix: three store entries (the Cellar and the ledger start empty) and an empty state file.
+fn rebuild_world() needs { std.sys.Fs } fails { std.sys.IoError, decant.core.DigestError } {
+    std.sys.Fs.remove_tree(PREFIX)?
+    for k in 0u8..3u8 {
+        put_entry(k_digest(k), k_name(k), k_version(k), [("bin/${k_name(k)}", k_text(k)), ("share/doc/${k_name(k)}/README", k_text(k))], none())?
+    }
+    match opened() { .Some(db) => { db.close() }, .None => { fail invalid("open state") } }
+}
+
+struct Keg3 { name: decant.core.ValidName, version: decant.core.PkgVersion, digest: decant.core.Digest64, deps: Vec<decant.core.ValidName> }
+
+fn keg3(k: u8) -> Keg3 fails { std.sys.IoError } {
+    let n = nm(k_name(k)) catch { e => { fail invalid("name") } }
+    let v = ver(k_version(k)) catch { e => { fail invalid("version") } }
+    let d = dg(k_digest(k)) catch { e => { fail invalid("digest") } }
+    let deps: Vec<decant.core.ValidName> = if k == 2u8 { [nm("a") catch { e => { fail invalid("dep") } }] } else { [] }
+    Keg3 { name: n, version: v, digest: d, deps }
+}
+
+/// Apply one action to the real thing. True when it went through, false when it was refused.
+fn do_act(a: Act, p: Keg3) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let db = match opened() { .Some(d) => d, .None => { fail invalid("open state") } }
+    defer db.close()
+    try {
+        if a.kind == 0u8 {
+            let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, p.deps, 1)?
+        } else if a.kind == 1u8 {
+            let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, p.deps, 1)?
+        } else if a.kind == 2u8 {
+            switch_to(mut db, PREFIX, p.name, p.version)?
+        } else {
+            for k in decant.db.kegs_named(mut db, p.name)? { if k.version == p.version { uninstall_keg(mut db, PREFIX, k, false)? } }
+        }
+        true
+    } catch {
+        decant.db.DbError.Sql { .. } => false,
+        decant.db.DbError.Constraint => false,
+        decant.db.DbError.TooNew { .. } => false,
+        decant.db.DbError.Corrupt { .. } => false,
+        InstallError.Link { .. } => false,
+        InstallError.Cellar { .. } => false,
+        InstallError.Db { .. } => false,
+        InstallError.Io { .. } => false,
+        InstallError.HasDependents { .. } => false,
+        InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.NoSuchKeg { .. } => false,
+    }
+}
+
+/// The model state the disk and the ledger are in, or `None` if they disagree with each other or the
+/// files behind a linked keg are not that keg's.
+fn observed() -> Option<W> needs { std.sys.Fs } {
+    let db = match opened() { .Some(d) => d, .None => { return .None } }
+    defer db.close()
+    if !disk_matches_ledger(mut db) { return .None }
+    let w = W { k0: 0u8, k1: 0u8, k2: 0u8 }
+    let kegs: Vec<decant.core.Keg> = try { decant.db.all_kegs(mut db)? } catch {
+        decant.db.DbError.Sql { .. } => [],
+        decant.db.DbError.Constraint => [],
+        decant.db.DbError.TooNew { .. } => [],
+        decant.db.DbError.Corrupt { .. } => [],
+    }
+    for g in kegs {
+        for k in 0u8..3u8 {
+            if g.name.token() == k_name(k) && g.version.raw() == k_version(k) {
+                let s = if g.state == decant.core.KegState.Linked { 2u8 } else { 1u8 }
+                w = put(w, k, s)
+                if s == 2u8 && !is(try { .Some(std.sys.Fs.read_text("${PREFIX}/bin/${k_name(k)}")?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }, k_text(k)) { return .None }
+            }
+        }
+    }
+    .Some(w)
+}
+
+fn path_text(path: Vec<Act>) -> str {
+    let out: Vec<str> = []
+    for a in path { out.push("${a.kind}:${a.k}") }
+    std.text.join(out, " ")
+}
+
+/// Rebuild, replay `path` (every step must go through), and check we are where the model says.
+fn replay(path: Vec<Act>, at: W) -> bool needs { std.sys.Fs } fails { std.sys.IoError, decant.core.DigestError } {
+    rebuild_world()?
+    for a in path { if !do_act(a, keg3(a.k)?)? { return false } }
+    match observed() { .Some(w) => w == at, .None => false }
+}
+
+fn extend(path: Vec<Act>, a: Act) -> Vec<Act> {
+    let longer = path.clone()
+    longer.push(a)
+    longer
+}
+
+fn code(w: W) -> u64 { w.k0.to_u64() + 3 * w.k1.to_u64() + 9 * w.k2.to_u64() }
+
+test "conformance: every action from every reachable state does what the model says" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let m = good_model()
+        let start = W { k0: 0u8, k1: 0u8, k2: 0u8 }
+        let seen: Set<u64> = Set.new()
+        seen.insert(code(start))
+        let queue: Vec<W> = [start]
+        let paths: Vec<Vec<Act>> = [[]]
+        let at: u64 = 0
+        let edges: u64 = 0
+        loop {
+            if at >= queue.len() { break }
+            let s = queue[at]
+            let path = paths[at].clone()
+            at = at + 1
+            // the state is reachable as the model says
+            assert replay(path, s)?
+            for k in 0u8..3u8 { for kind in 0u8..4u8 {
+                let a = Act { kind, k }
+                let want = match step_of(m, s, a) { .Some(t) => t, .None => s }
+                assert replay(path, s)?
+                let went = do_act(a, keg3(k)?)?
+                let got = observed()
+                if got != .Some(want) { let _ = dbg("MISMATCH"); let _ = dbg(path_text(path)); let _ = dbg(a); let _ = dbg(s); let _ = dbg(want); let _ = dbg(got) }
+                assert got == .Some(want)
+                // a legal action goes through; an illegal one leaves everything as it was
+                match step_of(m, s, a) { .Some(_) => { assert went }, .None => {} }
+                edges = edges + 1
+                match step_of(m, s, a) {
+                    .Some(t) => { if !seen.contains(code(t)) { seen.insert(code(t)); queue.push(t); paths.push(extend(path, a)) } },
+                    .None => {},
+                }
+            } }
+        }
+        let _ = dbg(queue.len())
+        let _ = dbg(edges)
+    }
+}

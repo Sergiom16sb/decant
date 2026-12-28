@@ -2,7 +2,7 @@
 
 A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, verifies them, and can roll back.
 
-Status: **K0 to K2 done (2026-12-28): the pure core and the store exist and are tested, there is no command yet** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
+Status: **K0 to K3 done (2026-12-28): the core, the store, the state database and the install, uninstall and switch use cases exist and are tested; there is no command yet** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md), [K3](docs/K3-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
 
 ## Name
 
@@ -40,7 +40,7 @@ Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source
 ## Layout
 
 ```
-app/         Blood workspace: `core/` (pure: names, digests, prefix, tags, versions, formula decode, bottle selection, resolver, plan, archive path rules) and `store/` (`.Fs`: verified blobs, streaming extraction, durable publish, lock)
+app/         Blood workspace of four packages: `core/` (pure: names, digests, prefix, tags, versions, formula decode, bottle selection, resolver, plan, archive path rules, link plan), `db/` (state file: schema, migrations, queries), `store/` (`.Fs`: verified blobs, streaming extraction, durable publish, lock, cellar, symlink primitives) and `app/` (install, uninstall, switch, doctor)
 docs/        the documents above
 lab/         spikes and evidence scripts (throwaway)
 reference/   upstream source copies with their licences; see reference/README.md
