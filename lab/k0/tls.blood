@@ -1,0 +1,21 @@
+namespace k0.tls
+
+fn probe(url: str) -> str needs { http.Client } {
+    let r = http.Client.get(url) catch { e => { return "REFUSED ${http.ClientError.describe(e)}" } }
+    "ACCEPTED status=${r.status}"
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let urls = [
+            "https://formulae.brew.sh/api/formula/hello.json",
+            "https://expired.badssl.com/",
+            "https://wrong.host.badssl.com/",
+            "https://self-signed.badssl.com/",
+            "https://untrusted-root.badssl.com/",
+            "http://formulae.brew.sh/api/formula/hello.json",
+        ]
+        for u in urls { std.sys.Stdio.eprintln("${u} -> ${probe(u)}") }
+    }
+    0
+}

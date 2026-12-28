@@ -1,0 +1,12 @@
+namespace k0.mode
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        std.sys.Fs.create_dir_mode("/tmp/dt-mode", 493) catch { e => {} }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/tmp/dt-mode/tool"), std.sys.OpenHow.CreateNew, 493) catch { e => { std.sys.Stdio.eprintln("open ERR"); return 1 } }
+        defer std.sys.Fs.close(move fd) catch { e => {} }
+        std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\necho hi\n").view_of()) catch { e => { std.sys.Stdio.eprintln("write ERR"); return 1 } }
+        std.sys.Stdio.eprintln("created")
+    }
+    0
+}

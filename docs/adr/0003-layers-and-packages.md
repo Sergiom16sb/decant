@@ -1,6 +1,6 @@
 # ADR-0003: Pure core, services, packages split by capability
 
-Status: proposed; depends on spike K0 for the package split.
+Status: proposed. K0 result: per-member `caps` are documented but not yet run; `http` requires `.Process`, so `decant.net.live` holds `.Net` and `.Process` ([K0-findings](../K0-findings.md) F13, F14).
 
 ## Context
 

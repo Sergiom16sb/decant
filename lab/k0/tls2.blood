@@ -1,0 +1,13 @@
+namespace k0.tls2
+
+fn probe(url: str) -> str needs { http.Client } {
+    let r = http.Client.get(url) catch { e => { return "REFUSED ${http.ClientError.describe(e)}" } }
+    "ACCEPTED status=${r.status}"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {
+        for u in ["https://localhost:18443/", "https://127.0.0.1:18443/"] { std.sys.Stdio.eprintln("${u} -> ${probe(u)}") }
+    }
+    0
+}

@@ -1,0 +1,44 @@
+namespace k0
+
+@derive(std.Json) struct Token { token: str }
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let want_hex = "ab40f4006173c63e0d138bdd2b6634ee467f4685c2b130a3edaa712bfee0809a"
+        let tok_url = "https://ghcr.io/token?service=ghcr.io&scope=repository:homebrew/core/hello:pull"
+        let tr = http.Client.get(tok_url) catch { e => { say("token ERR ${http.ClientError.describe(e)}"); return 1 } }
+        let t: Token = tr.json() catch { e => { say("token decode ERR ${http.ClientError.describe(e)}"); return 1 } }
+
+        let blob = "https://ghcr.io/v2/homebrew/core/hello/blobs/sha256:${want_hex}"
+        let req = http.ClientRequest.get(blob).with_bearer(t.token) catch { e => { say("hdr ERR"); return 1 } }
+        let r = http.Client.execute(req) catch { e => { say("hop1 ERR ${http.ClientError.describe(e)}"); return 1 } }
+        say("hop1 status=${r.status}")
+        let loc = r.header("location") ?? ""
+        if loc.len() == 0 { say("no location"); return 1 }
+
+        let req2 = http.ClientRequest.get(loc).with_timeout(http.ClientTimeout.streaming()).with_max_response_bytes(67108864)
+        let opened = http.Client.open(req2) catch { e => { say("hop2 ERR ${http.ClientError.describe(e)}"); return 1 } }
+        let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
+        say("hop2 status=${status}")
+        let h = std.crypto.Sha256.new()
+        let raw: Vec<u8> = Vec.new<u8>()
+        let chunks: u64 = 0
+        loop {
+            let c = http.Client.read_body(mut body, 65536) catch { e => { say("read ERR"); http.Client.close_body_quiet(move body); return 1 } }
+            h.update(c.data.view_of())
+            raw.append_copy(c.data)
+            chunks = chunks + 1
+            if c.done { break }
+        }
+        http.Client.close_body(move body) catch { e => { say("close ERR"); return 1 } }
+        let got = h.finish()
+        let want: Vec<u8> = Vec.new<u8>()
+        want.push_hex_decoded(want_hex) catch { e => { say("hex ERR"); return 1 } }
+        let lr = list_bottle(raw.view_of(), 16777216)
+        say("list rc=${lr}")
+        say("downloaded bytes=${raw.len()} chunks=${chunks} sha256_match=${std.crypto.ct_eq(got, want.view_of())}")
+    }
+    0
+}

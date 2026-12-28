@@ -1,6 +1,6 @@
 # ADR-0008: In-process archive extraction with limits
 
-Status: proposed; depends on K0 results for `pkg/tar`.
+Status: proposed. K0 result: `pkg/tar` with `Options.extract()` and `std.compress.gzip` refused all 20 hostile archives of the corpus, including write-through-symlink and a 512 MiB gzip bomb capped at 16 MiB ([K0-findings](../K0-findings.md) F6 to F8). The pre-scan below stays as defence in depth.
 
 ## Context
 

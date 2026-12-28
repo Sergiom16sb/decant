@@ -2,7 +2,7 @@
 
 A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, verifies them, and can roll back.
 
-Status: **design phase, no code yet.** Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
+Status: **design phase; spike K0 done (2026-12-28), see [docs/K0-findings.md](docs/K0-findings.md); no product code yet.** Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
 
 ## Name
 
@@ -39,7 +39,7 @@ Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source
 ## Layout
 
 ```
-app/         Blood package (empty until K0)
+app/         Blood package (empty until K1)
 docs/        the documents above
 lab/         spikes and evidence scripts (throwaway)
 reference/   upstream source copies with their licences; see reference/README.md

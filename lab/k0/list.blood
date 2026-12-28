@@ -1,0 +1,33 @@
+namespace k0
+
+// Inflate `gz` with an output cap, then walk the tar with the safe extraction options.
+pub fn list_bottle(gz: [u8], max_out: u64) -> u8 needs { std.sys.Stdio } {
+    let d = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: max_out })
+    let tarbytes: Vec<u8> = Vec.new<u8>()
+    let at: u64 = 0
+    loop {
+        if at >= gz.len() { break }
+        let end = if at + 65536 < gz.len() { at + 65536 } else { gz.len() }
+        let r = d.push_bounded(gz[at..end], 1048576, mut tarbytes) catch { e => { std.sys.Stdio.eprintln("gzip ERR"); return 2 } }
+        at = at + r.0
+    }
+    d.finish(mut tarbytes) catch { e => { std.sys.Stdio.eprintln("gzip finish ERR"); return 2 } }
+    std.sys.Stdio.eprintln("gunzipped bytes=${tarbytes.len()}")
+
+    let rd = tar.Reader.with_options(tar.Options.extract())
+    rd.push(tarbytes.view_of())
+    rd.finish()
+    let n: u64 = 0
+    loop {
+        let s = rd.next() catch { e => { std.sys.Stdio.eprintln("tar ERR"); return 3 } }
+        match s {
+            tar.Step.Entry { header } => { n = n + 1; std.sys.Stdio.eprintln("entry kind=${header.kind} size=${header.size} mode=${header.mode} path=${header.path}") },
+            tar.Step.Data { at, len } => {},
+            tar.Step.EntryEnd => {},
+            tar.Step.NeedMore => { break },
+            tar.Step.End => { break },
+        }
+    }
+    std.sys.Stdio.eprintln("entries=${n}")
+    0
+}

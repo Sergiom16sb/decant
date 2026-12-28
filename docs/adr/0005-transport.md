@@ -1,6 +1,6 @@
 # ADR-0005: Transport
 
-Status: **proposed, decided by spike K0.**
+Status: **accepted for option A (Blood-native) after spike K0**; option B (`curl`) remains the hardening route. See [K0-findings](../K0-findings.md) F1 to F3, F10, F12.
 
 ## Context
 
@@ -16,7 +16,7 @@ C. Both, selected by a flag, with A as the default only if K0 shows it works.
 
 ## Decision
 
-Deferred to K0. Default expectation: implement the `Http` service so that both are possible; build A first because it is the point of the project, and B as the documented route for real use. Whichever is live, the redirect and header rules (S07, S08) are ours or are passed to curl as flags.
+K0 showed option A works: HTTPS with verification against system roots, a streaming body with incremental hashing, redirect control (the `Location` is on another host and we follow it without the bearer), and a built-in fake layer (`http.Client.Stub`) for tests. Not yet shown: a leaf certificate signed by an unknown CA and hostname mismatch (F10). Original text of the decision follows. Default expectation: implement the `Http` service so that both are possible; build A first because it is the point of the project, and B as the documented route for real use. Whichever is live, the redirect and header rules (S07, S08) are ours or are passed to curl as flags.
 
 ## Consequences
 

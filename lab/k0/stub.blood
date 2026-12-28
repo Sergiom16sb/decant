@@ -1,0 +1,29 @@
+namespace k0.stub
+
+fn drain(url: str) -> str needs { http.Client } {
+    let opened = http.Client.open(http.ClientRequest.get(url)) catch { e => { return "open ERR ${http.ClientError.describe(e)}" } }
+    let (status, _h, body) = http.OpenedResponse.into_parts(move opened)
+    let total: u64 = 0
+    loop {
+        let c = http.Client.read_body(mut body, 4) catch { e => {
+            http.Client.close_body_quiet(move body)
+            return "status=${status} read failed after ${total} bytes: ${http.ClientError.describe(e)}"
+        } }
+        total = total + c.data.len()
+        if c.done { break }
+    }
+    http.Client.close_body(move body) catch { e => { return "close ERR" } }
+    "status=${status} complete bytes=${total}"
+}
+
+pub fn main() -> u8 {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(http.Method.Get, http.StubMatch.Url { url: "https://x.test/ok" }, 200, "0123456789"))
+        .with_route(http.StubRoute.any(http.StubMatch.Url { url: "https://x.test/cut" }, http.StubReply.BodyErr { prefix: [48u8, 49u8, 50u8], kind: http.RequestError.Connect { detail: "reset" } }))
+        .with_chunk_size(4)
+    provide { std.sys.Host, http.Client.Stub(cfg) } {
+        std.sys.Stdio.eprintln("ok  -> ${drain("https://x.test/ok")}")
+        std.sys.Stdio.eprintln("cut -> ${drain("https://x.test/cut")}")
+    }
+    0
+}

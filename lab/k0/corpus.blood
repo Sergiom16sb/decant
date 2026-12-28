@@ -1,0 +1,45 @@
+namespace k0.corpus
+
+// Outcome of reading one archive with the same options we plan to use.
+fn probe(gz: [u8], max_out: u64) -> str needs { std.sys.Stdio } {
+    let d = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: max_out })
+    let tarbytes: Vec<u8> = Vec.new<u8>()
+    let at: u64 = 0
+    loop {
+        if at >= gz.len() { break }
+        let end = if at + 65536 < gz.len() { at + 65536 } else { gz.len() }
+        let r = d.push_bounded(gz[at..end], 1048576, mut tarbytes) catch { e => { return "REFUSED gzip ${e} after ${tarbytes.len()} bytes" } }
+        at = at + r.0
+    }
+    d.finish(mut tarbytes) catch { e => { return "REFUSED gzip-finish ${e} with ${tarbytes.len()} bytes buffered" } }
+
+    let rd = tar.Reader.with_options(tar.Options.extract())
+    rd.push(tarbytes.view_of())
+    rd.finish()
+    let n: u64 = 0
+    loop {
+        let s = rd.next() catch { e => { return "REFUSED tar ${e} after ${n} entries" } }
+        match s {
+            tar.Step.Entry { header } => { n = n + 1 },
+            tar.Step.Data { at, len } => {},
+            tar.Step.EntryEnd => {},
+            tar.Step.NeedMore => { return "ACCEPTED (needs more) entries=${n}" },
+            tar.Step.End => { break },
+        }
+    }
+    rd.expect_end() catch { e => { return "REFUSED tar-end ${e}" } }
+    "ACCEPTED entries=${n}"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let dir = "corpus"
+        let names = std.sys.Fs.list(dir) catch { e => { std.sys.Stdio.eprintln("list ERR"); return 1 } }
+        for e in names {
+            let bytes = std.sys.Fs.read("${dir}/${e.name}") catch { x => { std.sys.Stdio.eprintln("read ERR ${e.name}"); continue } }
+            let res = probe(bytes.view_of(), 16777216)
+            std.sys.Stdio.eprintln("${e.name}: ${res}")
+        }
+    }
+    0
+}
