@@ -27,6 +27,7 @@ pub struct Formula {
     version: PkgVersion,
     deps: Vec<ValidName>,
     linux_deps: Vec<(BottleTag, Vec<ValidName>)>,
+    /// Keg-only on Linux: `keg_only` is true and the reason is not one that only holds on macOS.
     keg_only: bool,
     post_install_defined: bool,
     image: str,
@@ -139,13 +140,26 @@ fn decode_files(root: std.json.Value) -> Result<(str, Vec<BottleFile>), FormulaE
     .Ok((image, files))
 }
 
+/// The `keg_only_reason.reason` text of a record (`:versioned_formula`, `:provided_by_macos`, a free sentence), or "".
+fn keg_only_reason(root: std.json.Value) -> str {
+    let r = match opt_field(root, "keg_only_reason") { .Some(v) => v, .None => { return "" } }
+    if !r.is_object() { return "" }
+    let s = match opt_field(r, "reason") { .Some(v) => v, .None => { return "" } }
+    s.as_str() ?? ""
+}
+
+/// Reasons that only hold on macOS: Homebrew ignores them on Linux, so the formula is linked there.
+fn macos_only_reason(reason: str) -> bool {
+    reason == ":provided_by_macos" || reason == ":shadowed_by_macos" || reason.starts_with(":provided_pre_")
+}
+
 pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let root = std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), MAX_JSON_DEPTH) catch { std.json.Bad { .. } => { return .Err(FormulaError.BadJson) } }
     if !root.is_object() { return .Err(FormulaError.WrongType { field: "root" }) }
     let name = decode_name(root)?
     let version = decode_version(root)?
     let deps: Vec<ValidName> = match opt_field(root, "dependencies") { .Some(l) => names_of(l, "dependencies")?, .None => [] }
-    let keg_only = opt_bool(root, "keg_only")?
+    let keg_only = opt_bool(root, "keg_only")? && !macos_only_reason(keg_only_reason(root))
     let post_install_defined = opt_bool(root, "post_install_defined")?
     let linux_deps = linux_variations(root)?
     let got = decode_files(root)?

@@ -22,7 +22,10 @@ fn pipeline_once() -> bool needs { decant.core.Registry, std.sys.Fs, std.sys.Clo
 }
 
 layer PipelineTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, decant.core.Registry } {
-    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all(PREFIX)? }
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all(PREFIX)?
+        fake_loader()?
+    }
     fn run() fails { std.sys.IoError } { let _ = pipeline_once()? }
     fn verify() -> bool fails { std.sys.IoError } {
         // A disk cut before the state file exists holds nothing to recover; the retry below covers it.

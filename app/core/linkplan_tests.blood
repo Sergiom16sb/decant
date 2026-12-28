@@ -4,7 +4,7 @@ fn ent(p: str, k: EntryKind) -> KegEntry { KegEntry { path: p.clone(), kind: k }
 
 fn specs(es: Vec<KegEntry>) -> Vec<str> {
     let out: Vec<str> = []
-    for s in plan_links("hello", "2.12.3", es) { out.push("${s.path} -> ${s.target}") }
+    for s in plan_links("hello", "2.12.3", es, false) { out.push("${s.path} -> ${s.target}") }
     out
 }
 
@@ -94,4 +94,18 @@ test "classify_replacing: our own older version may be re-pointed, anything else
     assert classify_replacing(spec, Existing.Symlink { target: "../../../../x" }, "hello") == LinkAction.Conflict { kind: ConflictKind.Foreign }
     assert classify_replacing(spec, Existing.Other, "hello") == LinkAction.Conflict { kind: ConflictKind.Foreign }
     assert classify_replacing(spec, Existing.Symlink { target: "../Cellar/hello2/1.0/bin/hello" }, "hello") == LinkAction.Conflict { kind: ConflictKind.Foreign }
+}
+
+test "plan: a keg symlink that leads back to its own link path is recognised, others are not" {
+    assert links_to_itself("Cellar/libglvnd/1.7.1", "share/glvnd/egl_vendor.d", "../../../../../share/glvnd/egl_vendor.d")
+    assert !links_to_itself("Cellar/libglvnd/1.7.1", "share/glvnd/egl_vendor.d", "../../../../../etc/glvnd/egl_vendor.d")
+    assert !links_to_itself("Cellar/a/1", "lib/libx.so", "libx.so.1")
+    assert !links_to_itself("Cellar/a/1", "lib/libx.so", "/usr/lib/libx.so")
+}
+
+test "plan: a keg-only keg gets the opt link and nothing else" {
+    let es: Vec<KegEntry> = [ent("bin/hello", EntryKind.File), ent("lib/libx.so", EntryKind.Symlink), ent("share/man/man1/hello.1", EntryKind.File)]
+    let out: Vec<str> = []
+    for s in plan_links("hello", "2.12.3", es, true) { out.push("${s.path} -> ${s.target}") }
+    assert out == ["opt/hello -> ../Cellar/hello/2.12.3"]
 }

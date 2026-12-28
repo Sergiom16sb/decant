@@ -58,7 +58,17 @@ fn specs_for(prefix: str, keg: decant.core.Keg) -> Vec<decant.core.LinkSpec> nee
     let present = try { std.sys.Fs.exists(dir)? } catch { e => { fail io_err(e) } }
     if !present { fail LinkError.Missing { what: dir } }
     let entries = try { decant.store.walk_keg(dir)? } catch { e => { fail io_err(e) } }
-    decant.core.plan_links(keg.name.token(), keg.version.raw(), entries)
+    let name = keg.name.token()
+    let version = keg.version.raw()
+    let loops: Set<str> = Set.new()
+    for e in entries.clone() {
+        if e.kind != decant.core.EntryKind.Symlink { continue }
+        let text = try { std.sys.Fs.read_link("${dir}/${e.path}")? } catch { x => { fail io_err(x) } }
+        if decant.core.links_to_itself("Cellar/${name}/${version}", e.path, text) { loops.insert(e.path.clone()) }
+    }
+    let specs: Vec<decant.core.LinkSpec> = []
+    for s in decant.core.plan_links(name, version, entries, keg.keg_only) { if !loops.contains(s.path.clone()) { specs.push(s.clone()) } }
+    specs
 }
 
 /// Put back what a failed link changed: remove the links it created, re-point the ones it replaced.

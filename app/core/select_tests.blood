@@ -62,7 +62,8 @@ test "linux_host: x86_64 and aarch64 get their own tag then all; each gets its o
     let p = pf("/opt/decant")?
     let x = linux_host(std.os.CpuArch.X86_64, move p.clone()) ?? { assert false; return }
     assert x.tags.len() == 2 && x.tags[0].name() == "x86_64_linux" && x.tags[1].name() == "all"
-    assert x.relocator == Relocator.TextOnly
+    assert x.relocator == Relocator.TextAndBinary
     let a = linux_host(std.os.CpuArch.Aarch64, move p.clone()) ?? { assert false; return }
     assert a.tags[0].name() == "arm64_linux"
 }
+

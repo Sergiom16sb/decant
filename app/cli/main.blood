@@ -60,7 +60,14 @@ priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
     for a in rep.already { out("${decant.core.printable(a)} is already installed") }
     for i in rep.installed { out("installed ${i}") }
     for n in rep.not_run { err("${n} defines a post_install step; decant does not run it") }
+    for n in rep.keg_only { err("${n} is keg-only: it is not linked into bin or lib, only into opt/${n}") }
+    if rep.installed.len() > 0 { err(timing_line(rep.phases)) }
     0
+}
+
+/// `plan 120 ms, download 1840 ms, verify 12 ms, extract 310 ms, keg 95 ms`: stderr, so that stdout stays the list of what was installed.
+priv fn timing_line(p: decant.app.Phases) -> str {
+    "time: plan ${p.plan / 1_000_000} ms, download ${p.download / 1_000_000} ms, verify ${p.verify / 1_000_000} ms, extract ${p.extract / 1_000_000} ms, keg ${p.keg / 1_000_000} ms"
 }
 
 priv fn do_uninstall(prefix: str, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {

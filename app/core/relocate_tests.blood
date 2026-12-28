@@ -1,0 +1,236 @@
+namespace decant.core
+
+// Small ELF64 files built here: a header, three program headers (LOAD, INTERP, DYNAMIC), the
+// interpreter string, a string table holding the RPATH, and the dynamic table. Virtual addresses equal
+// file offsets, so the offsets in the file can be checked directly.
+
+fn put16(mut v: Vec<u8>, x: u64) { v.push((x % 256).to_u8()); v.push(((x / 256) % 256).to_u8()) }
+fn put32(mut v: Vec<u8>, x: u64) { put16(mut v, x % 65536); put16(mut v, x / 65536) }
+fn put64(mut v: Vec<u8>, x: u64) { put32(mut v, x % 4294967296); put32(mut v, x / 4294967296) }
+fn put_str(mut v: Vec<u8>, s: str) { for b in std.bytes.of_str(s).view_of() { v.push(b) } }
+fn pad_to(mut v: Vec<u8>, n: u64) { while v.len() < n { v.push(0u8) } }
+
+fn phdr(mut v: Vec<u8>, kind: u64, flags: u64, off: u64, size: u64) {
+    put32(mut v, kind)
+    put32(mut v, flags)
+    put64(mut v, off)
+    put64(mut v, off)
+    put64(mut v, off)
+    put64(mut v, size)
+    put64(mut v, size)
+    put64(mut v, 4096)
+}
+
+/// `interp` and `rpath` get the room they are given plus `slack` spare bytes; `tail` is appended after the tables.
+struct Parts { interp: str, rpath: str, slack: u64, tail: str, rpath_tag: u64 }
+
+fn parts(interp: str, rpath: str) -> Parts { Parts { interp: interp.clone(), rpath: rpath.clone(), slack: 0, tail: "", rpath_tag: 15 } }
+
+fn elf_of(p: Parts) -> Vec<u8> {
+    let interp_at: u64 = 64 + 3 * 56
+    let interp_len = p.interp.len() + 1 + p.slack
+    let str_at = interp_at + interp_len
+    let strtab_len = 1 + p.rpath.len() + 1 + p.slack
+    let dyn_at = str_at + strtab_len
+    let dyn_len: u64 = 4 * 16
+    let total = dyn_at + dyn_len + p.tail.len()
+    let v: Vec<u8> = []
+    // e_ident
+    for b in [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 1u8, 0u8] { v.push(b) }
+    pad_to(mut v, 16)
+    put16(mut v, 3)      // e_type ET_DYN
+    put16(mut v, 62)     // e_machine
+    put32(mut v, 1)
+    put64(mut v, 0)      // e_entry
+    put64(mut v, 64)     // e_phoff
+    put64(mut v, 0)      // e_shoff
+    put32(mut v, 0)
+    put16(mut v, 64)
+    put16(mut v, 56)
+    put16(mut v, 3)
+    put16(mut v, 0)
+    put16(mut v, 0)
+    put16(mut v, 0)
+    phdr(mut v, 1, 5, 0, total)                 // PT_LOAD
+    phdr(mut v, 3, 4, interp_at, interp_len)    // PT_INTERP
+    phdr(mut v, 2, 6, dyn_at, dyn_len)          // PT_DYNAMIC
+    put_str(mut v, p.interp)
+    pad_to(mut v, str_at)
+    v.push(0u8)
+    put_str(mut v, p.rpath)
+    pad_to(mut v, dyn_at)
+    put64(mut v, 5); put64(mut v, str_at)               // DT_STRTAB
+    put64(mut v, 10); put64(mut v, strtab_len)          // DT_STRSZ
+    put64(mut v, p.rpath_tag); put64(mut v, 1)          // DT_RPATH / DT_RUNPATH: offset 1 in the string table
+    put64(mut v, 0); put64(mut v, 0)                    // DT_NULL
+    put_str(mut v, p.tail)
+    v
+}
+
+fn interp_of(img: [u8]) -> str {
+    match binfmt.parse_elf64(img) { .Some(f) => binfmt.interp(img, f) ?? "none", .None => "not elf" }
+}
+
+/// The RPATH string of an image built by `elf_of`.
+fn rpath_of(img: [u8], p: Parts) -> str {
+    let at = 64 + 3 * 56 + p.interp.len() + 1 + p.slack + 1
+    let end = std.bytes.find_byte(img, at, img.len(), 0u8)
+    std.text.from_utf8_lossy(img[at..end])
+}
+
+const ABDUCO_INTERP: str = "@@HOMEBREW_PREFIX@@/lib/ld.so"
+const ABDUCO_RPATH: str = "@@HOMEBREW_PREFIX@@/Cellar/abduco/0.6/lib:@@HOMEBREW_PREFIX@@/lib"
+
+test "elf: the interpreter and the RPATH of a real bottle's shape are rewritten in place" {
+    let p = parts(ABDUCO_INTERP, ABDUCO_RPATH)
+    let img = elf_of(p)
+    let before = img.len()
+    relocate_elf(mut img, "/tmp/dt")?
+    assert img.len() == before
+    assert interp_of(img.view_of()) == "/tmp/dt/lib/ld.so"
+    assert rpath_of(img.view_of(), p) == "/tmp/dt/Cellar/abduco/0.6/lib:/tmp/dt/lib"
+    assert !has_placeholder(img.view_of())
+    assert binfmt.parse_elf64(img.view_of()) is .Some(_)
+}
+
+test "elf: the new string is padded with NUL so nothing after it moves" {
+    let p = parts(ABDUCO_INTERP, ABDUCO_RPATH)
+    let img = elf_of(p)
+    let original = elf_of(p)
+    relocate_elf(mut img, "/opt/decant")?
+    // every byte outside the two strings is the same
+    let interp_at: u64 = 64 + 3 * 56
+    let str_at = interp_at + ABDUCO_INTERP.len() + 1
+    let diffs: Vec<u64> = []
+    for i in 0..img.len() { if img[i] != original[i] { diffs.push(i) } }
+    assert diffs.len() > 0
+    for d in diffs { assert (d >= interp_at && d < interp_at + ABDUCO_INTERP.len()) || (d >= str_at && d < str_at + 1 + ABDUCO_RPATH.len()) }
+    // the tail of the interpreter slot is NUL
+    assert img[interp_at + "/opt/decant/lib/ld.so".len()] == 0u8
+}
+
+test "elf: RUNPATH is treated like RPATH, and @@HOMEBREW_CELLAR@@ becomes <prefix>/Cellar" {
+    let p = Parts { interp: "/lib64/ld-linux-x86-64.so.2", rpath: "@@HOMEBREW_CELLAR@@/x/1/lib", slack: 0, tail: "", rpath_tag: 29 }
+    let img = elf_of(p)
+    relocate_elf(mut img, "/tmp/dt")?
+    assert rpath_of(img.view_of(), p) == "/tmp/dt/Cellar/x/1/lib"
+    assert interp_of(img.view_of()) == "/lib64/ld-linux-x86-64.so.2"
+}
+
+test "elf: a prefix that does not fit is refused and the image is not changed" {
+    let p = parts("@@HOMEBREW_PREFIX@@/lib/ld.so", "@@HOMEBREW_PREFIX@@/lib")
+    let img = elf_of(p)
+    let original = elf_of(p)
+    let r = relocate_elf(mut img, "/a/very/long/prefix/that/overflows")
+    assert r == .Err(RelocError.TooLong { what: "@@HOMEBREW_PREFIX@@/lib/ld.so" })
+    assert img == original
+}
+
+test "elf: a marker that is not one we fill, or is somewhere else, is a refusal" {
+    let lib = elf_of(parts(ABDUCO_INTERP, "@@HOMEBREW_LIBRARY@@/x"))
+    assert relocate_elf(mut lib, "/tmp/dt") == .Err(RelocError.Leftover { what: "elf" })
+}
+
+test "elf: markers outside the path strings are replaced at the same width, with slashes after the prefix" {
+    let p = Parts { interp: ABDUCO_INTERP, rpath: "/ok", slack: 0, tail: "see @@HOMEBREW_PREFIX@@/share /home/linuxbrew/.linuxbrew/Cellar/x/1/share/locale @@HOMEBREW_CELLAR@@/y", rpath_tag: 15 }
+    let img = elf_of(p)
+    let before = img.len()
+    relocate_elf(mut img, "/tmp/dt")?
+    assert img.len() == before
+    let text = std.text.from_utf8_lossy(img.view_of())
+    assert text.contains("see /tmp/dt${std.text.repeat("/", 12)}/share")
+    assert text.contains(" /tmp/dt${std.text.repeat("/", 19)}/Cellar/x/1/share/locale")
+    assert text.contains(" /tmp/dt${std.text.repeat("/", 5)}/Cellar/y")
+    assert !has_placeholder(img.view_of())
+}
+
+test "elf: relocating twice changes nothing the second time; a file without markers is untouched" {
+    let img = elf_of(parts(ABDUCO_INTERP, ABDUCO_RPATH))
+    relocate_elf(mut img, "/tmp/dt")?
+    let once = elf_of(parts(ABDUCO_INTERP, ABDUCO_RPATH))
+    relocate_elf(mut once, "/tmp/dt")?
+    relocate_elf(mut once, "/tmp/dt")?
+    assert once == img
+    let plain = elf_of(parts("/lib64/ld-linux-x86-64.so.2", "/usr/lib"))
+    let copy = elf_of(parts("/lib64/ld-linux-x86-64.so.2", "/usr/lib"))
+    relocate_elf(mut plain, "/tmp/dt")?
+    assert plain == copy
+}
+
+test "elf: files that are not ELF64, or whose headers lie, are refused without a panic" {
+    let junk: Vec<u8> = [127u8, 69u8, 76u8, 70u8, 1u8, 1u8, 1u8, 0u8]
+    assert relocate_elf(mut junk, "/tmp/dt") == .Err(RelocError.NotElf)
+    let short: Vec<u8> = []
+    assert relocate_elf(mut short, "/tmp/dt") == .Err(RelocError.NotElf)
+    // an RPATH offset past the string table
+    let img = elf_of(parts("/lib/ld.so", "@@HOMEBREW_PREFIX@@/lib"))
+    let dyn_rpath_val_at: u64 = 64 + 3 * 56 + "/lib/ld.so".len() + 1 + (1 + "@@HOMEBREW_PREFIX@@/lib".len() + 1) + 2 * 16 + 8
+    img[dyn_rpath_val_at] = 250u8
+    assert relocate_elf(mut img, "/tmp/dt") == .Err(RelocError.Malformed { what: "RPATH outside the string table" })
+    // an interpreter segment that runs past the end of the file
+    let big = elf_of(parts("/lib/ld.so", "/usr/lib"))
+    let ph_interp_size_at: u64 = 64 + 56 + 32
+    big[ph_interp_size_at + 1] = 255u8
+    assert relocate_elf(mut big, "/tmp/dt") == .Err(RelocError.Malformed { what: "interpreter outside the file" })
+}
+
+test "text: the Java placeholder becomes the openjdk libexec directory" {
+    let src = std.bytes.of_str("exec @@HOMEBREW_JAVA@@ -cp x\n")
+    assert relocate_text(src.view_of(), "/tmp/dt")? == std.bytes.of_str("exec /tmp/dt/opt/openjdk/libexec -cp x\n").view_of().to_vec()
+}
+
+test "text: the Perl placeholder becomes the system's perl, and only in text" {
+    let src = std.bytes.of_str("#!@@HOMEBREW_PERL@@ -w\nuse strict;\n")
+    assert relocate_text(src.view_of(), "/tmp/dt")? == std.bytes.of_str("#!/usr/bin/perl -w\nuse strict;\n").view_of().to_vec()
+    let bin = std.bytes.of_str("a\u{0}@@HOMEBREW_PERL@@\u{0}")
+    assert relocate_file(bin.view_of().to_vec(), "/tmp/dt") == .Err(RelocError.Leftover { what: "a binary file that is not ELF" })
+}
+
+test "text: both placeholders are filled at any length, others are left and reported" {
+    let src = std.bytes.of_str("prefix=@@HOMEBREW_CELLAR@@/libogg/1.3.6\nlibdir=@@HOMEBREW_PREFIX@@/lib\n")
+    let out = relocate_text(src.view_of(), "/a/very/long/prefix/for/a/text/file")?
+    assert std.text.from_utf8_lossy(out.view_of()) == "prefix=/a/very/long/prefix/for/a/text/file/Cellar/libogg/1.3.6\nlibdir=/a/very/long/prefix/for/a/text/file/lib\n"
+    let other = std.bytes.of_str("x=@@HOMEBREW_REPOSITORY@@/y")
+    assert relocate_text(other.view_of(), "/tmp/dt") == .Err(RelocError.Leftover { what: "text" })
+    let none = std.bytes.of_str("nothing to see\n")
+    assert relocate_text(none.view_of(), "/tmp/dt")? == std.bytes.of_str("nothing to see\n").view_of().to_vec()
+}
+
+test "is_elf and has_placeholder" {
+    assert is_elf(elf_of(parts("/a", "/b")).view_of())
+    assert !is_elf(std.bytes.of_str("#!/bin/sh").view_of())
+    assert !is_elf(std.bytes.of_str("").view_of())
+    assert has_placeholder(std.bytes.of_str("a @@HOMEBREW_X@@").view_of())
+    assert !has_placeholder(std.bytes.of_str("a @@HOMEBREW").view_of())
+    assert !has_placeholder(std.bytes.of_str("@HOMEBREW_PREFIX@@").view_of())
+}
+
+test "binary files that are not ELF: markers are replaced at the same width, unknown ones refused, a long prefix refused" {
+    let data: Vec<u8> = [1u8, 0u8, 2u8]
+    for b in std.bytes.of_str("/home/linuxbrew/.linuxbrew/etc/ssl").view_of() { data.push(b) }
+    data.push(0u8)
+    let n = data.len()
+    let out = relocate_file(data, "/opt/decant")?
+    assert out.len() == n
+    assert std.text.from_utf8_lossy(out.view_of()).contains("/opt/decant${std.text.repeat("/", 15)}/etc/ssl")
+    let odd: Vec<u8> = [0u8]
+    for b in std.bytes.of_str("@@HOMEBREW_LIBRARY@@").view_of() { odd.push(b) }
+    assert relocate_file(odd, "/opt/decant") == .Err(RelocError.Leftover { what: "a binary file that is not ELF" })
+    let long: Vec<u8> = [0u8]
+    for b in std.bytes.of_str("/home/linuxbrew/.linuxbrew").view_of() { long.push(b) }
+    assert relocate_file(long, "/a/prefix/that/is/longer/than/twenty-six/bytes") == .Err(RelocError.TooLong { what: PH_LITERAL })
+}
+
+test "text: the build prefix is replaced at any length" {
+    let src = std.bytes.of_str("localedir=/home/linuxbrew/.linuxbrew/share/locale\n")
+    let out = relocate_text(src.view_of(), "/tmp/dt")?
+    assert std.text.from_utf8_lossy(out.view_of()) == "localedir=/tmp/dt/share/locale\n"
+}
+
+test "elf: a pinned bottle's program holds only the build prefix, and that is enough to be rewritten" {
+    let p = Parts { interp: "/lib64/ld-linux-x86-64.so.2", rpath: "/usr/lib", slack: 0, tail: "/home/linuxbrew/.linuxbrew/etc/openssl", rpath_tag: 15 }
+    let img = elf_of(p)
+    relocate_elf(mut img, "/tmp/dt")?
+    assert std.text.from_utf8_lossy(img.view_of()).contains("/tmp/dt${std.text.repeat("/", 19)}/etc/openssl")
+    assert !has_placeholder(img.view_of())
+}

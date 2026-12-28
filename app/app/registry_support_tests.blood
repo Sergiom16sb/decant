@@ -109,3 +109,9 @@ pub layer DownRegistry: decant.core.Registry {
     fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } { fail decant.core.NetError.Transport { what: "down" } }
     fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } { fail decant.core.NetError.Transport { what: "down" } }
 }
+
+/// The machine's dynamic loader, as a file on the test disk (`install` links `<prefix>/lib/ld.so` to it).
+fn fake_loader() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/lib64")?
+    std.sys.Fs.write("/lib64/ld-linux-x86-64.so.2", std.bytes.of_str("loader"))?
+}

@@ -24,12 +24,13 @@ fn cell_int(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 fails { DbError } {
 }
 
 fn keg_of_row(rs: bsqlite.RowSet, row: u64) -> decant.core.Keg fails { DbError } {
-    // columns: id, name, version, store_sha256, reason, state
+    // columns: id, name, version, store_sha256, reason, state, keg_only
     let id = cell_int(rs, row, 0)?
     let name = decant.core.ValidName.parse(cell_text(rs, row, 1)?) catch { e => { fail DbError.Corrupt { what: "keg name" } } }
     let version = decant.core.PkgVersion.parse(cell_text(rs, row, 2)?) catch { e => { fail DbError.Corrupt { what: "keg version" } } }
     let store = decant.core.Digest64.parse(cell_text(rs, row, 3)?) catch { e => { fail DbError.Corrupt { what: "keg digest" } } }
     let reason = match decant.core.Reason.parse(cell_text(rs, row, 4)?) { .Some(r) => r, .None => { fail DbError.Corrupt { what: "keg reason" } } }
     let state = match decant.core.KegState.parse(cell_text(rs, row, 5)?) { .Some(s) => s, .None => { fail DbError.Corrupt { what: "keg state" } } }
-    decant.core.Keg { id, name, version, store, reason, state }
+    let keg_only = match cell_int(rs, row, 6)? { 0 => false, 1 => true, _ => { fail DbError.Corrupt { what: "keg keg_only" } } }
+    decant.core.Keg { id, name, version, store, reason, keg_only, state }
 }

@@ -51,7 +51,7 @@ test "uninstall: refused while another keg depends on it, allowed with force" {
         let db = open_db()?
         defer db.close()
         let _ = install(mut db, "a", "libx", "1.0")?
-        let _ = install_keg(mut db, PREFIX, dg("b")?, nm("app")?, ver("1.0")?, decant.core.Reason.Direct, [nm("libx")?], 2)?
+        let _ = install_keg(mut db, PREFIX, dg("b")?, nm("app")?, ver("1.0")?, decant.core.Reason.Direct, false, [nm("libx")?], 2)?
         assert match uninstall(mut db, "libx", "1.0", false)? { .Err(InstallError.HasDependents { names }) => names.len() == 1, _ => false }
         assert exists("lib/libx.so.1")?
         assert decant.db.all_kegs(mut db)?.len() == 2

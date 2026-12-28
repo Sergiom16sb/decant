@@ -1,7 +1,7 @@
 namespace decant.app
 
 fn stage(mut db: decant.db.State, digest: str, name: str, version: str) -> Staged needs { std.sys.Fs } fails { InstallError, decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
-    stage_keg(mut db, PREFIX, dg(digest)?, nm(name)?, ver(version)?, decant.core.Reason.Direct, no_deps(), 5)?
+    stage_keg(mut db, PREFIX, dg(digest)?, nm(name)?, ver(version)?, decant.core.Reason.Direct, false, no_deps(), 5)?
 }
 
 fn switch(mut db: decant.db.State, name: str, version: str) -> Result<i64, InstallError> needs { std.sys.Fs } fails { decant.core.NameError, decant.core.VersionError } {

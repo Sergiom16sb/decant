@@ -9,10 +9,13 @@ namespace decant.store
 
 /// Output limits. `standard()` is for real bottles; tests pass small ones to exercise the caps.
 @derive(Eq, Show, Copy)
-pub struct Limits { total_bytes: u64, entry_bytes: u64, entries: u64 }
+pub struct Limits { total_bytes: u64, entry_bytes: u64, entries: u64, fold_case: bool }
 
+/// `fold_case`: refuse names that differ only in ASCII case, as two files that a case-insensitive disk would
+/// make one. Off on Linux (ext4, btrfs, xfs are case-sensitive and real bottles hold such pairs: openssl's
+/// `OPENSSL_VERSION_MAJOR.3ssl.gz` and `OPENSSL_version_major.3ssl.gz`); the macOS adapter turns it on (K6).
 pub fn Limits.standard() -> Limits {
-    Limits { total_bytes: 4_294_967_296, entry_bytes: 2_147_483_648, entries: 200_000 }
+    Limits { total_bytes: 4_294_967_296, entry_bytes: 2_147_483_648, entries: 200_000, fold_case: false }
 }
 
 const CHUNK: u64 = 65_536
@@ -48,12 +51,14 @@ struct Run {
     cur: str,
     cur_at: u64,
     symlinks: Set<str>,
+    /// Spellings seen, by ASCII-folded name; only filled when `limits.fold_case` is on.
+    spelled: Map<str, str>,
 }
 
 fn tar_error(e: tar.Error) -> ExtractError {
     match e {
-        tar.Error.PathRejected { at, fault } => ExtractError.UnsafePath { path: "offset ${at}" },
-        tar.Error.LinkRejected { at, fault } => ExtractError.UnsafeLink { path: "offset ${at}" },
+        tar.Error.PathRejected { at, fault } => ExtractError.UnsafePath { path: "offset ${at}: ${std.text.show(fault)}" },
+        tar.Error.LinkRejected { at, fault } => ExtractError.UnsafeLink { path: "offset ${at}: ${std.text.show(fault)}" },
         tar.Error.TooLarge { at, what, len, cap } => ExtractError.TooBig,
         _ => ExtractError.BadTar,
     }
@@ -76,11 +81,27 @@ fn through_link(links: Set<str>, rel: str) -> bool {
 
 fn file_mode(m: u32) -> u32 { if (m & 73) != 0 { 493 } else { 420 } }
 
+/// On a case-insensitive disk `A` and `a` are one file. With `fold_case` on, an entry or a parent directory that
+/// spells an already seen name differently is refused (`PathRejected` in the library; the library no longer
+/// looks at link targets, see `Options.raw()` below, so this is ours).
+fn note_spelling(mut run: Run, rel: str) fails { ExtractError } {
+    let upto = ""
+    for seg in rel.split("/") {
+        upto = if upto.len() == 0 { seg.clone() } else { "${upto}/${seg}" }
+        let key = decant.core.fold_ascii(upto)
+        match run.spelled.lookup(key.clone()) {
+            .Some(seen) => { if seen != upto { fail ExtractError.UnsafePath { path: rel.clone() } } },
+            .None => { run.spelled.insert(key, upto.clone()) },
+        }
+    }
+}
+
 fn begin_entry(mut run: Run, h: tar.Header) needs { std.sys.Fs } fails { ExtractError, std.sys.IoError } {
     run.entries = run.entries + 1
     if run.entries > run.limits.entries { fail ExtractError.TooManyEntries }
     let rel = checked(h.path, run.name, run.version)?
     if through_link(run.symlinks, rel) { fail ExtractError.UnsafePath { path: h.path.clone() } }
+    if run.limits.fold_case { note_spelling(mut run, rel)? }
     let full = "${run.dest}/${rel}"
     match h.kind {
         tar.Kind.Directory => {
@@ -103,6 +124,7 @@ fn begin_entry(mut run: Run, h: tar.Header) needs { std.sys.Fs } fails { Extract
         },
         tar.Kind.Hardlink => {
             let target = checked(h.link, run.name, run.version) catch { ExtractError.UnsafePath { path } => { fail ExtractError.UnsafeLink { path: path } }, e => { fail e } }
+            if through_link(run.symlinks, target) { fail ExtractError.UnsafeLink { path: h.link.clone() } }
             std.sys.Fs.link_os(std.path.OsPath.from_str("${run.dest}/${target}"), std.path.OsPath.from_str(full))?
             run.links = run.links + 1
         },
@@ -151,9 +173,9 @@ fn extract_inner(blob: VerifiedBlob, dest: str, name: decant.core.ValidName, ver
     let rd = tar.Reader.with_options(tar.Options {
         max_entry_bytes: limits.entry_bytes,
         max_tracked_paths: limits.entries * 2 + 16,
-        ..tar.Options.extract()
+        ..tar.Options.raw()
     })
-    let run = Run { dest: dest.clone(), limits, name: name.token(), version: version.raw(), entries: 0, files: 0, dirs: 0, links: 0, bytes: 0, cur: "", cur_at: 0, symlinks: Set.new() }
+    let run = Run { dest: dest.clone(), limits, name: name.token(), version: version.raw(), entries: 0, files: 0, dirs: 0, links: 0, bytes: 0, cur: "", cur_at: 0, symlinks: Set.new(), spelled: Map.new() }
     let fd = std.sys.Fs.open(blob.path(), std.sys.OpenHow.Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let inbuf = std.bytes.Bytes.with_capacity(CHUNK)

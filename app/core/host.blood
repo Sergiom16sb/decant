@@ -4,7 +4,8 @@ namespace decant.core
 // never asks the operating system: it gets a `Host` value, so every rule below is testable with
 // any host, and no platform check lives in the domain (REFERENCES R01).
 
-/// How much relocation the host can do. K1 to K4 only have `TextOnly` (docs/adr/0009).
+/// How much relocation the host can do (docs/adr/0009): `TextOnly` fills text files only; `TextAndBinary` also
+/// rewrites ELF programs and other binaries and takes pinned bottles (K5).
 @derive(Eq, Show, Copy)
 pub enum Relocator { TextOnly, TextAndBinary }
 
@@ -12,12 +13,22 @@ pub enum Relocator { TextOnly, TextAndBinary }
 pub struct Host { tags: Vec<BottleTag>, prefix: Prefix, relocator: Relocator }
 
 /// The host for Linux on `arch`: the tag Homebrew uses for it, then `all`.
-/// Only text relocation exists until K5, so `:any` and pinned bottles are refused at the pour check.
+/// Text, ELF and pinned bottles are all relocated (K5).
 pub fn linux_host(arch: std.os.CpuArch, move prefix: Prefix) -> Option<Host> {
     let tag = match arch { std.os.CpuArch.X86_64 => "x86_64_linux", std.os.CpuArch.Aarch64 => "arm64_linux" }
     let tags: Vec<BottleTag> = []
     for s in [tag, "all"] {
         match BottleTag.parse(s) { .Ok(t) => { tags.push(t) }, .Err(_) => { return .None } }
     }
-    .Some(Host { tags, prefix, relocator: Relocator.TextOnly })
+    .Some(Host { tags, prefix, relocator: Relocator.TextAndBinary })
+}
+
+/// Where the machine's own dynamic loader is. Homebrew's Linux bottles name `@@HOMEBREW_PREFIX@@/lib/ld.so`
+/// as the interpreter; decant makes `<prefix>/lib/ld.so` a link to this file (docs/adr/0009).
+pub fn Host.loader(h: Host) -> Option<str> {
+    if h.tags.len() == 0 { return .None }
+    let first = h.tags[0].name()
+    if first == "x86_64_linux" { return .Some("/lib64/ld-linux-x86-64.so.2") }
+    if first == "arm64_linux" { return .Some("/lib/ld-linux-aarch64.so.1") }
+    .None
 }

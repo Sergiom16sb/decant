@@ -33,7 +33,7 @@ fn sandbox(bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write(BLOB, bytes)?
 }
 
-fn small() -> Limits { Limits { total_bytes: 65_536, entry_bytes: 65_536, entries: 50 } }
+fn small() -> Limits { Limits { total_bytes: 65_536, entry_bytes: 65_536, entries: 50, fold_case: true } }
 
 /// Extract `es` with the given limits into the sandbox and return the outcome as a value.
 fn run_with(es: Vec<Ent>, limits: Limits) -> Result<Extracted, ExtractError> needs { std.sys.Fs } fails { std.sys.IoError, tar.Error, decant.core.DigestError, StoreError, decant.core.NameError, decant.core.VersionError } {

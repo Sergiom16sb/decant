@@ -54,7 +54,6 @@ fn fetch_text(name: str, e: FetchError) -> str {
             _ => "could not unpack ${p(name)}: ${p(std.text.show(why))}",
         },
         .Io { what } => "could not write while fetching ${p(name)}: ${p(what)}",
-        .NeedsRelocation { name: n, path } => "${p(n)}'s bottle contains Homebrew placeholders (${p(path)}); relocation is not supported yet",
     }
 }
 
@@ -65,6 +64,11 @@ fn install_text(name: str, e: InstallError) -> str {
         .Link { why } => match why {
             LinkError.Conflicts { paths } => "${p(name)} would overwrite files decant did not create (nothing was changed): ${p(std.text.join(paths, ", "))}",
             _ => "could not link ${p(name)}: ${p(std.text.show(why))}",
+        },
+        .Cellar { why } => match why {
+            decant.store.CellarError.Relocate { path, why: r } => "${p(name)}'s file ${p(path)} cannot be relocated (${p(std.text.show(r))}); nothing was installed",
+            decant.store.CellarError.TooLarge { path } => "${p(name)}'s file ${p(path)} is too large to relocate; nothing was installed",
+            _ => "could not build ${p(name)}: ${p(std.text.show(why))}",
         },
         .NoSuchKeg { name: n, version } => "${p(n)} ${p(version)} is not installed",
         _ => "could not install ${p(name)}: ${p(std.text.show(e))}",
@@ -78,10 +82,14 @@ pub fn render_error(e: UseError) -> str {
         .Plan { why } => plan_text(why),
         .Fetch { name, why } => fetch_text(name, why),
         .Install { name, why } => install_text(name, why),
+        .Loader { why } => match why {
+            LoaderError.Missing { path } => "this machine has no dynamic loader at ${p(path)}; relocated programs need it",
+            LoaderError.Conflict { path } => "${p(path)} exists and is not the loader link decant makes; move it away",
+            LoaderError.Io { what } => p(what),
+        },
         .Locked => "another decant is running (the lock is held)",
         .NotInstalled { name } => "${p(name)} is not installed",
         .NoPrevious { name } => "no older version of ${p(name)} is installed",
-        .KegOnly { name } => "${p(name)} is keg-only; decant does not install keg-only formulae yet",
         .Db { why } => "the state file: ${p(std.text.show(why))}",
         .Doctor { why } => "doctor: ${p(std.text.show(why))}",
         .Io { what } => p(what),

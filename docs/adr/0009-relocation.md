@@ -36,3 +36,7 @@ The assumption "`:any_skip_relocation` means text only" is wrong for dynamically
 - K4 keeps the scan as the guard: a bottle with a placeholder is refused, never installed half-relocated.
 - K5 must rewrite the ELF interpreter and RPATH, not only text. The host loader path is shorter than the interpreter placeholder (27 and 29 bytes), so an in-place rewrite is possible; whether to point at the host loader or at a `lib/ld.so` link in the prefix is a K5 decision.
 - The share of formulae K4 can install is much smaller than 34 %. It was not measured over the whole index; the sample is 15 and 22 formulae, not a random sample of the 2 594.
+
+## What K5 did (2026-12-28, branch `feat/k5-relocation`)
+
+Built as K4 predicted, with two changes ([K5-findings](../K5-findings.md)): (1) text files are replaced at any length, the ELF interpreter and RPATH strings in place with NUL padding, and every other marker in a binary at the **same width** (prefix, then `/` to fill the old text), so nothing after a string moves and no string layout is assumed; (2) pinned bottles are handled by the same code, because they hold the placeholders and also the literal build prefix `/home/linuxbrew/.linuxbrew` as C strings in `.rodata` and in text. The interpreter is `<prefix>/lib/ld.so`, a link decant makes to the machine's loader. The post-condition is still "no marker left": a marker that is not one of ours is a refusal.

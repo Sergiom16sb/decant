@@ -12,11 +12,11 @@ pub enum UseError {
     Install { name: str, why: InstallError },
     Db { why: decant.db.DbError },
     Doctor { why: DoctorError },
+    /// The machine has no dynamic loader to link `<prefix>/lib/ld.so` to, or that path is taken.
+    Loader { why: LoaderError },
     /// Another decant process holds the lock.
     Locked,
     NotInstalled { name: str },
-    /// Keg-only formulae (linked only under `opt`) are not handled yet: whether one is keg-only on Linux depends on the reason, which decant does not read (K5).
-    KegOnly { name: str },
     /// No older version of this formula is installed.
     NoPrevious { name: str },
     Io { what: str },
@@ -25,9 +25,14 @@ pub enum UseError {
 /// A refusal is something the user can fix; everything else is the environment failing (exit 2 and 1).
 pub fn UseError.is_refusal(e: UseError) -> bool {
     match e {
-        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } | .KegOnly { .. } => true,
-        .Fetch { why, .. } => match why { FetchError.NeedsRelocation { .. } => true, _ => false },
-        .Install { why, .. } => match why { InstallError.HasDependents { .. } | InstallError.AnotherVersionLinked { .. } => true, InstallError.Link { .. } => true, _ => false },
+        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } => true,
+
+        .Install { why, .. } => match why {
+            InstallError.HasDependents { .. } | InstallError.AnotherVersionLinked { .. } | InstallError.Link { .. } => true,
+            InstallError.Cellar { why: c } => match c { decant.store.CellarError.Relocate { .. } | decant.store.CellarError.TooLarge { .. } => true, _ => false },
+            _ => false,
+        },
+        .Loader { why } => match why { LoaderError.Io { .. } => false, _ => true },
         .Catalog { why } => match why { CatalogError.Net { why: n, .. } => match n { decant.core.NetError.Status { code } => code == 404u16, _ => false }, _ => false },
         _ => false,
     }
@@ -68,6 +73,10 @@ pub struct InstallReport {
     already: Vec<str>,
     /// Formulae that define a `post_install` step, which decant does not run (ADR-0002).
     not_run: Vec<str>,
+    /// Formulae installed keg-only: linked as `opt/<name>` and nothing else.
+    keg_only: Vec<str>,
+    /// Where the time went.
+    phases: Phases,
 }
 
 /// The plan only: what `install` would do, with no lock and no write.
@@ -77,6 +86,14 @@ pub fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.
     let installed = names_installed(mut db)?
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+}
+
+/// Make `<prefix>/lib/ld.so` point at the machine's loader, which relocated programs name as their interpreter.
+fn prepare_loader(prefix: str, host: decant.core.Host) needs { std.sys.Fs } fails { UseError } {
+    match host.loader() {
+        .Some(t) => { let _ = ensure_loader(prefix, t) catch { e => { fail UseError.Loader { why: e } } } },
+        .None => {},
+    }
 }
 
 fn already_of(names: Vec<decant.core.ValidName>, installed: Set<str>) -> Vec<str> {
@@ -102,17 +119,22 @@ pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.c
 fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
     sweep_tmp(prefix)?
     let installed = names_installed(mut db)?
+    let t0 = std.sys.Clock.now()
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
-    for s in steps.clone() { if s.formula.keg_only { fail UseError.KegOnly { name: s.formula.name.token() } } }
-    let report = InstallReport { installed: [], already: already_of(names, installed), not_run: [] }
+    if steps.len() > 0 { prepare_loader(prefix, host)? }
+    let report = InstallReport { installed: [], already: already_of(names, installed), not_run: [], keg_only: [], phases: Phases.zero() }
+    report.phases.plan = std.sys.Clock.now() - t0
     for s in steps {
         let name = s.formula.name.token()
-        let digest = fetch_step(prefix, s) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
+        let digest = fetch_step(prefix, s, mut report.phases) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
+        let k0 = std.sys.Clock.now()
         let reason = if contains_name(names, s.formula.name) { decant.core.Reason.Direct } else { decant.core.Reason.Dependency }
-        let _ = install_keg(mut db, prefix, digest, s.formula.name, s.formula.version, reason, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let _ = install_keg(mut db, prefix, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
         report.installed.push("${name} ${s.formula.version.raw()}")
         if s.formula.post_install_defined { report.not_run.push(name.clone()) }
+        if s.formula.keg_only { report.keg_only.push(name.clone()) }
+        report.phases.keg = report.phases.keg + (std.sys.Clock.now() - k0)
     }
     report
 }
@@ -173,7 +195,7 @@ fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: 
     for x in installed.items_view() { if x != n.token() { without.insert(x.clone()) } }
     let cat = load_catalog([n.clone()], host, without) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan([n.clone()], cat, host, without) catch { e => { fail UseError.Plan { why: e } } }
-    for s in steps.clone() { if s.formula.keg_only { fail UseError.KegOnly { name: s.formula.name.token() } } }
+    if steps.len() > 0 { prepare_loader(prefix, host)? }
     for s in steps { upgrade_step(mut db, prefix, host, n, cur, s)? }
     .Some("${n.token()} ${cur.version.raw()} -> ${latest.version.raw()}")
 }
@@ -181,12 +203,13 @@ fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: 
 /// One step of an upgrade: the formula itself is staged and switched to, a new dependency is installed.
 fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, cur: decant.core.Keg, s: decant.core.Step) needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
     let name = s.formula.name.token()
-    let digest = fetch_step(prefix, s) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
+    let spent = Phases.zero()
+    let digest = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
     if s.formula.name == n {
-        let _ = stage_keg(mut db, prefix, digest, s.formula.name, s.formula.version, cur.reason, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let _ = stage_keg(mut db, prefix, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
         switch_to(mut db, prefix, s.formula.name, s.formula.version) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     } else {
-        let _ = install_keg(mut db, prefix, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let _ = install_keg(mut db, prefix, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     }
 }
 
@@ -222,7 +245,7 @@ pub fn list_kegs(prefix: str) -> Vec<str> needs { std.sys.Fs } fails { UseError 
     defer decant.db.State.close(move db)
     let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
     let out: Vec<str> = []
-    for k in kegs { out.push("${k.name.token()} ${k.version.raw()} ${k.state.text()} ${k.reason.text()}") }
+    for k in kegs { out.push("${k.name.token()} ${k.version.raw()} ${k.state.text()} ${k.reason.text()}${if k.keg_only { " keg-only" } else { "" }}") }
     out.sort()
     out
 }

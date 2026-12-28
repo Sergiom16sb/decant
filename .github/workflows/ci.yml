@@ -1,0 +1,160 @@
+# Gate and smoke test on clean machines. Everything fetched is pinned: actions by commit, the Blood
+# compiler and bandage by SHA-256. No secrets, read-only token.
+name: ci
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  BANDAGE_VERSION: "0.2.0"
+
+jobs:
+  gate:
+    name: gate (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood and bandage (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "${{ matrix.bandage_sha }}"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: check
+        working-directory: app
+        run: blood check
+      - name: test
+        working-directory: app
+        run: blood test
+      - name: lint (0 findings, advice included)
+        working-directory: app
+        run: blood lint
+      - name: bandage
+        working-directory: app
+        run: |
+          bandage
+          bandage complexity
+
+  smoke:
+    # Real bottles from the real registry, installed into a fresh prefix, then each program is run
+    # with `--version` inside bubblewrap: no network, no home, /usr and the prefix read-only.
+    name: smoke (${{ matrix.runner }})
+    needs: gate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "${{ matrix.bandage_sha }}"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: bubblewrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          # Ubuntu 24.04 blocks unprivileged user namespaces by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Install and run
+        run: .github/smoke.sh "$RUNNER_TEMP/decant"
+
+
+  sample:
+    # Only when the commit message contains [sample]: 100 random formulae with their dependencies.
+    if: contains(github.event.head_commit.message, '[sample]')
+    name: sample (${{ matrix.arch }})
+    needs: gate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "${{ matrix.bandage_sha }}"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: Sample
+        run: .github/sample.sh "$RUNNER_TEMP/decant" 100 20261228
+
+  bench:
+    # Only when the commit message contains [bench]. One runner, so the numbers compare with each other
+    # and with nothing else: a shared 4-core machine has noisy neighbours and a fast network.
+    if: contains(github.event.head_commit.message, '[bench]')
+    name: bench (x86_64)
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: Install zerobrew 0.4.2 and nanobrew 0.1.216 (SHA-256 checked)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$HOME/.local/bin/zb" https://github.com/zerobrewhq/zerobrew/releases/download/v0.4.2/zb-linux-x64
+          echo "a70770ec75e124b43b91e90828d1e60c03a6361c47f5a35ed2ad3eb1051fb014  $HOME/.local/bin/zb" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/zb"
+          curl -fsSL -o "$RUNNER_TEMP/nb.tar.gz" https://github.com/justrach/nanobrew/releases/download/v0.1.216/nb-x86_64-linux.tar.gz
+          echo "8a924b8f4f754fafc5e8f6f514426d615c87705579be24cc25b531c78bead12f  $RUNNER_TEMP/nb.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nb.tar.gz" -C "$HOME/.local/bin" nb
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq && sudo apt-get install -y -qq eatmydata
+          sudo mkdir -p /opt/nanobrew && sudo chown -R "$USER" /opt/nanobrew
+          "$HOME/.local/bin/nb" init || true
+          /home/linuxbrew/.linuxbrew/bin/brew --version | head -1
+          "$HOME/.local/bin/zb" --version
+      - name: Bench
+        run: .github/bench.sh "$RUNNER_TEMP/decant" 3 "tree jq wget git"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench
+          path: /tmp/bench
+          retention-days: 30

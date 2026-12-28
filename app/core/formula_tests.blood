@@ -110,3 +110,20 @@ test "too many dependencies and absurdly nested JSON are refused" {
     let nest = "{\"name\":\"a\",\"versions\":{\"stable\":\"1\"},\"extra\":${std.text.repeat("[", 100)}${std.text.repeat("]", 100)}}"
     assert refusal(nest) == FormulaError.BadJson
 }
+
+fn with_keg_only(reason: str) -> str {
+    "{\"name\":\"zlib\",\"versions\":{\"stable\":\"1.3.1\"},\"revision\":0,\"dependencies\":[],\"keg_only\":true,\"keg_only_reason\":${reason},\"post_install_defined\":false,\"bottle\":{\"stable\":{\"files\":{}}}}"
+}
+
+test "keg-only: reasons that only hold on macOS do not make a formula keg-only on Linux" {
+    assert decode(with_keg_only("{\"reason\":\":provided_by_macos\",\"explanation\":\"\"}"))?.keg_only == false
+    assert decode(with_keg_only("{\"reason\":\":shadowed_by_macos\",\"explanation\":\"x\"}"))?.keg_only == false
+    assert decode(with_keg_only("{\"reason\":\":provided_pre_mojave\",\"explanation\":\"\"}"))?.keg_only == false
+}
+
+test "keg-only: versioned formulae and free-text reasons stay keg-only, and so does a flag without a reason" {
+    assert decode(with_keg_only("{\"reason\":\":versioned_formula\",\"explanation\":\"\"}"))?.keg_only == true
+    assert decode(with_keg_only("{\"reason\":\"it conflicts with OpenSSL\",\"explanation\":\"\"}"))?.keg_only == true
+    assert decode(with_keg_only("null"))?.keg_only == true
+    assert decode(with_keg_only("\"odd\""))?.keg_only == true
+}

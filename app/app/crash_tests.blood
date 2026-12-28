@@ -162,7 +162,7 @@ fn pkg(digest: str, version: str) -> Pkg fails { std.sys.IoError } {
 
 /// Does the operation succeed? Any refusal is a `false`: after the cut every call fails.
 fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
-    try { let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, no_deps(), 1)?; true } catch {
+    try { let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 1)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
         InstallError.Db { .. } => false,
@@ -174,7 +174,7 @@ fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
 }
 
 fn stage_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
-    try { let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, no_deps(), 2)?; true } catch {
+    try { let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 2)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
         InstallError.Db { .. } => false,
@@ -217,6 +217,7 @@ layer InstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } 
     }
 }
 
+@timeout(ms: 600000)
 test "crash sweep: install is absent, staged or complete at every cut, and a retry completes it" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, InstallTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -274,6 +275,7 @@ layer UninstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock 
     }
 }
 
+@timeout(ms: 600000)
 test "crash sweep: uninstall leaves the keg installed or gone at every cut, and a retry finishes it" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, UninstallTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -347,6 +349,7 @@ layer SwitchTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
     }
 }
 
+@timeout(ms: 600000)
 test "crash sweep: a version switch is the old version or the new one at every cut, never neither" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, SwitchTarget } {
         let s = std.sim.sim_fs_cut_sweep()?

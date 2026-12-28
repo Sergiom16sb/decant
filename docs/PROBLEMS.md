@@ -27,6 +27,8 @@ Status: `open` (no workaround), `worked around`, `upstream` (reported or reporta
 | P19 | K4 | `blood cache prune` also deletes package sources under `v1/pkgs`: after it, `blood check` failed with "cannot read safe package tree ... run blood pkg fetch", and the refetch needed the network (27.8 s for 3 packages). The verb has no option to keep package sources | a prune breaks offline work until `pkg fetch` runs; do not prune before a trip or a build without network | worked around (`blood pkg fetch`) |
 | P20 | K4 | `dbg` is the reporting that `silent_catch` accepts and release builds remove it: `blood build` warns `dbg_in_release` and names the seven places in decant where a best-effort cleanup failure is only reported with `dbg` | a cleanup that fails in the shipped binary is silent; `decant.store` and `decant.app` have no `.Stdio` to print with | worked around (documented, S12) |
 | P21 | K4 | `blood pkg add` needs the transitive grants of `http` (`schedule`, `tls`, `tls.io`) written by hand and only in the root `workspace.blood`; a member's `package.blood` with `grants` is refused with a clear message, one extra round trip each. `provide { std.sys.Host, http.Client.Host }` is `ambiguous_provider`; `provide { http.Client.Host }` alone gives `main` its host services | about 10 minutes the first time | worked around |
+| P22 | K5 | `pkg/tar` `Members.Extract` refuses three shapes that real Homebrew Linux bottles contain, with no switch except `Options.raw()`: ASCII case aliases (`openssl@4`), a symlink through a name a later entry makes a symlink (`icu4c`), a symlink above the archive root (`binutils`, `certifi`, `python`). Even `Members.Stream` refused `icu4c`. 3 of the first 12 refusals of the 60-formula sample | measured: K5-findings F6 |
+| P23 | K5 | A decant built on Ubuntu 24.04 (glibc 2.39) needs `GLIBC_2.38` and `GLIBC_ABI_DT_RELR`, so it does not start on Ubuntu 22.04 (glibc 2.35), the oldest host Homebrew supports. CI: both 22.04 runners, x86_64 and arm64, failed with that message when given the 24.04 binary; Blood cannot be built there (Clang 15, it needs 16) | CI run 52311595478 |
 
 ## P1: build time depends on the disk
 
@@ -107,6 +109,8 @@ Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that
 | P19 | Run `blood pkg fetch` in each project after a prune; do not prune before working offline | Candidate U8: `cache prune` should keep package sources or say so (no issue found) |
 | P20 | `Stdio` for the two packages would widen their `caps` (P14); a small `Diagnostics` service in `decant.core` whose live layer prints would keep them pure | Candidate U9: `silent_catch` should not accept `dbg` outside tests |
 | P21 | Documented in K4-findings; nothing to do | Not an issue: the messages are clear |
+| P22 | Own checks (K5-findings F6, SECURITY S03 S04); candidate U10 | `Members.Extract` is stricter than what the ecosystem it is used for needs, with no option to relax single rules |
+| P23 | Already filed upstream: #6123 (RELR), #1476 (static musl target). Release binaries must be built on the oldest glibc to support, or static; until then decant needs glibc 2.38 or newer. Nothing to file | The 22.04 runners stay out of CI until that is solved |
 
 ### Rule that came out of this
 
