@@ -118,7 +118,7 @@ pub fn diagnose(mut db: decant.db.State, prefix: str) -> Vec<Finding> needs { st
 pub struct Repaired { fixed: u64, left: Vec<Finding> }
 
 /// Fix one finding if it can be fixed without a decision. False means it needs a person.
-fn repair_one(mut db: decant.db.State, prefix: str, f: Finding) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
+fn repair_one(mut db: decant.db.State, prefix: str, built_for: str, f: Finding) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
     match f {
         Finding.OrphanLink { path, target } => {
             let _ = try { decant.store.remove_if_ours(prefix, path, target)? } catch { e => { fail dio(e) } }
@@ -137,7 +137,11 @@ fn repair_one(mut db: decant.db.State, prefix: str, f: Finding) -> bool needs { 
             } catch { e => { fail dio(e) } }
             true
         },
-        Finding.KegDirMissing { name, version } => rebuild_keg(mut db, prefix, name, version)?,
+        Finding.KegDirMissing { name, version } => {
+            let n = decant.core.ValidName.parse(name) catch { e => { fail DoctorError.Io { what: "keg name" } } }
+            let v = decant.core.PkgVersion.parse(version) catch { e => { fail DoctorError.Io { what: "keg version" } } }
+            rebuild_keg(mut db, prefix, built_for, n, v)?
+        },
         Finding.KegDirUnknown { path } => false,
     }
 }
@@ -145,24 +149,22 @@ fn repair_one(mut db: decant.db.State, prefix: str, f: Finding) -> bool needs { 
 /// Fix what can be fixed without a decision: remove orphan links and temporaries, put ledger links
 /// back as the ledger says, rebuild a missing keg directory from its store entry. What needs a person
 /// (a user's file where a link should be, an unknown keg directory) is returned in `left`.
-pub fn repair(mut db: decant.db.State, prefix: str, findings: Vec<Finding>) -> Repaired needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
+pub fn repair(mut db: decant.db.State, prefix: str, built_for: str, findings: Vec<Finding>) -> Repaired needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
     let fixed: u64 = 0
     let left: Vec<Finding> = []
     for f in findings {
-        if repair_one(mut db, prefix, f)? { fixed = fixed + 1 } else { left.push(f.clone()) }
+        if repair_one(mut db, prefix, built_for, f)? { fixed = fixed + 1 } else { left.push(f.clone()) }
     }
     Repaired { fixed, left }
 }
 
 /// Rebuild a keg directory from its store entry. False when the store entry is gone too.
-fn rebuild_keg(mut db: decant.db.State, prefix: str, name: str, version: str) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
-    let n = decant.core.ValidName.parse(name) catch { e => { fail DoctorError.Io { what: "keg name" } } }
-    let v = decant.core.PkgVersion.parse(version) catch { e => { fail DoctorError.Io { what: "keg version" } } }
+fn rebuild_keg(mut db: decant.db.State, prefix: str, built_for: str, n: decant.core.ValidName, v: decant.core.PkgVersion) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
     let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail ddb(e) } }
     for k in kegs {
         if k.version != v { continue }
         let entry = decant.store.Store.at(prefix).entry(k.store)
-        let made = try { decant.store.materialize(prefix, entry, n, v)? ; true } catch { decant.store.CellarError.NoSuchEntry { path } => false, decant.store.CellarError.Io { what } => { fail DoctorError.Io { what } }, decant.store.CellarError.Relocate { path, why } => { fail DoctorError.Io { what: "cannot relocate ${path}" } }, decant.store.CellarError.TooLarge { path } => { fail DoctorError.Io { what: "too large to relocate: ${path}" } } }
+        let made = try { decant.store.materialize(prefix, built_for, entry, n, v)? ; true } catch { decant.store.CellarError.NoSuchEntry { path } => false, decant.store.CellarError.Io { what } => { fail DoctorError.Io { what } }, decant.store.CellarError.Relocate { path, why } => { fail DoctorError.Io { what: "cannot relocate ${path}" } }, decant.store.CellarError.TooLarge { path } => { fail DoctorError.Io { what: "too large to relocate: ${path}" } } }
         return made
     }
     false

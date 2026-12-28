@@ -85,15 +85,15 @@ priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 nee
     0
 }
 
-priv fn do_rollback(prefix: str, raw: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+priv fn do_rollback(prefix: str, built_for: str, raw: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     let names = match names_of([raw.clone()]) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
-    let line = try { decant.app.rollback_formula(prefix, names[0].clone())? } catch { e => { return code_of(e) } }
+    let line = try { decant.app.rollback_formula(prefix, built_for, names[0].clone())? } catch { e => { return code_of(e) } }
     out("rolled back ${line}")
     0
 }
 
-priv fn do_doctor(prefix: str, fix: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
-    let r = try { decant.app.run_doctor(prefix, fix)? } catch { e => { return code_of(e) } }
+priv fn do_doctor(prefix: str, built_for: str, fix: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    let r = try { decant.app.run_doctor(prefix, built_for, fix)? } catch { e => { return code_of(e) } }
     for f in r.0 { out(decant.app.render_finding(f)) }
     if r.0.len() == 0 { out("nothing wrong") }
     if fix { out("fixed ${r.1.fixed}, left ${r.1.left.len()}") }
@@ -116,8 +116,15 @@ priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 /// (`std.sys.Env` cannot be reached from a worker task).
 priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host }
 
+/// The host on macOS: the release is read from the system version file, which every macOS has.
+priv fn macos_of(arch: std.os.CpuArch, move prefix: decant.core.Prefix) -> Result<Option<decant.core.Host>, u8> needs { std.sys.Stdio, std.sys.Fs } {
+    let plist = try { std.sys.Fs.read_text("/System/Library/CoreServices/SystemVersion.plist")? } catch { std.sys.IoError { .. } => { err("could not read the macOS version file"); return .Err(1) }, std.Malformed => { err("the macOS version file is not text"); return .Err(1) } }
+    let major = match decant.core.macos_major(plist) { .Some(m) => m, .None => { err("could not tell which macOS this is"); return .Err(1) } }
+    .Ok(decant.core.macos_host(arch, major, move prefix))
+}
+
 /// `Ok` for a command that runs, `Err(status)` for one that is answered here (help, version) or refused.
-priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env } {
+priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     match p.cmd {
         .Help => { return .Err(usage()) },
         .Version => { out("decant 0.0.1 (a learning project: Blood's TLS and crypto are unaudited; do not use for real installs)"); return .Err(0) },
@@ -126,7 +133,8 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let path = p.prefix ?? decant.core.DEFAULT_PREFIX
     let prefix = match decant.core.Prefix.parse(path, decant.core.PrefixPolicy.Strict) { .Ok(x) => x, .Err(e) => { err("the prefix ${decant.core.printable(path)} is refused (${std.text.show(e)})"); return .Err(2) } }
     let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return .Err(1) } }
-    let host = match decant.core.linux_host(arch, move prefix) { .Some(h) => h, .None => { err("no bottles for this machine"); return .Err(2) } }
+    let made = if std.os.macos() { macos_of(arch, move prefix)? } else { decant.core.linux_host(arch, move prefix) }
+    let host = match made { .Some(h) => h, .None => { err("no bottles for this machine"); return .Err(2) } }
     let root = host.prefix.path()
     .Ok(Resolved { cmd: p.cmd.clone(), root, host })
 }
@@ -146,9 +154,9 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.
         .Install { names, dry_run } => do_install(root, host, names, dry_run),
         .Uninstall { names, force } => do_uninstall(root, names, force),
         .Upgrade { names } => do_upgrade(root, host, names),
-        .Rollback { name } => do_rollback(root, name),
+        .Rollback { name } => do_rollback(root, host.built_for, name),
         .List => do_list(root),
-        .Doctor { fix } => do_doctor(root, fix),
+        .Doctor { fix } => do_doctor(root, host.built_for, fix),
         .Cleanup => do_cleanup(root),
         _ => usage(),
     }

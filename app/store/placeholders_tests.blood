@@ -43,7 +43,7 @@ test "file_contains: a marker split across two chunks is found, and a file of ex
 
 test "file_has_any: a marker is found wherever the chunk seam falls inside it, for both of the markers decant looks for" {
     provide { std.sys.MemFs } {
-        let pats: Vec<str> = [decant.core.PH_ANY, decant.core.PH_LITERAL]
+        let pats: Vec<str> = [decant.core.PH_ANY, decant.core.BUILT_FOR_LINUX]
         for p in pats.clone() {
             let m = std.bytes.of_str(p)
             // the marker starts k bytes before the end of the first chunk: k = 1 puts all but one byte in the second

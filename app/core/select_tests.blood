@@ -67,3 +67,48 @@ test "linux_host: x86_64 and aarch64 get their own tag then all; each gets its o
     assert a.tags[0].name() == "arm64_linux"
 }
 
+
+fn tag_names(h: Host) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in h.tags { out.push(t.name()) }
+    out
+}
+
+test "macos_host: the tag of the release, every older one with bottles, then all; Intel and ancient releases get none" {
+    let p = pf("/opt/decant")?
+    let seq = macos_host(std.os.CpuArch.Aarch64, 15, move p.clone()) ?? { assert false; return }
+    assert tag_names(seq) == ["arm64_sequoia", "arm64_sonoma", "arm64_ventura", "arm64_monterey", "arm64_big_sur", "all"]
+    assert seq.relocator == Relocator.TextAndBinary
+    assert seq.built_for == BUILT_FOR_MACOS
+    assert seq.loader() == .None
+    let tahoe = macos_host(std.os.CpuArch.Aarch64, 26, move p.clone()) ?? { assert false; return }
+    assert tahoe.tags[0].name() == "arm64_tahoe" && tahoe.tags[1].name() == "arm64_sequoia"
+    // a release the table does not know yet is offered every tag, newest first
+    let future = macos_host(std.os.CpuArch.Aarch64, 40, move p.clone()) ?? { assert false; return }
+    assert future.tags[0].name() == "arm64_golden_gate" && future.tags.len() == 8
+    // between two named releases, the older one (20 is after 15 and before 26)
+    let between = macos_host(std.os.CpuArch.Aarch64, 20, move p.clone()) ?? { assert false; return }
+    assert between.tags[0].name() == "arm64_sequoia"
+    assert macos_host(std.os.CpuArch.Aarch64, 10, move p.clone()).is_none()
+    assert macos_host(std.os.CpuArch.X86_64, 15, move p.clone()).is_none()
+}
+
+test "macos_host: a bottle built for an older release is chosen when the newer one has none, and the newest tag wins" {
+    let p = pf("/opt/decant")?
+    let h = macos_host(std.os.CpuArch.Aarch64, 15, move p.clone()) ?? { assert false; return }
+    let any = Cellar.parse(":any")?
+    assert pick([bf("arm64_sonoma", "a", any)?, bf("arm64_sequoia", "b", any)?, bf("all", "c", any)?], h) == "arm64_sequoia"
+    assert pick([bf("arm64_sonoma", "a", any)?, bf("all", "c", any)?], h) == "arm64_sonoma"
+    assert pick([bf("arm64_tahoe", "a", any)?, bf("x86_64_linux", "d", any)?], h) == "none"
+}
+
+test "macos_major: the first number of ProductVersion in the plist, nothing for any other text" {
+    let plist = "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\t<key>ProductVersion</key>\n\t<string>15.8.3</string>\n\t<key>BuildVersion</key>\n\t<string>24H241</string>\n</dict>\n</plist>\n"
+    assert macos_major(plist) == .Some(15)
+    assert macos_major("<key>ProductVersion</key><string>26.0</string>") == .Some(26)
+    assert macos_major("<key>ProductVersion</key>\n<string>11</string>") == .Some(11)
+    assert macos_major("<key>ProductVersion</key><string>beta</string>").is_none()
+    assert macos_major("<key>ProductVersion</key><string>99999.1</string>").is_none()
+    assert macos_major("<key>ProductName</key><string>14.1</string>").is_none()
+    assert macos_major("").is_none()
+}

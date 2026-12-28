@@ -136,7 +136,7 @@ test "relocation: on a real disk the relocated file is a copy, the rest are hard
         put_exec(top, "bin/tool-config", std.bytes.of_str("#!/bin/sh\necho @@HOMEBREW_PREFIX@@\n"))?
         put_file(top, "share/doc/README", std.bytes.of_str("plain\n"))?
         let d = dg("d")?
-        let made = decant.store.materialize(root.clone(), "${root}/store/${d.hex()}", nm("tool")?, ver("1.0")?)?
+        let made = decant.store.materialize(root.clone(), decant.core.BUILT_FOR_LINUX, "${root}/store/${d.hex()}", nm("tool")?, ver("1.0")?)?
         assert made.relocated == 1 && made.hard_links == 1
         assert std.sys.Fs.read_text("${root}/Cellar/tool/1.0/bin/tool-config")? == "#!/bin/sh\necho ${root}\n"
         assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/share/doc/README")?.nlink == 2

@@ -9,7 +9,7 @@ fn findings(mut db: decant.db.State) -> Vec<Finding> needs { std.sys.Fs } fails 
 
 fn fix(mut db: decant.db.State) -> Repaired needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
     let f = diagnose(mut db, PREFIX)?
-    repair(mut db, PREFIX, f)?
+    repair(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, f)?
 }
 
 test "doctor: a clean install has nothing to report, and a user's own link is not an orphan" {

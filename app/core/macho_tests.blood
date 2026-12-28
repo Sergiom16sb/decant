@@ -1,0 +1,129 @@
+namespace decant.core
+
+// Relocating a macOS program: the paths in its load commands are rewritten at the same width, and then the file
+// is signed again, because an arm64 program whose signature does not match its bytes is killed at start. The
+// files below are built here, byte by byte, so no binary is committed; the real Homebrew bottles are tried by
+// `.github/smoke-mac.sh` on a macOS runner.
+
+fn m32(mut b: Vec<u8>, v: u32) { b.push((v & 255u32).to_u8()); b.push(((v >> 8u32) & 255u32).to_u8()); b.push(((v >> 16u32) & 255u32).to_u8()); b.push(((v >> 24u32) & 255u32).to_u8()) }
+fn m64(mut b: Vec<u8>, v: u64) { m32(mut b, (v & 4294967295u64).to_u32()); m32(mut b, (v >> 32u64).to_u32()) }
+fn name16(mut b: Vec<u8>, s: str) {
+    let raw = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < 16 { if i < raw.len() { b.push(raw[i]) } else { b.push(0u8) }; i = i + 1 }
+}
+
+fn segment(mut b: Vec<u8>, name: str, vmaddr: u64, fileoff: u64, filesize: u64, prot: u32) {
+    m32(mut b, 25u32); m32(mut b, 72u32); name16(mut b, name)
+    m64(mut b, vmaddr); m64(mut b, 16384u64); m64(mut b, fileoff); m64(mut b, filesize)
+    m32(mut b, prot); m32(mut b, prot); m32(mut b, 0u32); m32(mut b, 0u32)
+}
+
+fn dylib_cmd(mut b: Vec<u8>, path: str) {
+    let raw = std.bytes.of_str(path)
+    let size = (24 + raw.len() + 1 + 7) / 8 * 8
+    m32(mut b, 12u32); m32(mut b, size.to_u32()); m32(mut b, 24u32); m32(mut b, 2u32); m32(mut b, 65536u32); m32(mut b, 65536u32)
+    for x in raw.view_of() { b.push(x) }
+    let k: u64 = 24 + raw.len()
+    while k < size { b.push(0u8); k = k + 1 }
+}
+
+/// A 64-bit arm64 Mach-O with one dependency `dep` and `text` in its first page after the load commands, with a
+/// signature slot of 16 bytes that holds nothing yet.
+fn macho_with(dep: str, text: str, slot: Vec<u8>) -> Vec<u8> {
+    let cmds: Vec<u8> = []
+    segment(mut cmds, "__TEXT", 4294967296u64, 0u64, 16384u64, 5u32)
+    segment(mut cmds, "__LINKEDIT", 4294983680u64, 16384u64, slot.len(), 1u32)
+    dylib_cmd(mut cmds, dep)
+    m32(mut cmds, 29u32); m32(mut cmds, 16u32); m32(mut cmds, 16384u32); m32(mut cmds, slot.len().to_u32())
+    let img: Vec<u8> = []
+    m32(mut img, 4277009103u32); m32(mut img, 16777228u32); m32(mut img, 0u32); m32(mut img, 2u32)
+    m32(mut img, 4u32); m32(mut img, cmds.len().to_u32()); m32(mut img, 2097285u32); m32(mut img, 0u32)
+    for x in cmds.view_of() { img.push(x) }
+    for x in std.bytes.of_str(text).view_of() { img.push(x) }
+    while img.len() < 16384 { img.push(0u8) }
+    for x in slot.view_of() { img.push(x) }
+    img
+}
+
+fn unsigned_macho(dep: str, text: str) -> Vec<u8> { macho_with(dep, text, [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) }
+
+fn signed_macho(dep: str, text: str, identifier: str) -> Vec<u8> fails { binfmt.CodeSignError } {
+    binfmt.sign_adhoc(unsigned_macho(dep, text), identifier)?.image
+}
+
+fn deps_of(image: Vec<u8>) -> Vec<str> {
+    match binfmt.parse_macho64(image.view_of()) { .Some(m) => binfmt.linked_dylibs(m), .None => [] }
+}
+
+fn identifier_of(image: Vec<u8>) -> str fails { binfmt.VerifyError } { binfmt.verify_adhoc(image.view_of())?.identifier }
+
+test "macho: a dependency under @@HOMEBREW_PREFIX@@ is rewritten at the same width and the file is signed again under its own name" {
+    let dep = "@@HOMEBREW_PREFIX@@/opt/oniguruma/lib/libonig.5.dylib"
+    let before = signed_macho(dep, "", "libjq.1")?
+    let out = relocate_file(before.clone(), "/tmp/dt", BUILT_FOR_MACOS)?
+    assert deps_of(out) == ["/tmp/dt/////////////opt/oniguruma/lib/libonig.5.dylib"]
+    assert out.len() == before.len()
+    assert !has_placeholder(out.view_of(), BUILT_FOR_MACOS)
+    assert identifier_of(out)? == "libjq.1"
+    // the signature was made over the new bytes: it checks, and the old file's did not match them
+    assert binfmt.verify_adhoc(out.view_of())?.pages == binfmt.verify_adhoc(before.view_of())?.pages
+}
+
+test "macho: the Cellar marker keeps its /Cellar, and the build prefix in text is replaced only for the host that built it" {
+    let dep = "@@HOMEBREW_CELLAR@@/jq/1.8.2/lib/libjq.1.dylib"
+    let image = signed_macho(dep, "config=/opt/homebrew/etc/jq\n", "jq")?
+    let for_mac = relocate_file(image.clone(), "/tmp/dt", BUILT_FOR_MACOS)?
+    assert deps_of(for_mac) == ["/tmp/dt//////Cellar/jq/1.8.2/lib/libjq.1.dylib"]
+    assert std.bytes.find(for_mac.view_of(), 0, for_mac.len(), std.bytes.of_str("config=/tmp/dt///////etc/jq").view_of()) < for_mac.len()
+    assert identifier_of(for_mac)? == "jq"
+    // Linux's build prefix is not this file's: the text stays as it is, so the pinned string is a refusal only on a macOS host
+    let for_linux = relocate_file(image.clone(), "/tmp/dt", BUILT_FOR_LINUX)?
+    assert std.bytes.find(for_linux.view_of(), 0, for_linux.len(), std.bytes.of_str("config=/opt/homebrew/etc/jq").view_of()) < for_linux.len()
+}
+
+test "macho: a file that was not signed stays unsigned, and one that cannot be made to fit or is left half done is refused" {
+    let plain = unsigned_macho("@@HOMEBREW_PREFIX@@/opt/x/lib/libx.dylib", "")
+    let out = relocate_file(plain.clone(), "/tmp/dt", BUILT_FOR_MACOS)?
+    assert !binfmt.is_signed(out.view_of())
+    assert deps_of(out)[0].starts_with("/tmp/dt/")
+    let long = signed_macho("@@HOMEBREW_PREFIX@@/opt/x/lib/libx.dylib", "", "x")?
+    assert relocate_file(long, "/a/prefix/longer/than/nineteen/bytes", BUILT_FOR_MACOS) == .Err(RelocError.TooLong { what: "@@HOMEBREW_PREFIX@@" })
+    let odd = signed_macho("@@HOMEBREW_PREFIX@@/opt/x/lib/libx.dylib", "@@HOMEBREW_NEWTHING@@", "x")?
+    assert relocate_file(odd, "/tmp/dt", BUILT_FOR_MACOS) == .Err(RelocError.Leftover { what: "a binary file that is not ELF" })
+}
+
+fn be32(mut b: Vec<u8>, v: u32) { b.push(((v >> 24u32) & 255u32).to_u8()); b.push(((v >> 16u32) & 255u32).to_u8()); b.push(((v >> 8u32) & 255u32).to_u8()); b.push((v & 255u32).to_u8()) }
+
+/// A signature as Homebrew's bottles have it: a SuperBlob with a code directory (slot 0) and a requirements blob
+/// (slot 2), every field big endian, the identifier in the code directory at the offset its header names.
+fn brewed_signature(identifier: str) -> Vec<u8> {
+    let sig: Vec<u8> = []
+    be32(mut sig, 4208856256u32); be32(mut sig, 84u32); be32(mut sig, 2u32)
+    be32(mut sig, 0u32); be32(mut sig, 28u32)
+    be32(mut sig, 2u32); be32(mut sig, 72u32)
+    be32(mut sig, 4208856066u32); be32(mut sig, 44u32); be32(mut sig, 132096u32); be32(mut sig, 2u32); be32(mut sig, 0u32); be32(mut sig, 24u32)
+    for x in std.bytes.of_str(identifier).view_of() { sig.push(x) }
+    sig.push(0u8)
+    while sig.len() < 72 { sig.push(0u8) }
+    be32(mut sig, 4208856064u32); be32(mut sig, 12u32); be32(mut sig, 0u32)
+    sig
+}
+
+test "macho: the identifier is read from a signature that has Homebrew's extra blobs, which binfmt.verify_adhoc refuses" {
+    let image = macho_with("/usr/lib/libSystem.B.dylib", "", brewed_signature("brewed-tool"))
+    assert signature_identifier(image.view_of()) == .Some("brewed-tool")
+    assert signature_identifier(unsigned_macho("/usr/lib/libSystem.B.dylib", "").view_of()) == .None
+    assert signature_identifier(std.bytes.of_str("not a mach-o").view_of()) == .None
+}
+
+test "built_for: the build prefix is a marker only for the host whose bottles were built under it" {
+    let text = std.bytes.of_str("prefix=/opt/homebrew/etc\n")
+    assert has_placeholder(text.view_of(), BUILT_FOR_MACOS)
+    assert !has_placeholder(text.view_of(), BUILT_FOR_LINUX)
+    assert relocate_text(text.view_of(), "/tmp/dt", BUILT_FOR_MACOS)? == std.bytes.of_str("prefix=/tmp/dt/etc\n").view_of().to_vec()
+    assert relocate_text(text.view_of(), "/tmp/dt", BUILT_FOR_LINUX)? == text.view_of().to_vec()
+    let linux_text = std.bytes.of_str("prefix=/home/linuxbrew/.linuxbrew/etc\n")
+    assert has_placeholder(linux_text.view_of(), BUILT_FOR_LINUX)
+    assert !has_placeholder(linux_text.view_of(), BUILT_FOR_MACOS)
+}

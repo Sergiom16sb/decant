@@ -36,11 +36,11 @@ fn do_act(a: Act, p: Keg3) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails {
     defer db.close()
     try {
         if a.kind == 0u8 {
-            let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, p.deps, 1)?
+            let _ = install_keg(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, p.deps, 1)?
         } else if a.kind == 1u8 {
-            let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, p.deps, 1)?
+            let _ = stage_keg(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, p.deps, 1)?
         } else if a.kind == 2u8 {
-            switch_to(mut db, PREFIX, p.name, p.version)?
+            switch_to(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, p.name, p.version)?
         } else {
             for k in decant.db.kegs_named(mut db, p.name)? { if k.version == p.version { uninstall_keg(mut db, PREFIX, k, false)? } }
         }

@@ -1,13 +1,13 @@
 namespace decant.app
 
 fn stage(mut db: decant.db.State, digest: str, name: str, version: str) -> Staged needs { std.sys.Fs, std.tasks.Tasks } fails { InstallError, decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
-    stage_keg(mut db, PREFIX, dg(digest)?, nm(name)?, ver(version)?, decant.core.Reason.Direct, false, no_deps(), 5)?
+    stage_keg(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, dg(digest)?, nm(name)?, ver(version)?, decant.core.Reason.Direct, false, no_deps(), 5)?
 }
 
 fn switch(mut db: decant.db.State, name: str, version: str) -> Result<i64, InstallError> needs { std.sys.Fs, std.tasks.Tasks } fails { decant.core.NameError, decant.core.VersionError } {
     let n = nm(name)?
     let v = ver(version)?
-    try { switch_to(mut db, PREFIX, n, v)?; .Ok(0) } catch { e => .Err(e) }
+    try { switch_to(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, n, v)?; .Ok(0) } catch { e => .Err(e) }
 }
 
 fn state_of(mut db: decant.db.State, name: str, version: str) -> decant.core.KegState needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError, decant.core.VersionError, std.NotFound } {

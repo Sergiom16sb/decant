@@ -43,7 +43,7 @@ fn install(mut db: decant.db.State, digest: str, name: str, version: str) -> Res
     let d = dg(digest)?
     let n = nm(name)?
     let v = ver(version)?
-    try { .Ok(install_keg(mut db, PREFIX, d, n, v, decant.core.Reason.Direct, false, no_deps(), 1)?) } catch { e => .Err(e) }
+    try { .Ok(install_keg(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, d, n, v, decant.core.Reason.Direct, false, no_deps(), 1)?) } catch { e => .Err(e) }
 }
 
 fn target_of(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read_link("${PREFIX}/${rel}")? }

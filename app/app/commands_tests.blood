@@ -226,13 +226,13 @@ test "upgrade then rollback: the new version is linked in one switch, the old on
             assert again.len() == 0
         }
         provide { FakeRegistry([], []) } {
-            let back = rollback_formula(PREFIX, roots(["tool"])?[0].clone())?
+            let back = rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?[0].clone())?
             assert back == "tool 1.1 -> 1.0"
             assert read("bin/tool")? == "TOOL1"
             assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct, tool 1.1 unlinked direct"
             assert RegProbe.asked().len() == 0
             let again = roots(["tool"])?[0].clone()
-            let r: Result<str, UseError> = try { .Ok(rollback_formula(PREFIX, again)?) } catch { e => .Err(e) }
+            let r: Result<str, UseError> = try { .Ok(rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, again)?) } catch { e => .Err(e) }
             assert match r { .Err(UseError.NoPrevious { .. }) => true, _ => false }
         }
     }
@@ -253,7 +253,7 @@ test "list and doctor report what the ledger says, and doctor --fix leaves a hea
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
         assert list_kegs(PREFIX)? == ["lib 1.0 linked dependency", "tool 1.0 linked direct"]
-        let d = run_doctor(PREFIX, true)?
+        let d = run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, true)?
         assert d.0.len() == 0
         assert d.1.fixed == 0
     }
@@ -270,10 +270,10 @@ test "install: a keg-only formula is linked as opt/NAME only, and doctor agrees"
         assert target_of("opt/tool")? == "../Cellar/tool/1.0"
         assert !exists("bin")?
         assert read("opt/tool/bin/tool")? == "T"
-        let d = run_doctor(PREFIX, false)?
+        let d = run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?
         assert d.0.len() == 0
         std.sys.Fs.remove_tree("${PREFIX}/opt/tool")?
-        let fixed = run_doctor(PREFIX, true)?
+        let fixed = run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, true)?
         assert fixed.1.fixed == 1 && fixed.1.left.len() == 0
         assert target_of("opt/tool")? == "../Cellar/tool/1.0"
         assert !exists("bin")?

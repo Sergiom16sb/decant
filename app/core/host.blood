@@ -10,7 +10,7 @@ namespace decant.core
 pub enum Relocator { TextOnly, TextAndBinary }
 
 @derive(Show)
-pub struct Host { tags: Vec<BottleTag>, prefix: Prefix, relocator: Relocator }
+pub struct Host { tags: Vec<BottleTag>, prefix: Prefix, relocator: Relocator, built_for: str }
 
 /// The host for Linux on `arch`: the tag Homebrew uses for it, then `all`.
 /// Text, ELF and pinned bottles are all relocated (K5).
@@ -20,7 +20,27 @@ pub fn linux_host(arch: std.os.CpuArch, move prefix: Prefix) -> Option<Host> {
     for s in [tag, "all"] {
         match BottleTag.parse(s) { .Ok(t) => { tags.push(t) }, .Err(_) => { return .None } }
     }
-    .Some(Host { tags, prefix, relocator: Relocator.TextAndBinary })
+    .Some(Host { tags, prefix, relocator: Relocator.TextAndBinary, built_for: BUILT_FOR_LINUX })
+}
+
+/// The macOS releases that have Homebrew bottles, newest first: the major version of the release and the name
+/// Homebrew gives its tag. Seen in the API (`bottle.stable.files`) on 2026-12-28: `arm64_tahoe`, `arm64_sequoia`,
+/// `arm64_sonoma`, `arm64_golden_gate`; the older names are Homebrew's documented ones.
+const MAC_RELEASES: [(u64, str); 7] = [(27, "golden_gate"), (26, "tahoe"), (15, "sequoia"), (14, "sonoma"), (13, "ventura"), (12, "monterey"), (11, "big_sur")]
+
+/// The host for macOS `major` on Apple silicon: the tag of that release and of every older one that has bottles
+/// (a bottle built for an older release runs on a newer one), then `all`. A release newer than any listed
+/// gets every tag. Older than Big Sur has no bottles. Intel is not offered: Blood has no x86_64 macOS toolchain. Programs and
+/// libraries are relocated by the same-width rewrite and then signed again (`relocate_file`).
+pub fn macos_host(arch: std.os.CpuArch, major: u64, move prefix: Prefix) -> Option<Host> {
+    if arch != std.os.CpuArch.Aarch64 || major < 11 { return .None }
+    let tags: Vec<BottleTag> = []
+    for r in MAC_RELEASES {
+        if r.0 > major { continue }
+        match BottleTag.parse("arm64_${r.1}") { .Ok(t) => { tags.push(t) }, .Err(_) => { return .None } }
+    }
+    match BottleTag.parse("all") { .Ok(t) => { tags.push(t) }, .Err(_) => { return .None } }
+    .Some(Host { tags, prefix, relocator: Relocator.TextAndBinary, built_for: BUILT_FOR_MACOS })
 }
 
 /// Where the machine's own dynamic loader is. Homebrew's Linux bottles name `@@HOMEBREW_PREFIX@@/lib/ld.so`
@@ -31,4 +51,25 @@ pub fn Host.loader(h: Host) -> Option<str> {
     if first == "x86_64_linux" { return .Some("/lib64/ld-linux-x86-64.so.2") }
     if first == "arm64_linux" { return .Some("/lib/ld-linux-aarch64.so.1") }
     .None
+}
+
+/// The major version in a macOS `SystemVersion.plist`: the text after `<key>ProductVersion</key>` and
+/// `<string>`, up to the first dot. `None` for anything else, so that an unknown file is a refusal and not a guess.
+pub fn macos_major(plist: str) -> Option<u64> {
+    let key = "<key>ProductVersion</key>"
+    let at = plist.find(key) ?? { return .None }
+    let rest = plist[at + key.len()..plist.len()].clone()
+    let open = "<string>"
+    let s = rest.find(open) ?? { return .None }
+    let digits = rest[s + open.len()..rest.len()].clone()
+    let n: u64 = 0
+    let seen = false
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        n = n * 10 + (b - 48u8).to_u64()
+        seen = true
+        if n > 1000 { return .None }
+    }
+    if seen { .Some(n) } else { .None }
 }

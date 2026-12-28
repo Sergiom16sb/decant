@@ -102,7 +102,7 @@ fn disk_matches_ledger(mut db: decant.db.State) -> bool needs { std.sys.Fs } {
 /// directories.
 fn recovered_in(mut db: decant.db.State) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } {
     let verdict: Option<bool> = try {
-        let fixed = repair(mut db, PREFIX, diagnose(mut db, PREFIX)?)?
+        let fixed = repair(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, diagnose(mut db, PREFIX)?)?
         .Some(only_unknown_dirs(fixed.left) && only_unknown_dirs(diagnose(mut db, PREFIX)?))
     } catch {
         DoctorError.Db { .. } => .None,
@@ -162,7 +162,7 @@ fn pkg(digest: str, version: str) -> Pkg fails { std.sys.IoError } {
 
 /// Does the operation succeed? Any refusal is a `false`: after the cut every call fails.
 fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
-    try { let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 1)?; true } catch {
+    try { let _ = install_keg(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 1)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
         InstallError.Db { .. } => false,
@@ -174,7 +174,7 @@ fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std
 }
 
 fn stage_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
-    try { let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 2)?; true } catch {
+    try { let _ = stage_keg(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 2)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
         InstallError.Db { .. } => false,
@@ -290,7 +290,7 @@ test "crash sweep: uninstall leaves the keg installed or gone at every cut, and 
 // ---- switch ----------------------------------------------------------------------------
 
 fn switch_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
-    try { switch_to(mut db, PREFIX, p.name, p.version)?; true } catch {
+    try { switch_to(mut db, PREFIX, decant.core.BUILT_FOR_LINUX, p.name, p.version)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
         InstallError.Db { .. } => false,

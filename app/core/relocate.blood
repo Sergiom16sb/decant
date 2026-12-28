@@ -18,8 +18,10 @@ namespace decant.core
 
 pub const PH_PREFIX: str = "@@HOMEBREW_PREFIX@@"
 pub const PH_CELLAR: str = "@@HOMEBREW_CELLAR@@"
-/// The prefix Homebrew builds Linux bottles under; pinned bottles hold it as it is.
-pub const PH_LITERAL: str = "/home/linuxbrew/.linuxbrew"
+/// The prefix Homebrew builds Linux bottles under, and the one it builds macOS bottles under (arm64). A pinned bottle
+/// holds its own as plain text; which one it is depends on the host, so it is an argument (`built_for`), never a global.
+pub const BUILT_FOR_LINUX: str = "/home/linuxbrew/.linuxbrew"
+pub const BUILT_FOR_MACOS: str = "/opt/homebrew"
 /// The Perl a script names in its `#!` line (`vim`'s helper scripts). The system's, as Homebrew does when
 /// the formula does not depend on its own `perl`. Text files only: in a binary it stays a leftover.
 pub const PH_PERL: str = "@@HOMEBREW_PERL@@"
@@ -46,6 +48,8 @@ pub enum RelocError {
     Leftover { what: str },
     /// A header points outside the file.
     Malformed { what: str },
+    /// A Mach-O file was rewritten but its code signature could not be made again, so it would not run.
+    Resign { what: str },
 }
 
 fn matches_at(data: [u8], i: u64, pat: [u8]) -> bool {
@@ -54,9 +58,9 @@ fn matches_at(data: [u8], i: u64, pat: [u8]) -> bool {
 }
 
 /// Whether `data` holds the start of a Homebrew placeholder or the build prefix itself.
-pub fn has_placeholder(data: [u8]) -> bool {
+pub fn has_placeholder(data: [u8], built_for: str) -> bool {
     let pat = std.bytes.of_str(PH_ANY)
-    let lit = std.bytes.of_str(PH_LITERAL)
+    let lit = std.bytes.of_str(built_for)
     let i: u64 = 0
     loop {
         if i >= data.len() { return false }
@@ -68,9 +72,9 @@ pub fn has_placeholder(data: [u8]) -> bool {
 
 /// `data` with `@@HOMEBREW_PREFIX@@` and the build prefix replaced by `prefix`, and `@@HOMEBREW_CELLAR@@` by
 /// `prefix/Cellar`. Other placeholders stay, so the caller can see them.
-pub fn fill_placeholders(data: [u8], prefix: str) -> Vec<u8> {
+pub fn fill_placeholders(data: [u8], prefix: str, built_for: str) -> Vec<u8> {
     // marker, and what replaces it
-    let table: Vec<(str, str)> = [(PH_PREFIX, prefix.clone()), (PH_CELLAR, "${prefix}/Cellar"), (PH_LITERAL, prefix.clone()), (PH_PERL, PERL_PATH), (PH_JAVA, "${prefix}/opt/openjdk/libexec")]
+    let table: Vec<(str, str)> = [(PH_PREFIX, prefix.clone()), (PH_CELLAR, "${prefix}/Cellar"), (built_for.clone(), prefix.clone()), (PH_PERL, PERL_PATH), (PH_JAVA, "${prefix}/opt/openjdk/libexec")]
     let pats: Vec<Vec<u8>> = []
     let with: Vec<Vec<u8>> = []
     for t in table { pats.push(std.bytes.of_str(t.0)); with.push(std.bytes.of_str(t.1)) }
@@ -94,10 +98,10 @@ fn push_slashes(mut out: Vec<u8>, n: u64) { let k: u64 = 0; while k < n { out.pu
 
 /// Same-width replacement for binary files: `data` as long as before, each marker replaced by the prefix and
 /// as many `/` as fill the old text (after the prefix; for the Cellar marker before `/Cellar`).
-pub fn fill_padded(data: [u8], prefix: str) -> Result<Vec<u8>, RelocError> {
+pub fn fill_padded(data: [u8], prefix: str, built_for: str) -> Result<Vec<u8>, RelocError> {
     let pre = std.bytes.of_str(prefix)
     // marker, and what follows the prefix in its replacement
-    let table: Vec<(str, str)> = [(PH_PREFIX, ""), (PH_CELLAR, "/Cellar"), (PH_LITERAL, "")]
+    let table: Vec<(str, str)> = [(PH_PREFIX, ""), (PH_CELLAR, "/Cellar"), (built_for.clone(), "")]
     let pats: Vec<Vec<u8>> = []
     let tails: Vec<Vec<u8>> = []
     for t in table { pats.push(std.bytes.of_str(t.0)); tails.push(std.bytes.of_str(t.1)) }
@@ -133,9 +137,9 @@ fn marker_at(data: [u8], i: u64, pats: Vec<Vec<u8>>) -> u64 {
 }
 
 /// A text file: every known placeholder replaced; `Leftover` if another one remains.
-pub fn relocate_text(data: [u8], prefix: str) -> Result<Vec<u8>, RelocError> {
-    let out = fill_placeholders(data, prefix)
-    if has_placeholder(out.view_of()) { return .Err(RelocError.Leftover { what: "text" }) }
+pub fn relocate_text(data: [u8], prefix: str, built_for: str) -> Result<Vec<u8>, RelocError> {
+    let out = fill_placeholders(data, prefix, built_for)
+    if has_placeholder(out.view_of(), built_for) { return .Err(RelocError.Leftover { what: "text" }) }
     .Ok(out)
 }
 
@@ -204,7 +208,7 @@ fn read_dynamic(bytes: [u8], dynamic: binfmt.Phdr) -> DynInfo {
 /// Rewrite the interpreter and RPATH strings of an ELF64 image in place; the length never changes.
 /// Nothing is written unless every string fits. If a marker is left afterwards the image is already
 /// changed and the caller must throw it away (the store writes to a new file and removes it).
-pub fn relocate_elf(mut image: Vec<u8>, prefix: str) -> Result<(), RelocError> {
+pub fn relocate_elf(mut image: Vec<u8>, prefix: str, built_for: str) -> Result<(), RelocError> {
     let file = match binfmt.parse_elf64(image.view_of()) { .Some(f) => f, .None => { return .Err(RelocError.NotElf) } }
     let slots = path_slots(image.view_of(), file)?
     let edits: Vec<(u64, Vec<u8>)> = []
@@ -213,8 +217,8 @@ pub fn relocate_elf(mut image: Vec<u8>, prefix: str) -> Result<(), RelocError> {
         if seen.contains(s.at) { continue }
         seen.insert(s.at)
         let old = image.view_of()[s.at..s.at + s.len]
-        if !has_placeholder(old) { continue }
-        let new = fill_placeholders(old, prefix)
+        if !has_placeholder(old, built_for) { continue }
+        let new = fill_placeholders(old, prefix, built_for)
         if new.len() > s.len { return .Err(RelocError.TooLong { what: std.text.from_utf8_lossy(old) }) }
         // the same width as before, so no offset in the file moves
         new.reserve(s.len - new.len())
@@ -223,13 +227,54 @@ pub fn relocate_elf(mut image: Vec<u8>, prefix: str) -> Result<(), RelocError> {
     }
     for e in edits { binfmt.patch_write(mut image, e.0, e.1.view_of()) }
     // what is left (strings in .rodata, other sections) is replaced at the same width
-    if has_placeholder(image.view_of()) {
-        let padded = fill_padded(image.view_of(), prefix)?
+    if has_placeholder(image.view_of(), built_for) {
+        let padded = fill_padded(image.view_of(), prefix, built_for)?
         let at: u64 = 0
         while at < padded.len() { image[at] = padded[at]; at = at + 1 }
     }
-    if has_placeholder(image.view_of()) { return .Err(RelocError.Leftover { what: "elf" }) }
+    if has_placeholder(image.view_of(), built_for) { return .Err(RelocError.Leftover { what: "elf" }) }
     .Ok(())
+}
+
+/// A thin 64-bit Mach-O file, little endian: what every arm64 macOS bottle holds.
+pub fn is_macho(data: [u8]) -> bool {
+    data.len() >= 4 && data[0] == 207u8 && data[1] == 250u8 && data[2] == 237u8 && data[3] == 254u8
+}
+
+/// `rewritten` is `original` with its paths changed, so its code signature no longer matches the bytes, and an
+/// arm64 program with a wrong signature is killed when it starts. Sign it again, ad hoc, under the name the
+/// original had. An original that was not signed stays unsigned.
+/// The identifier in the code directory of the signature of `macho`: the SuperBlob (magic `fade0cc0`, all fields big
+/// endian) lists its blobs as (type, offset); type 0 is the code directory (`fade0c02`), whose header holds the
+/// offset of the NUL-terminated identifier at byte 20. Homebrew signs with a requirements and a CMS blob next to
+/// it, which `binfmt.verify_adhoc` does not accept, so it cannot be asked.
+fn signature_identifier(macho: [u8]) -> Option<str> {
+    let sig = binfmt.code_signature_bytes(macho) ?? { return .None }
+    if sig.len() < 12 || std.bytes.load_u32_be(sig, 0) != 4208856256u32 { return .None }
+    let count = std.bytes.load_u32_be(sig, 8).to_u64()
+    let k: u64 = 0
+    while k < count {
+        let at = 12 + k * 8
+        if at + 8 > sig.len() { return .None }
+        if std.bytes.load_u32_be(sig, at) == 0u32 {
+            let cd = std.bytes.load_u32_be(sig, at + 4).to_u64()
+            if cd + 24 > sig.len() || std.bytes.load_u32_be(sig, cd) != 4208856066u32 { return .None }
+            let name_at = cd + std.bytes.load_u32_be(sig, cd + 20).to_u64()
+            if name_at >= sig.len() { return .None }
+            let end = std.bytes.find_byte(sig, name_at, sig.len(), 0u8)
+            if end >= sig.len() || end == name_at { return .None }
+            return .Some(std.text.from_utf8_lossy(sig[name_at..end]))
+        }
+        k = k + 1
+    }
+    .None
+}
+
+fn resign(original: [u8], move rewritten: Vec<u8>) -> Result<Vec<u8>, RelocError> {
+    if !binfmt.is_signed(original) { return .Ok(rewritten) }
+    let name = signature_identifier(original) ?? "decant"
+    let signed = binfmt.sign_adhoc(rewritten, name) catch { e => { return .Err(RelocError.Resign { what: std.text.show(e) }) } }
+    .Ok(signed.image)
 }
 
 /// A file bigger than this is not relocated: it is read whole.
@@ -238,18 +283,19 @@ pub const MAX_RELOCATE_BYTES: u64 = 268_435_456
 /// Relocate one file's bytes: an ELF64 file through its path strings, any other file as text, which
 /// it must be (a NUL byte in a non-ELF file that holds a marker is a refusal: changing its length
 /// would corrupt it).
-pub fn relocate_file(move data: Vec<u8>, prefix: str) -> Result<Vec<u8>, RelocError> {
+pub fn relocate_file(move data: Vec<u8>, prefix: str, built_for: str) -> Result<Vec<u8>, RelocError> {
     if is_elf(data.view_of()) {
-        relocate_elf(mut data, prefix)?
+        relocate_elf(mut data, prefix, built_for)?
         return .Ok(data)
     }
     for b in data.view_of() {
         if b == 0u8 {
             // a binary file that is not ELF (a static archive, say): same width, or a refusal
-            let padded = fill_padded(data.view_of(), prefix)?
-            if has_placeholder(padded.view_of()) { return .Err(RelocError.Leftover { what: "a binary file that is not ELF" }) }
+            let padded = fill_padded(data.view_of(), prefix, built_for)?
+            if has_placeholder(padded.view_of(), built_for) { return .Err(RelocError.Leftover { what: "a binary file that is not ELF" }) }
+            if is_macho(data.view_of()) { return resign(data.view_of(), padded) }
             return .Ok(padded)
         }
     }
-    relocate_text(data.view_of(), prefix)
+    relocate_text(data.view_of(), prefix, built_for)
 }
