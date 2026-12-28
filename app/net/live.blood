@@ -1,0 +1,122 @@
+namespace decant.net
+
+// The live `Registry`: Homebrew's formula API and the GHCR anonymous pull flow (docs/K0-findings.md F2).
+//
+//   1. GET ghcr.io/token?...scope=repository:homebrew/core/<image>:pull    -> {"token": ...}
+//   2. GET <blob url> with the bearer                                     -> 307 Location: <signed url on another host>
+//   3. GET <signed url> WITHOUT the bearer                                -> the bytes
+//
+// Redirects are followed here, not by the library, because the body is streamed and because the rules
+// are ours (S07, S18): https only, ten hops at most, the token goes to the origin it was issued for and
+// to nobody else, never into an error text or a file.
+
+@derive(std.Json) struct TokenReply { token: str }
+
+fn describe(e: http.ClientError) -> decant.core.NetError {
+    decant.core.NetError.Transport { what: http.ClientError.describe(e) }
+}
+
+fn io_what(e: std.sys.IoError) -> decant.core.NetError {
+    decant.core.NetError.Io { what: "${e.path}: ${std.text.show(e.kind)}" }
+}
+
+fn url_ok(u: str) -> Result<(), decant.core.NetError> {
+    match decant.core.check_url(u) { .Ok(_) => .Ok(()), .Err(f) => .Err(decant.core.NetError.BadUrl { fault: f }) }
+}
+
+fn is_redirect(status: u16) -> bool { status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16 }
+
+/// The formula JSON, as text.
+pub fn fetch_formula(name: decant.core.ValidName) -> str needs { http.Client } fails { decant.core.NetError } {
+    let url = "${decant.core.API_ROOT}${name.token()}.json"
+    url_ok(url)?
+    let req = http.ClientRequest.get(url).with_max_response_bytes(decant.core.MAX_FORMULA_BYTES)
+    let r = try { http.Client.execute(req)? } catch { e => { fail describe(e) } }
+    if r.status != 200u16 { fail decant.core.NetError.Status { code: r.status } }
+    try { r.text()? } catch { e => { fail describe(e) } }
+}
+
+/// An anonymous pull token for one GHCR image.
+fn pull_token(image: str) -> str needs { http.Client } fails { decant.core.NetError } {
+    let url = "https://ghcr.io/token?service=ghcr.io&scope=repository:homebrew/core/${image}:pull"
+    url_ok(url)?
+    let req = http.ClientRequest.get(url).with_max_response_bytes(decant.core.MAX_TOKEN_BYTES)
+    let r = try { http.Client.execute(req)? } catch { e => { fail describe(e) } }
+    if r.status != 200u16 { fail decant.core.NetError.Status { code: r.status } }
+    let t: TokenReply = try { r.json()? } catch { e => { fail decant.core.NetError.BadToken } }
+    if t.token.len() == 0 { fail decant.core.NetError.BadToken }
+    t.token
+}
+
+/// Write the body into a new file at `dest`, at most `max` bytes. Consumes `body` on every path.
+fn pump(move body: http.BodyHandle, dest: str, max: u64) -> u64 needs { http.Client, std.sys.Fs } fails { decant.core.NetError } {
+    let fd = try { std.sys.Fs.open(dest, std.sys.OpenHow.CreateNew)? } catch { e => {
+        http.Client.close_body_quiet(move body)
+        fail io_what(e)
+    } }
+    defer std.sys.Fs.close_quiet(move fd)
+    let at: u64 = 0
+    loop {
+        let c = try { http.Client.read_body(mut body, 65_536)? } catch { e => {
+            http.Client.close_body_quiet(move body)
+            fail describe(e)
+        } }
+        if at + c.data.len() > max {
+            http.Client.close_body_quiet(move body)
+            fail decant.core.NetError.TooLarge
+        }
+        try { let _ = std.sys.Fs.write_at(fd, at, c.data.view_of())? } catch { e => {
+            http.Client.close_body_quiet(move body)
+            fail io_what(e)
+        } }
+        at = at + c.data.len()
+        if c.done { break }
+    }
+    try { http.Client.close_body(move body)? } catch { e => { fail describe(e) } }
+    try { std.sys.Fs.sync(fd, std.os.SyncMode.Stable)? } catch { e => { fail io_what(e) } }
+    at
+}
+
+/// Follow the GHCR flow for `first` and stream the final body into `dest`.
+pub fn fetch_blob(first: str, image: str, dest: str, max: u64) -> u64 needs { http.Client, std.sys.Fs } fails { decant.core.NetError } {
+    url_ok(first)?
+    let token = pull_token(image)?
+    let cur = first.clone()
+    let hops: u64 = 0
+    loop {
+        // The token goes to the origin of the URL it was issued for, and nowhere else.
+        let base = http.ClientRequest.get(cur).with_timeout(http.ClientTimeout.streaming()).with_max_response_bytes(max)
+        let req = if decant.core.same_origin(cur, first) {
+            try { base.with_bearer(token)? } catch { e => { fail decant.core.NetError.BadToken } }
+        } else { base }
+        let opened = try { http.Client.open(req)? } catch { e => { fail describe(e) } }
+        let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
+        if is_redirect(status) {
+            http.Client.close_body_quiet(move body)
+            hops = hops + 1
+            if hops > decant.core.MAX_REDIRECTS { fail decant.core.NetError.TooManyRedirects }
+            let loc = match headers.get("location") { .Some(l) => l, .None => { fail decant.core.NetError.BadRedirect { code: status } } }
+            url_ok(loc)?
+            cur = loc
+        } else if status == 200u16 {
+            return pump(move body, dest, max)?
+        } else {
+            http.Client.close_body_quiet(move body)
+            fail decant.core.NetError.Status { code: status }
+        }
+    }
+}
+
+pub layer RegistryLive: decant.core.Registry needs { http.Client, std.sys.Fs } {
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
+        fetch_formula(name)?
+    }
+
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
+        try { fetch_blob(f.blob_url(file), f.image, dest, decant.core.MAX_BOTTLE_BYTES)? } catch { e => {
+            // Nothing is left behind: the caller never sees a partial file.
+            std.sys.Fs.remove(dest) catch { std.sys.IoError { .. } => { let _ = dbg("partial download not removed") } }
+            fail e
+        } }
+    }
+}

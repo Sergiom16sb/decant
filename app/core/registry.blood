@@ -1,0 +1,35 @@
+namespace decant.core
+
+// What decant asks of the network, as a service (ADR-0003): the use cases `need { Registry }`, the live
+// layer lives in `decant.net` (the only package with `.Net`) and tests provide a fake.
+
+/// Where Homebrew publishes formula metadata.
+pub const API_ROOT: str = "https://formulae.brew.sh/api/formula/"
+/// Formula JSON is a few KB to a few hundred KB; this is a cap, not an expectation.
+pub const MAX_FORMULA_BYTES: u64 = 4_194_304
+/// The token reply is one short JSON object.
+pub const MAX_TOKEN_BYTES: u64 = 65_536
+/// A bottle larger than this is refused while it downloads.
+pub const MAX_BOTTLE_BYTES: u64 = 4_294_967_296
+pub const MAX_REDIRECTS: u64 = 10
+
+@derive(Eq, Show)
+pub enum NetError {
+    Status { code: u16 },
+    Transport { what: str },
+    TooLarge,
+    BadUrl { fault: UrlFault },
+    BadRedirect { code: u16 },
+    TooManyRedirects,
+    BadToken,
+    Io { what: str },
+}
+
+pub service Registry {
+    /// The formula JSON for `name`.
+    fn formula_json(name: ValidName) -> str fails { NetError };
+    /// Download the bottle blob of `file` into a new file at `dest` (which must not exist) and return its
+    /// size. The bytes are NOT verified here: the caller hashes the file (`decant.store.verify_blob`).
+    /// On failure nothing is left at `dest`.
+    fn download(f: Formula, file: BottleFile, dest: str) -> u64 fails { NetError };
+}

@@ -26,8 +26,8 @@ flowchart TD
   APP --> NET[Http service]
   APP --> PLAT[Platform service]
   STORE --> PLAT
-  NETL[decant.net.live: pkg/http + pkg/tls, caps .Net] -.provides.-> NET
-  NETF[decant.net.fake: in-memory] -.provides.-> NET
+  NETL[decant.net: pkg/http + pkg/tls, caps .Net and .Process] -.provides.-> NET
+  NETF[fake Registry in tests: in-memory] -.provides.-> NET
   PL[decant.platform.linux] -.provides.-> PLAT
   PM[decant.platform.macos, later] -.provides.-> PLAT
   PF[decant.platform.fake] -.provides.-> PLAT
@@ -38,7 +38,7 @@ flowchart TD
 | `decant.core` | `Formula`, `Bottle`, `Tag`, `Version`, `Plan`, name/digest/path validators, resolver, bottle selection, pour check | none | pure functions; every rule that the three upstreams tested in unit tests lands here and is testable without a filesystem |
 | `decant.store` | content-addressed store, extraction, materialize, linker, atomic helpers, locks | `.Fs` | filesystem only |
 | `decant.db` | `State` (the open state file; only this package names the SQL engine), schema, migrations, typed queries, `atomically` | `.Fs`, `.Clock`, `.Stdio` | the grants `bsqlite` asks for (docs/PROBLEMS.md P14) |
-| `decant.net.live` | `Http` service implementation | `.Net` | the only package with the network |
+| `decant.net` | the live `Registry` layer (formula API, GHCR flow, streaming download) over `http.Client` | `.Clock`, `.Fs`, `.Net`, `.Process`, `.Random`, `.Scheduler` | the only package with the network; `http` demands the whole set (K0-findings F13). The service itself (`Registry`, `NetError`, URL rules) is in `decant.core`, so the use cases never depend on this package; only the composition root does |
 | `decant.platform.linux` | `Platform` implementation: tags, hard-link/copy, ELF and text relocation | `.Fs` | |
 | `decant.app` | use cases: stage, install, uninstall, switch, doctor; the linker that needs both the ledger and the filesystem | `.Fs`, `.Clock`, `.Stdio` | a package holds the caps of everything it depends on (K3-findings F9) |
 | `decant.cli` | argument parsing (`std.cli`), rendering, composition root | `.Stdio`, `.Env` | wires live layers |
@@ -159,7 +159,7 @@ Mutation-check every new test by breaking the code on purpose.
 app/core/   (package decant.core, K1 and K2) name digest prefix bottle host select version formula resolve plan entry
 app/store/  (package decant.store, K2) extract store durable lock; K3 adds cellar link
 app/db/     schema.blood state.blood
-app/net/    http_service.blood live.blood fake.blood ghcr.blood api.blood
+app/net/     (package decant.net, K4a) live.blood; the service and the URL rules are in core: registry url
 app/platform/ platform_service.blood linux.blood fake.blood relocate_elf.blood relocate_text.blood
 app/use/    install.blood uninstall.blood upgrade.blood rollback.blood doctor.blood
 app/cli/    main.blood

@@ -1,0 +1,51 @@
+namespace decant.core
+
+// URLs that come from the network or are about to be sent to it (docs/SECURITY.md S07, S08, S18). Pure
+// byte checks: the HTTP client does its own parsing, and this is the allow-list in front of it.
+
+pub const MAX_URL_BYTES: u64 = 4096
+pub const HTTPS: str = "https://"
+
+@derive(Eq, Show, Copy)
+pub enum UrlFault { Empty, TooLong, Control, NotHttps, Userinfo, NoHost }
+
+/// The end of the authority: the first `/`, `?` or `#`, or the end of the string.
+fn authority_end(u: str) -> u64 {
+    let i = HTTPS.len()
+    loop {
+        if i >= u.len() { return u.len() }
+        let b = u.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 { return i }
+        i = i + 1
+    }
+}
+
+/// Accept `u` only if it is an absolute `https://` URL with a host, no credentials in it, and no byte a
+/// header or a log line could be split by (controls, space, DEL, backslash).
+pub fn check_url(u: str) -> Result<(), UrlFault> {
+    if u.len() == 0 { return .Err(UrlFault.Empty) }
+    if u.len() > MAX_URL_BYTES { return .Err(UrlFault.TooLong) }
+    for i in 0..u.len() {
+        let b = u.byte(i)
+        if b <= 32u8 || b == 127u8 || b == 92u8 { return .Err(UrlFault.Control) }
+    }
+    if !u.starts_with(HTTPS) { return .Err(UrlFault.NotHttps) }
+    let end = authority_end(u)
+    if end <= HTTPS.len() { return .Err(UrlFault.NoHost) }
+    for i in HTTPS.len()..end { if u.byte(i) == 64u8 { return .Err(UrlFault.Userinfo) } }
+    .Ok(())
+}
+
+/// `https://host[:port]` of an accepted URL, compared byte for byte. A difference in case makes two
+/// origins differ, which only ever drops a credential.
+pub fn origin(u: str) -> Option<str> {
+    if check_url(u) is .Err(_) { return .None }
+    .Some(u[0..authority_end(u)].clone())
+}
+
+pub fn same_origin(a: str, b: str) -> bool {
+    match origin(a) {
+        .Some(x) => match origin(b) { .Some(y) => x == y, .None => false },
+        .None => false,
+    }
+}

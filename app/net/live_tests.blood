@@ -1,0 +1,198 @@
+namespace decant.net
+
+// The GHCR flow against `http.Client.Stub`: no socket is opened. What goes over a real TLS connection
+// is in docs/K0-findings.md (F1 to F3) and in the end-to-end run of K4.
+
+const BLOB: str = "https://ghcr.io/v2/homebrew/core/tool/blobs/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const TOKEN_URL: str = "https://ghcr.io/token?service=ghcr.io&scope=repository:homebrew/core/tool:pull"
+const SIGNED: str = "https://objects.example.test/signed/tool?se=1&sig=zz"
+const FORMULA: str = r#"{"name":"tool","versions":{"stable":"1.0"},"revision":0,"dependencies":[],"keg_only":false,"post_install_defined":false,"bottle":{"stable":{"files":{"x86_64_linux":{"cellar":":any_skip_relocation","url":"https://ghcr.io/v2/homebrew/core/tool/blobs/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}}"#
+
+fn hdrs(name: str, value: str) -> http.ClientHeaders {
+    let h = http.ClientHeaders.new()
+    h.set(name, value) catch { e => { let _ = dbg("bad header in a fixture") } }
+    h
+}
+
+fn redirect(from: str, to: str) -> http.StubRoute {
+    http.StubRoute.any(http.StubMatch.Url { url: from.clone() }, http.StubReply.Ok { status: 307u16, headers: hdrs("location", to), body: [] })
+}
+
+fn token_route(token: str) -> http.StubRoute {
+    http.StubRoute.text(http.Method.Get, http.StubMatch.Url { url: TOKEN_URL }, 200, "{\"token\":\"${token}\"}")
+}
+
+fn bytes_route(url: str, status: u16, body: str) -> http.StubRoute {
+    http.StubRoute.text(http.Method.Get, http.StubMatch.Url { url: url.clone() }, status, body)
+}
+
+fn formula() -> decant.core.Formula fails { decant.core.FormulaError } { decant.core.Formula.from_json(FORMULA)? }
+
+fn name_tool() -> decant.core.ValidName fails { decant.core.NameError } { decant.core.ValidName.parse("tool")? }
+
+fn attempt(dest: str, max: u64) -> Result<u64, decant.core.NetError> needs { http.Client, std.sys.Fs } {
+    try { Result.Ok(fetch_blob(BLOB, "tool", dest, max)?) } catch { e => Result.Err(e) }
+}
+
+fn read_all(path: str) -> Option<str> needs { std.sys.Fs } {
+    match std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => { return .None }, std.Malformed { .. } => { return .None } } { t => .Some(t) }
+}
+
+fn run(dest: str) -> Result<u64, decant.core.NetError> needs { http.Client, std.sys.Fs } { attempt(dest, 1024) }
+
+fn formula_of(n: decant.core.ValidName) -> Result<str, decant.core.NetError> needs { http.Client } {
+    try { Result.Ok(fetch_formula(n)?) } catch { e => Result.Err(e) }
+}
+
+fn auth_of(r: http.ClientRequest) -> Option<str> { r.headers.get("authorization") }
+
+test "download: token, redirect to another host, bytes; the bearer goes to ghcr.io only" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(token_route("T0K3N"))
+        .with_route(redirect(BLOB, SIGNED))
+        .with_route(bytes_route(SIGNED, 200, "BOTTLE-BYTES"))
+    provide { std.sys.MemFs, http.Client.Stub(cfg) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Ok(12)
+        assert read_all("/d/blob") == .Some("BOTTLE-BYTES")
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 3
+        assert reqs[0].url == TOKEN_URL
+        assert auth_of(reqs[0]) == .None
+        assert reqs[1].url == BLOB
+        assert auth_of(reqs[1]) == .Some("Bearer T0K3N")
+        assert reqs[2].url == SIGNED
+        assert auth_of(reqs[2]) == .None
+    }
+}
+
+test "download: a 200 straight from ghcr.io carries the bearer and writes the file" {
+    let cfg = http.ClientStubConfig.empty().with_route(token_route("T")).with_route(bytes_route(BLOB, 200, "XY"))
+    provide { std.sys.MemFs, http.Client.Stub(cfg) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Ok(2)
+        assert auth_of(http.ClientStubCtrl.requests()[1]) == .Some("Bearer T")
+    }
+}
+
+test "download: a redirect inside the same origin keeps the bearer" {
+    let again = "https://ghcr.io/v2/homebrew/core/tool/blobs/again"
+    let cfg = http.ClientStubConfig.empty().with_route(token_route("T")).with_route(redirect(BLOB, again)).with_route(bytes_route(again, 200, "Z"))
+    provide { std.sys.MemFs, http.Client.Stub(cfg) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Ok(1)
+        assert auth_of(http.ClientStubCtrl.requests()[2]) == .Some("Bearer T")
+    }
+}
+
+test "download: a redirect to plain http is refused, nothing is written and no second request is made" {
+    let cfg = http.ClientStubConfig.empty().with_route(token_route("T")).with_route(redirect(BLOB, "http://objects.example.test/x"))
+    provide { std.sys.MemFs, http.Client.Stub(cfg) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Err(decant.core.NetError.BadUrl { fault: decant.core.UrlFault.NotHttps })
+        assert !std.sys.Fs.exists("/d/blob")?
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "download: a Location with credentials in it or a space in it is refused" {
+    let cfg = http.ClientStubConfig.empty().with_route(token_route("T")).with_route(redirect(BLOB, "https://user:pw@evil.example.test/x"))
+    provide { std.sys.MemFs, http.Client.Stub(cfg) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Err(decant.core.NetError.BadUrl { fault: decant.core.UrlFault.Userinfo })
+    }
+    let spaced = http.ClientStubConfig.empty().with_route(token_route("T")).with_route(redirect(BLOB, "https://x.example.test/a b"))
+    provide { std.sys.MemFs, http.Client.Stub(spaced) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Err(decant.core.NetError.BadUrl { fault: decant.core.UrlFault.Control })
+    }
+}
+
+test "download: a redirect without a Location, and a redirect loop, stop" {
+    let none = http.StubRoute.any(http.StubMatch.Url { url: BLOB }, http.StubReply.Ok { status: 302u16, headers: http.ClientHeaders.new(), body: [] })
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_route(token_route("T")).with_route(none)) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Err(decant.core.NetError.BadRedirect { code: 302 })
+    }
+    let looping = http.ClientStubConfig.empty().with_route(token_route("T")).with_route(redirect(BLOB, BLOB))
+    provide { std.sys.MemFs, http.Client.Stub(looping) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Err(decant.core.NetError.TooManyRedirects)
+        // the token request, then the first request and ten followed redirects
+        assert http.ClientStubCtrl.request_count() == 1 + 1 + decant.core.MAX_REDIRECTS
+    }
+}
+
+test "download: a status other than 200 is an error that holds the code and not the token" {
+    let cfg = http.ClientStubConfig.empty().with_route(token_route("S3CR3T")).with_route(bytes_route(BLOB, 403, "denied S3CR3T"))
+    provide { std.sys.MemFs, http.Client.Stub(cfg) } {
+        std.sys.Fs.make_dir_all("/d")?
+        let r = run("/d/blob")
+        assert r == .Err(decant.core.NetError.Status { code: 403 })
+        assert !std.text.show(r).contains("S3CR3T")
+        assert !std.sys.Fs.exists("/d/blob")?
+    }
+}
+
+test "download: a token request that fails, or answers with no token, stops before any blob request" {
+    let down = http.ClientStubConfig.empty().with_route(bytes_route(TOKEN_URL, 503, "x"))
+    provide { std.sys.MemFs, http.Client.Stub(down) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Err(decant.core.NetError.Status { code: 503 })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+    let empty = http.ClientStubConfig.empty().with_route(bytes_route(TOKEN_URL, 200, "{\"token\":\"\"}"))
+    provide { std.sys.MemFs, http.Client.Stub(empty) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Err(decant.core.NetError.BadToken)
+    }
+    let junk = http.ClientStubConfig.empty().with_route(bytes_route(TOKEN_URL, 200, "not json"))
+    provide { std.sys.MemFs, http.Client.Stub(junk) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert run("/d/blob") == .Err(decant.core.NetError.BadToken)
+    }
+}
+
+test "download: a body over the cap stops the download" {
+    let cfg = http.ClientStubConfig.empty().with_route(token_route("T")).with_route(bytes_route(BLOB, 200, "0123456789")).with_chunk_size(4)
+    provide { std.sys.MemFs, http.Client.Stub(cfg) } {
+        std.sys.Fs.make_dir_all("/d")?
+        assert attempt("/d/blob", 9) == .Err(decant.core.NetError.TooLarge)
+        assert attempt("/d/ok", 10) == .Ok(10)
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "download: a body that fails half way leaves no file and no open handle" {
+    let cut = http.StubRoute.any(http.StubMatch.Url { url: BLOB }, http.StubReply.BodyErr { status: 200u16, headers: http.ClientHeaders.new(), prefix: [49u8, 50u8, 51u8], kind: http.RequestError.Connect { detail: "reset" } })
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_route(token_route("T")).with_route(cut).with_chunk_size(2)), RegistryLive } {
+        std.sys.Fs.make_dir_all("/d")?
+        let f = formula()?
+        let r: Result<u64, decant.core.NetError> = try { Result.Ok(decant.core.Registry.download(f, f.files[0].clone(), "/d/blob")?) } catch { e => Result.Err(e) }
+        assert r is .Err(decant.core.NetError.Transport { .. })
+        assert !std.sys.Fs.exists("/d/blob")?
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "download: a destination that exists is not overwritten" {
+    let cfg = http.ClientStubConfig.empty().with_route(token_route("T")).with_route(bytes_route(BLOB, 200, "NEW"))
+    provide { std.sys.MemFs, http.Client.Stub(cfg) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/blob", std.bytes.of_str("OLD"))?
+        assert run("/d/blob") is .Err(decant.core.NetError.Io { .. })
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "formula: the JSON text on 200, the status otherwise" {
+    let name = name_tool()?
+    let ok = http.ClientStubConfig.empty().with_route(bytes_route("https://formulae.brew.sh/api/formula/tool.json", 200, "{\"a\":1}"))
+    provide { http.Client.Stub(ok) } {
+        assert formula_of(name) == .Ok("{\"a\":1}")
+    }
+    let missing = http.ClientStubConfig.empty().with_route(bytes_route("https://formulae.brew.sh/api/formula/tool.json", 404, "nope"))
+    provide { http.Client.Stub(missing) } {
+        assert formula_of(name) == .Err(decant.core.NetError.Status { code: 404 })
+    }
+}

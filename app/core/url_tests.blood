@@ -1,0 +1,54 @@
+namespace decant.core
+
+fn url_fault(u: str) -> Option<UrlFault> { match check_url(u) { .Ok(_) => .None, .Err(e) => .Some(e) } }
+
+test "url: https URLs with a host pass" {
+    assert url_fault("https://ghcr.io/v2/homebrew/core/hello/blobs/sha256:ab") == .None
+    assert url_fault("https://pkg-containers.githubusercontent.com/ghcr1/blobs/x?se=2026&sig=a%2Bb") == .None
+    assert url_fault("https://example.test:8443/p") == .None
+    assert url_fault("https://example.test") == .None
+}
+
+test "url: plain http, other schemes and relative references are refused" {
+    assert url_fault("http://ghcr.io/x") == .Some(UrlFault.NotHttps)
+    assert url_fault("ftp://ghcr.io/x") == .Some(UrlFault.NotHttps)
+    assert url_fault("//ghcr.io/x") == .Some(UrlFault.NotHttps)
+    assert url_fault("/v2/x") == .Some(UrlFault.NotHttps)
+    assert url_fault("HTTPS://ghcr.io/x") == .Some(UrlFault.NotHttps)
+    assert url_fault("") == .Some(UrlFault.Empty)
+}
+
+test "url: control characters, spaces and backslashes are refused" {
+    assert url_fault("https://ghcr.io/x\r\nHost: evil") == .Some(UrlFault.Control)
+    assert url_fault("https://ghcr.io/x\ny") == .Some(UrlFault.Control)
+    assert url_fault("https://ghcr.io/a b") == .Some(UrlFault.Control)
+    assert url_fault("https://ghcr.io/a\u{0}b") == .Some(UrlFault.Control)
+    assert url_fault("https://ghcr.io\\@evil.test/") == .Some(UrlFault.Control)
+}
+
+test "url: credentials in the authority and an empty host are refused" {
+    assert url_fault("https://user:pw@ghcr.io/x") == .Some(UrlFault.Userinfo)
+    assert url_fault("https://ghcr.io@evil.test/x") == .Some(UrlFault.Userinfo)
+    assert url_fault("https:///x") == .Some(UrlFault.NoHost)
+    assert url_fault("https://?x") == .Some(UrlFault.NoHost)
+    // an @ after the authority is part of the path, not credentials
+    assert url_fault("https://ghcr.io/a@b") == .None
+}
+
+test "url: a URL over the length cap is refused" {
+    let tail: Vec<str> = []
+    for i in 0..MAX_URL_BYTES { tail.push("a") }
+    assert url_fault("https://ghcr.io/${std.text.join(tail, "")}") == .Some(UrlFault.TooLong)
+}
+
+test "url: origin is scheme, host and port; same_origin compares them" {
+    assert origin("https://ghcr.io/v2/x?a=b") == .Some("https://ghcr.io")
+    assert origin("https://ghcr.io:8443/x") == .Some("https://ghcr.io:8443")
+    assert origin("http://ghcr.io/x") == .None
+    assert same_origin("https://ghcr.io/a", "https://ghcr.io/b?c")
+    assert !same_origin("https://ghcr.io/a", "https://pkg-containers.githubusercontent.com/a")
+    assert !same_origin("https://ghcr.io/a", "https://ghcr.io:8443/a")
+    assert !same_origin("https://ghcr.io/a", "https://GHCR.io/a")
+    assert !same_origin("https://ghcr.io/a", "http://ghcr.io/a")
+    assert !same_origin("https://ghcr.io@evil.test/a", "https://ghcr.io@evil.test/a")
+}
