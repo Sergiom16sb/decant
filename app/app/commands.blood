@@ -125,9 +125,28 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     if steps.len() > 0 { prepare_loader(prefix, host)? }
     let report = InstallReport { installed: [], already: already_of(names, installed), not_run: [], keg_only: [], phases: Phases.zero() }
     report.phases.plan = std.sys.Clock.now() - t0
+    // Every bottle first, several at a time; then the kegs, one at a time and in plan order (dependencies
+    // first), which is the only part that writes the state file and the links.
+    let f0 = std.sys.Clock.now()
+    let fetched = fetch_all(prefix, steps, FETCH_AT_ONCE)
+    report.phases.fetch = std.sys.Clock.now() - f0
+    // A bottle that could not be fetched stops the install before any keg is made: the first one in plan
+    // order is the error, whatever the order the tasks finished in.
+    let ready: Vec<Fetched> = []
+    let at: u64 = 0
+    for s in steps {
+        match fetched[at].clone() { .Ok(g) => { ready.push(g) }, .Err(e) => { fail UseError.Fetch { name: s.formula.name.token(), why: e } } }
+        at = at + 1
+    }
+    at = 0
     for s in steps {
         let name = s.formula.name.token()
-        let digest = fetch_step(prefix, s, mut report.phases) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
+        let got = ready[at].clone()
+        at = at + 1
+        let digest = got.digest.clone()
+        report.phases.download = report.phases.download + got.phases.download
+        report.phases.verify = report.phases.verify + got.phases.verify
+        report.phases.extract = report.phases.extract + got.phases.extract
         let k0 = std.sys.Clock.now()
         let reason = if contains_name(names, s.formula.name) { decant.core.Reason.Direct } else { decant.core.Reason.Dependency }
         let _ = install_keg(mut db, prefix, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }

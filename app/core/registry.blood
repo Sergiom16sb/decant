@@ -25,7 +25,7 @@ pub enum NetError {
     Io { what: str },
 }
 
-pub service Registry {
+pub shareable service Registry {
     /// The formula JSON for `name`.
     fn formula_json(name: ValidName) -> str fails { NetError };
     /// Download the bottle blob of `file` into a new file at `dest` (which must not exist) and return its

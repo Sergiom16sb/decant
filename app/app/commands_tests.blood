@@ -335,6 +335,26 @@ test "install: while another process holds the lock the command refuses and chan
     }
 }
 
+test "install: a bottle that cannot be fetched stops the install before any keg; the others are in the store" {
+    let lib = published("lib", "1.0", [], "LIB1")?
+    let tool = published("tool", "1.0", ["lib"], "TOOL1")?
+    let lib_sha = lib.blob.0.clone()
+    let tool_sha = tool.blob.0.clone()
+    let full = registry_of([lib, tool])
+    let only_lib: Vec<(str, Vec<u8>)> = [full.1[0].clone()]
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(full.0.clone(), only_lib) } {
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.Fetch { name, .. }) => name == "tool", _ => false }
+        assert match r { .Err(e) => !e.is_refusal(), .Ok(_) => false }
+        assert kegs_line()? == ""
+        assert exists("store/${lib_sha}")?
+        assert !exists("store/${tool_sha}")?
+        assert !exists("bin/tool")?
+        let asked = RegProbe.asked()
+        assert asked.contains("blob ${lib_sha}") && asked.contains("blob ${tool_sha}")
+    }
+}
+
 test "install: a formula with a post_install step installs and is reported as not run" {
     let bytes = bottle_bytes("tool", "1.0", "T")?
     let sha = sha_hex(bytes)

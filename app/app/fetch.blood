@@ -14,11 +14,35 @@ fn fio(e: std.sys.IoError) -> FetchError { FetchError.Io { what: "${e.path}: ${s
 
 /// Where the time of an install went, in nanoseconds of the monotonic clock. `download` includes the
 /// request, `extract` the archive checks and the write into the store; `keg` is materialising, linking and
-/// the state file.
+/// the state file. `download`, `verify` and `extract` add up the work of every bottle, which several tasks
+/// do at the same time, so they can exceed `fetch`, the wall time of the whole fetch stage.
 @derive(Eq, Show, Copy)
-pub struct Phases { plan: u64, download: u64, verify: u64, extract: u64, keg: u64 }
+pub struct Phases { plan: u64, fetch: u64, download: u64, verify: u64, extract: u64, keg: u64 }
 
-pub fn Phases.zero() -> Phases { Phases { plan: 0, download: 0, verify: 0, extract: 0, keg: 0 } }
+pub fn Phases.zero() -> Phases { Phases { plan: 0, fetch: 0, download: 0, verify: 0, extract: 0, keg: 0 } }
+
+/// What one bottle added to the store, and what it cost.
+@derive(Eq, Show)
+pub struct Fetched { digest: decant.core.Digest64, phases: Phases }
+
+/// How many bottles are fetched at the same time.
+pub const FETCH_AT_ONCE: u64 = 4
+
+/// `fetch_step` for a task: the result is a value, so that the caller sees every outcome in plan order.
+fn fetch_bottle(prefix: str, step: decant.core.Step) -> Result<Fetched, FetchError> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let ph = Phases.zero()
+    try {
+        let digest = fetch_step(prefix, step, mut ph)?
+        .Ok(Fetched { digest, phases: ph })
+    } catch { e => .Err(e) }
+}
+
+/// Fetch every step into the store, up to `at_once` at a time, and return one outcome per step in the
+/// order of `steps`. Bottles are independent (each is addressed by its own digest and published with one
+/// rename, S13), so nothing here orders them: the caller installs kegs in plan order afterwards.
+pub fn fetch_all(prefix: str, steps: Vec<decant.core.Step>, at_once: u64) -> Vec<Result<Fetched, FetchError>> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(steps.len(), at_once, |i| fetch_bottle(prefix, steps[i].clone()))
+}
 
 /// Make sure `store/<digest>` exists for `step` and return the digest.
 pub fn fetch_step(prefix: str, step: decant.core.Step, mut ph: Phases) -> decant.core.Digest64 needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { FetchError } {

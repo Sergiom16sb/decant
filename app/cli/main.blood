@@ -65,9 +65,9 @@ priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
     0
 }
 
-/// `plan 120 ms, download 1840 ms, verify 12 ms, extract 310 ms, keg 95 ms`: stderr, so that stdout stays the list of what was installed.
+/// `plan 120 ms, fetch 900 ms (download 1840, verify 12, extract 310 added up), keg 95 ms`: stderr, so that stdout stays the list of what was installed.
 priv fn timing_line(p: decant.app.Phases) -> str {
-    "time: plan ${p.plan / 1_000_000} ms, download ${p.download / 1_000_000} ms, verify ${p.verify / 1_000_000} ms, extract ${p.extract / 1_000_000} ms, keg ${p.keg / 1_000_000} ms"
+    "time: plan ${p.plan / 1_000_000} ms, fetch ${p.fetch / 1_000_000} ms (download ${p.download / 1_000_000}, verify ${p.verify / 1_000_000}, extract ${p.extract / 1_000_000} added up), keg ${p.keg / 1_000_000} ms"
 }
 
 priv fn do_uninstall(prefix: str, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {

@@ -129,3 +129,59 @@ test "S13: on a real filesystem the rename onto a published entry fails and is r
         assert std.sys.Fs.read_text("${st.entry(d)}/hello/mine")? == "rival"
     }
 }
+
+/// One ingest of the blob at `blob`, as a value, for the tasks below.
+fn ingest_once(root: str, blob: str, d: decant.core.Digest64, n: decant.core.ValidName, v: decant.core.PkgVersion) -> Result<Published, str> needs { std.sys.Fs, std.tasks.Tasks } {
+    try {
+        let b = verify_blob(blob, d)?
+        .Ok(ingest(Store.at(root), b, n, v, small())?)
+    } catch { e => .Err("ingest failed") }
+}
+
+test "S13: sixteen tasks ingesting the same bottle at the same time end with one complete entry and no work directory" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-rivals")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path().clone()
+        let bytes = gz(hello())?
+        std.sys.Fs.make_dir_all("${root}/cache")?
+        std.sys.Fs.write("${root}/cache/hello.tar.gz", bytes)?
+        let d = digest_of(bytes)?
+        let blob = "${root}/cache/hello.tar.gz"
+        let name = decant.core.ValidName.parse("hello")?
+        let version = decant.core.PkgVersion.parse("2.12.3")?
+        let outcomes = std.tasks.for_n_bounded(16, 16, |_i| ingest_once(root, blob, d, name, version))
+        let added: u64 = 0
+        for o in outcomes {
+            match o {
+                .Ok(Published.Added) => { added = added + 1 },
+                .Ok(Published.AlreadyThere) => {},
+                .Err(_) => { assert false },
+            }
+        }
+        assert added >= 1
+        let st = Store.at(root)
+        assert std.sys.Fs.read_text("${st.entry(d)}/hello/2.12.3/README")? == "readme"
+        assert sorted_names("${root}/tmp")? == []
+        assert sorted_names("${root}/store")? == [d.hex()]
+    }
+}
+
+/// A work directory of the store at `root`, or the path that failed.
+fn made_tmp(root: str) -> Result<str, str> needs { std.sys.Fs } {
+    try { .Ok(Store.at(root).new_tmp()?) } catch { e => .Err(e.path.clone()) }
+}
+
+test "tasks asking for a work directory at the same time all get a different one" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-tmps")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path().clone()
+        let made = std.tasks.for_n_bounded(200, 32, |_i| made_tmp(root))
+        let seen: Set<str> = Set.new()
+        for p in made {
+            match p { .Ok(dir) => { seen.insert(dir.clone()) }, .Err(_) => { assert false } }
+        }
+        assert seen.len() == 200
+    }
+}
