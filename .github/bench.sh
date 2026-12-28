@@ -40,9 +40,10 @@ zb_reset_cold() { rm -rf "$HOME/zb"; mkdir -p "$HOME/zb"; }
 zb_have() { command -v zb >/dev/null; }
 
 nb_install() { nb install "$@"; }
-nb_reset_cold() { nb remove "$@" >/dev/null 2>&1; rm -rf /opt/nanobrew/cache/blobs/* /opt/nanobrew/cache/api/* 2>/dev/null; true; }
+nb_reset_cold() { rm -rf /opt/nanobrew/* /opt/nanobrew/.[!.]* 2>/dev/null; cp -a "$OUT/nb-empty/." /opt/nanobrew/; }
 nb_have() { command -v nb >/dev/null; }
 
+nb_have && { rm -rf "$OUT/nb-empty"; cp -a /opt/nanobrew "$OUT/nb-empty"; }
 declare -A R
 row() { # tool formula mode -> median
   local tool=$1 f=$2 mode=$3 times=() t i
