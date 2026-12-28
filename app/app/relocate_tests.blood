@@ -93,7 +93,7 @@ test "relocation: a keg gets relocated copies, the store entry keeps what was do
 test "relocation: a keg with a marker we cannot place is refused and leaves nothing behind" {
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let top = "${PREFIX}/store/${std.text.repeat("b", 64)}/odd/1.0"
-        put_file(top, "bin/odd", std.bytes.of_str("#!/bin/sh\nexec @@HOMEBREW_LIBRARY@@/x\n"))?
+        put_file(top, "bin/odd", std.bytes.of_str("#!/bin/sh\nexec @@HOMEBREW_LIBRARX@@/x\n"))?
         let db = open_db()?
         defer decant.db.State.close(move db)
         let r = install(mut db, "b", "odd", "1.0")?
@@ -119,7 +119,7 @@ test "relocation: a binary file that is not ELF keeps its length and gets the pr
         assert std.text.from_utf8_lossy(got.view_of()).contains("/dt${std.text.repeat("/", 16)}")
         let odd = "${PREFIX}/store/${std.text.repeat("e", 64)}/odd/1.0"
         let evil: Vec<u8> = [0u8]
-        for b in std.bytes.of_str("@@HOMEBREW_LIBRARY@@").view_of() { evil.push(b) }
+        for b in std.bytes.of_str("@@HOMEBREW_LIBRARX@@").view_of() { evil.push(b) }
         put_file(odd, "lib/odd.bin", evil)?
         let refused = install(mut db, "e", "odd", "1.0")?
         assert match refused { .Err(InstallError.Cellar { why: decant.store.CellarError.Relocate { .. } }) => true, _ => false }

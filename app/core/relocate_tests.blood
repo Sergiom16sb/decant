@@ -127,7 +127,7 @@ test "elf: a prefix that does not fit is refused and the image is not changed" {
 }
 
 test "elf: a marker that is not one we fill, or is somewhere else, is a refusal" {
-    let lib = elf_of(parts(ABDUCO_INTERP, "@@HOMEBREW_LIBRARY@@/x"))
+    let lib = elf_of(parts(ABDUCO_INTERP, "@@HOMEBREW_LIBRARX@@/x"))
     assert relocate_elf(mut lib, "/tmp/dt", BUILT_FOR_LINUX) == .Err(RelocError.Leftover { what: "elf" })
 }
 
@@ -195,7 +195,7 @@ test "text: both placeholders are filled at any length, others are left and repo
     let src = std.bytes.of_str("prefix=@@HOMEBREW_CELLAR@@/libogg/1.3.6\nlibdir=@@HOMEBREW_PREFIX@@/lib\n")
     let out = relocate_text(src.view_of(), "/a/very/long/prefix/for/a/text/file", BUILT_FOR_LINUX)?
     assert std.text.from_utf8_lossy(out.view_of()) == "prefix=/a/very/long/prefix/for/a/text/file/Cellar/libogg/1.3.6\nlibdir=/a/very/long/prefix/for/a/text/file/lib\n"
-    let other = std.bytes.of_str("x=@@HOMEBREW_SOMETHING_NEW@@/y")
+    let other = std.bytes.of_str("x=@@HOMEBREW_LIBRARX@@/y")
     assert relocate_text(other.view_of(), "/tmp/dt", BUILT_FOR_LINUX) == .Err(RelocError.Leftover { what: "text" })
     let none = std.bytes.of_str("nothing to see\n")
     assert relocate_text(none.view_of(), "/tmp/dt", BUILT_FOR_LINUX)? == std.bytes.of_str("nothing to see\n").view_of().to_vec()
@@ -219,7 +219,7 @@ test "binary files that are not ELF: markers are replaced at the same width, unk
     assert out.len() == n
     assert std.text.from_utf8_lossy(out.view_of()).contains("/opt/decant${std.text.repeat("/", 15)}/etc/ssl")
     let odd: Vec<u8> = [0u8]
-    for b in std.bytes.of_str("@@HOMEBREW_LIBRARY@@").view_of() { odd.push(b) }
+    for b in std.bytes.of_str("@@HOMEBREW_LIBRARX@@").view_of() { odd.push(b) }
     assert relocate_file(odd, "/opt/decant", BUILT_FOR_LINUX) == .Err(RelocError.Leftover { what: "a binary file that is not ELF" })
     let long: Vec<u8> = [0u8]
     for b in std.bytes.of_str("/home/linuxbrew/.linuxbrew").view_of() { long.push(b) }

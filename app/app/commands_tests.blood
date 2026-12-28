@@ -107,7 +107,7 @@ test "install: a script with a Homebrew placeholder is relocated into the keg, t
 }
 
 test "install: a marker decant cannot place refuses the install, links nothing and keeps nothing in the Cellar" {
-    let bytes = bottle_bytes("tool", "1.0", "#!/bin/sh\nexec @@HOMEBREW_LIBRARY@@/x\n")?
+    let bytes = bottle_bytes("tool", "1.0", "#!/bin/sh\nexec @@HOMEBREW_LIBRARX@@/x\n")?
     let sha = sha_hex(bytes)
     let w = single("tool", formula_text("tool", "1.0", [], sha, ":any_skip_relocation"), sha, bytes)
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
