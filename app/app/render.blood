@@ -1,0 +1,100 @@
+namespace decant.app
+
+// What a failure says to a person. Messages name the formula and the fix; anything that came from the
+// network goes through `printable` first (docs/SECURITY.md S19).
+
+fn p(s: str) -> str { decant.core.printable(s) }
+
+fn net_text(e: decant.core.NetError) -> str {
+    match e {
+        .Status { code } => "the server answered ${code}",
+        .Transport { what } => p(what),
+        .TooLarge => "the download is larger than the limit",
+        .BadUrl { fault } => "a URL was refused (${std.text.show(fault)})",
+        .BadRedirect { code } => "a redirect (${code}) had no usable Location",
+        .TooManyRedirects => "too many redirects",
+        .BadToken => "the registry gave no usable token",
+        .Io { what } => p(what),
+    }
+}
+
+fn catalog_text(e: CatalogError) -> str {
+    match e {
+        .Net { name, why } => match why {
+            decant.core.NetError.Status { code } => if code == 404u16 { "no formula named ${p(name)}" } else { "could not fetch the formula ${p(name)}: ${net_text(why)}" },
+            _ => "could not fetch the formula ${p(name)}: ${net_text(why)}",
+        },
+        .Formula { name, why } => "the formula ${p(name)} could not be read (${std.text.show(why)})",
+        .WrongFormula { asked, got } => "asked for ${p(asked)} and the server sent ${p(got)}",
+        .TooMany => "the dependency tree is too large",
+    }
+}
+
+fn plan_text(e: decant.core.PlanError) -> str {
+    match e {
+        .NoBottle { name } => "${p(name)} has no bottle for this machine (decant does not build from source)",
+        .Pour { name, why } => match why {
+            decant.core.PourError.NeedsBinaryRelocation => "${p(name)}'s bottle needs binary relocation, which decant cannot do yet",
+            decant.core.PourError.PrefixLongerThanBuild => "${p(name)}'s bottle was built for a shorter prefix than this one",
+        },
+        .Resolve { why } => match why {
+            decant.core.ResolveError.Unknown { name } => "no formula named ${p(name)}",
+            decant.core.ResolveError.Cycle { name } => "dependency cycle at ${p(name)}",
+            decant.core.ResolveError.TooDeep => "the dependency chain is too deep",
+            decant.core.ResolveError.TooManyNodes => "the dependency tree is too large",
+        },
+    }
+}
+
+fn fetch_text(name: str, e: FetchError) -> str {
+    match e {
+        .Net { why } => "could not download ${p(name)}: ${net_text(why)}",
+        .Store { why } => match why {
+            decant.store.StoreError.Mismatch => "the download of ${p(name)} does not match the checksum in the formula; nothing was installed",
+            _ => "could not unpack ${p(name)}: ${p(std.text.show(why))}",
+        },
+        .Io { what } => "could not write while fetching ${p(name)}: ${p(what)}",
+        .NeedsRelocation { name: n, path } => "${p(n)}'s bottle contains Homebrew placeholders (${p(path)}); relocation is not supported yet",
+    }
+}
+
+fn install_text(name: str, e: InstallError) -> str {
+    match e {
+        .HasDependents { names } => "cannot remove ${p(name)}: needed by ${p(std.text.join(names, ", "))} (use --force)",
+        .AnotherVersionLinked { version } => "${p(name)} ${p(version)} is linked already",
+        .Link { why } => match why {
+            LinkError.Conflicts { paths } => "${p(name)} would overwrite files decant did not create (nothing was changed): ${p(std.text.join(paths, ", "))}",
+            _ => "could not link ${p(name)}: ${p(std.text.show(why))}",
+        },
+        .NoSuchKeg { name: n, version } => "${p(n)} ${p(version)} is not installed",
+        _ => "could not install ${p(name)}: ${p(std.text.show(e))}",
+    }
+}
+
+/// One line, no trailing newline.
+pub fn render_error(e: UseError) -> str {
+    match e {
+        .Catalog { why } => catalog_text(why),
+        .Plan { why } => plan_text(why),
+        .Fetch { name, why } => fetch_text(name, why),
+        .Install { name, why } => install_text(name, why),
+        .Locked => "another decant is running (the lock is held)",
+        .NotInstalled { name } => "${p(name)} is not installed",
+        .NoPrevious { name } => "no older version of ${p(name)} is installed",
+        .KegOnly { name } => "${p(name)} is keg-only; decant does not install keg-only formulae yet",
+        .Db { why } => "the state file: ${p(std.text.show(why))}",
+        .Doctor { why } => "doctor: ${p(std.text.show(why))}",
+        .Io { what } => p(what),
+    }
+}
+
+/// One line per `doctor` finding.
+pub fn render_finding(f: Finding) -> str {
+    match f {
+        .OrphanLink { path, target } => "orphan link ${p(path)} -> ${p(target)} (no keg owns it)",
+        .BadLink { path, want, have } => if have.len() == 0 { "missing link ${p(path)} (should be -> ${p(want)})" } else { "wrong link ${p(path)}: points to ${p(have)}, should be ${p(want)}" },
+        .KegDirMissing { name, version } => "keg ${p(name)} ${p(version)} has no directory in the Cellar",
+        .KegDirUnknown { path } => "unknown keg directory ${p(path)} (cleanup removes it)",
+        .StaleWork { path } => "leftover temporary ${p(path)}",
+    }
+}

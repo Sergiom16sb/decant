@@ -61,12 +61,6 @@ fn specs_for(prefix: str, keg: decant.core.Keg) -> Vec<decant.core.LinkSpec> nee
     decant.core.plan_links(keg.name.token(), keg.version.raw(), entries)
 }
 
-/// Would linking `keg` be refused? The paths that conflict; empty means go. `old` is the keg it
-/// would replace.
-pub fn link_conflicts(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Option<decant.core.Keg>) -> Vec<str> needs { std.sys.Fs } fails { LinkError } {
-    conflicts_of(precheck(mut db, prefix, keg.clone(), old, specs_for(prefix, keg)?)?)
-}
-
 /// Put back what a failed link changed: remove the links it created, re-point the ones it replaced.
 fn undo(prefix: str, plans: Vec<Plan>) needs { std.sys.Fs } {
     for p in plans {

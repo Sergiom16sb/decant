@@ -2,7 +2,7 @@
 
 A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, verifies them, and can roll back.
 
-Status: **K0 to K3 done (2026-12-28): the core, the store, the state database and the install, uninstall and switch use cases exist and are tested; there is no command yet** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md), [K3](docs/K3-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
+Status: **K0 to K4 done (2026-12-28): `decant` installs, upgrades, rolls back, lists and cleans up statically linked bottles from Homebrew, with a state database, crash-tested linking and a formula cache. Dynamically linked bottles are refused until K5 (relocation).** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md), [K3](docs/K3-findings.md), [K4](docs/K4-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
 
 ## Name
 
@@ -24,6 +24,19 @@ In: formulae with a bottle for the host platform, their dependencies, `install`,
 
 Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source builds, services, running `post_install` hooks, taps other than homebrew-core, TUI, `.deb` support, self-update.
 
+## Use
+
+```
+export PATH="$HOME/.blood/bin:$PATH"
+cd app/cli && blood build -o /tmp/decant-bin/decant
+/tmp/decant-bin/decant --prefix /tmp/dt install micro      # statically linked formulae only, for now
+/tmp/decant-bin/decant --prefix /tmp/dt list
+/tmp/decant-bin/decant --prefix /tmp/dt doctor [--fix]
+/tmp/decant-bin/decant --prefix /tmp/dt upgrade | rollback micro | uninstall micro | cleanup
+```
+
+Exit status: 0 done, 1 something broke, 2 refused or misused. `--prefix` is the only way to move the prefix; the default is `/opt/decant`, which you create yourself. Use a throwaway prefix: this is a learning project (see above).
+
 ## Map
 
 | Document | What it answers |
@@ -40,7 +53,7 @@ Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source
 ## Layout
 
 ```
-app/         Blood workspace of four packages: `core/` (pure: names, digests, prefix, tags, versions, formula decode, bottle selection, resolver, plan, archive path rules, link plan), `db/` (state file: schema, migrations, queries), `store/` (`.Fs`: verified blobs, streaming extraction, durable publish, lock, cellar, symlink primitives) and `app/` (install, uninstall, switch, doctor)
+app/         Blood workspace of six packages: `core/` (pure: names, digests, prefix, tags, versions, formula decode, bottle selection, resolver, plan, archive path rules, link plan), `db/` (state file: schema, migrations, queries), `store/` (`.Fs`: verified blobs, streaming extraction, durable publish, lock, cellar, symlink primitives) `net/` (the live registry: formula API and GHCR flow, the only package with the network), `app/` (commands: install, uninstall, upgrade, rollback, cleanup, doctor, formula cache) and `cli/` (the `decant` program)
 docs/        the documents above
 lab/         spikes and evidence scripts (throwaway)
 reference/   upstream source copies with their licences; see reference/README.md

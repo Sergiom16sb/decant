@@ -72,3 +72,20 @@ Details in [K2-findings](K2-findings.md).
 - A linear file descriptor cannot be kept in an `Option` across steps (`unsupported ownership: the element holds a value that is move-only`); write per chunk with `open`, `write_at`, `close_quiet` under `defer`.
 - `?` on a `Result` value in a function that returns a `Result` propagates as a `Result`; to raise a `fails` error use a function with a `fails` row, not `.value()?` (that adds `std.NotFound`).
 - `std.compress.gzip.compress` and `tar.Writer` with `Options.raw()` build any hostile archive in Blood, so the corpus needs no Python at test time.
+
+## What K3 showed (2026-12-28, Blood 0.0.25)
+
+See [K3-findings](K3-findings.md). `bsqlite` runs over `std.sys.Fs` (so its commits are inside the simulated-disk sweeps) and works on `MemFs`; a transaction helper that serves callers with their own error enums has to take a lifting function (P16); `caps` is a ceiling for the whole subtree (P14); `verify.Sut` cannot drive an effectful implementation (P17), so conformance is a hand-written replay.
+
+## What K4 showed (2026-12-28, Blood 0.0.25)
+
+See [K4-findings](K4-findings.md).
+
+| Need | Result |
+|---|---|
+| HTTPS client with our own redirect rules | `http.Client.open` does not follow redirects, so the loop, the hop cap and the bearer rule are ours; `http.Client.Stub` records requests and serves the fixtures (F10, F11) |
+| Wrapping a service | `layer S: Registry needs { Registry, ... }` stacks over the base in one `provide`; a layer parameter that is a runtime value (the prefix) is passed with `.clone()` or `move` (F13) |
+| Generic closure with effects | `fn locked<T>(prefix, body: \|mut State\| -> Result<T, UseError>) -> T` compiles and runs with `needs` inside the closure (F14) |
+| Host CPU | `std.os.host_arch()` (not in `blood guide std`) |
+| Binary output | `blood build -o` gives a 7 MB native executable; `dbg` is removed from it (P20) |
+| Crash sweeps over a whole command | `std.sim.sim_fs_cut_sweep` handles 149 edges and 4 784 checks in about 60 s with `@timeout(ms: 600000)` on the test |

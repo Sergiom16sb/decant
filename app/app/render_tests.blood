@@ -1,0 +1,27 @@
+namespace decant.app
+
+test "render: a refusal names the formula and the way out" {
+    assert render_error(UseError.NotInstalled { name: "jq" }) == "jq is not installed"
+    assert render_error(UseError.Install { name: "lib", why: InstallError.HasDependents { names: ["tool 1.0", "x 2"] } }) == "cannot remove lib: needed by tool 1.0, x 2 (use --force)"
+    assert render_error(UseError.Catalog { why: CatalogError.Net { name: "nope", why: decant.core.NetError.Status { code: 404u16 } } }) == "no formula named nope"
+    assert render_error(UseError.Locked) == "another decant is running (the lock is held)"
+}
+
+test "render: text from the network cannot carry terminal control bytes" {
+    let evil = "x\u{1b}]0;owned\u{7}y"
+    let a = render_error(UseError.Catalog { why: CatalogError.Net { name: "t", why: decant.core.NetError.Transport { what: evil } } })
+    assert a == "could not fetch the formula t: x\\x1b]0;owned\\x07y"
+    let b = render_error(UseError.Fetch { name: "t", why: FetchError.NeedsRelocation { name: "t", path: "bin/\u{1b}[31m" } })
+    assert !b.contains("\u{1b}")
+    let c = render_error(UseError.Io { what: "\r" })
+    assert c == "\\x0d"
+}
+
+test "render: doctor findings and a link conflict read as sentences" {
+    assert render_finding(Finding.KegDirUnknown { path: "Cellar/ghost/1.0" }) == "unknown keg directory Cellar/ghost/1.0 (cleanup removes it)"
+    assert render_finding(Finding.OrphanLink { path: "bin/x", target: "../Cellar/x/1/bin/x" }) == "orphan link bin/x -> ../Cellar/x/1/bin/x (no keg owns it)"
+    assert render_finding(Finding.BadLink { path: "bin/x", want: "a", have: "" }) == "missing link bin/x (should be -> a)"
+    assert render_finding(Finding.BadLink { path: "bin/x", want: "a", have: "b" }) == "wrong link bin/x: points to b, should be a"
+    assert render_error(UseError.Install { name: "micro", why: InstallError.Link { why: LinkError.Conflicts { paths: ["bin/micro", "share/x"] } } }) == "micro would overwrite files decant did not create (nothing was changed): bin/micro, share/x"
+    assert !render_finding(Finding.StaleWork { path: "bin/\u{1b}x" }).contains("\u{1b}")
+}

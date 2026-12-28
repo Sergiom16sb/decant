@@ -1,0 +1,23 @@
+namespace decant.core
+
+// Text that came from the network or from a package must not be able to drive the terminal
+// (docs/SECURITY.md S19): ESC, CR, backspace and the rest of the control bytes are shown as `\xNN`.
+// Newline and tab are kept. Bytes of 0x80 and over are left alone, so UTF-8 text survives.
+
+fn hex_digit(n: u8) -> u8 { if n < 10u8 { 48u8 + n } else { 87u8 + n } }
+
+pub fn printable(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b < 32u8 && b != 10u8 && b != 9u8) || b == 127u8 {
+            out.push(92u8)
+            out.push(120u8)
+            out.push(hex_digit(b / 16u8))
+            out.push(hex_digit(b % 16u8))
+        } else {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

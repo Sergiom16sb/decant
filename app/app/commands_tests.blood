@@ -230,7 +230,7 @@ test "list and doctor report what the ledger says, and doctor --fix leaves a hea
 test "install: a keg-only formula is refused before anything is downloaded" {
     let bytes = bottle_bytes("tool", "1.0", "T")?
     let sha = sha_hex(bytes)
-    let w = single("tool", formula_text_with("tool", "1.0", [], sha, ":any_skip_relocation", true), sha, bytes)
+    let w = single("tool", formula_text_with("tool", "1.0", [], sha, ":any_skip_relocation", Odd { keg_only: true, post_install: false }), sha, bytes)
     provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let r = try_install(["tool"])?
         assert match r { .Err(UseError.KegOnly { name }) => name == "tool", _ => false }
@@ -297,5 +297,18 @@ test "install: while another process holds the lock the command refuses and chan
         assert std.sys.Fs.read_text("${root}/bin/tool")? == "TOOL1"
         let st = std.sys.Fs.stat("${root}/Cellar/tool/1.0/bin/tool")?
         assert st.mode & 0o111 != 0
+    }
+}
+
+test "install: a formula with a post_install step installs and is reported as not run" {
+    let bytes = bottle_bytes("tool", "1.0", "T")?
+    let sha = sha_hex(bytes)
+    let w = single("tool", formula_text_with("tool", "1.0", [], sha, ":any_skip_relocation", Odd { keg_only: false, post_install: true }), sha, bytes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        let rep = match r { .Ok(x) => x, .Err(_) => { assert false; return } }
+        assert rep.not_run == ["tool"]
+        assert rep.installed == ["tool 1.0"]
+        assert read("bin/tool")? == "T"
     }
 }

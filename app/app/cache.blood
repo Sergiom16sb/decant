@@ -1,0 +1,66 @@
+namespace decant.app
+
+// A read-through cache for formula JSON in front of any `Registry` (docs/PLAN.md K4, metadata cache).
+// `<prefix>/cache/formula/<name>.json` holds a header line `decant-cache 1 <epoch seconds>` and the JSON
+// exactly as it came over the wire. A fresh entry saves the request; a stale one is used only when the
+// network itself fails (a transport error), never when the server answered (404 must stay 404). The
+// bytes are as untrusted as the network's: `load_formula` decodes and checks them the same way.
+
+const HEADER: str = "decant-cache 1 "
+
+fn cache_path(root: str, name: decant.core.ValidName) -> str { "${root}/cache/formula/${name.token()}.json" }
+
+fn secs() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// The cached JSON and the time it was stored, or `None` when there is no usable entry.
+fn read_entry(path: str) -> Option<(str, i64)> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { return .None },
+        std.Malformed { .. } => { return .None },
+    }
+    if !text.starts_with(HEADER) { return .None }
+    let nl = try { text.find("\n")? } catch { std.NotFound { .. } => { return .None } }
+    let stamp = try { std.num.parse_i64(text[HEADER.len()..nl])? } catch {
+        std.Malformed { .. } => { return .None },
+        std.Overflow { .. } => { return .None },
+    }
+    .Some((text[nl + 1..text.len()].clone(), stamp))
+}
+
+/// Best effort: a cache that cannot be written is a slower run, not a failure.
+fn write_entry(path: str, json: str, now: i64) needs { std.sys.Fs } {
+    let tmp = "${path}.tmp"
+    try {
+        std.sys.Fs.make_dir_all(decant.store.parent_of(path))?
+        std.sys.Fs.write(tmp, std.bytes.of_str("${HEADER}${now}\n${json}"))?
+        std.sys.Fs.rename(tmp, path)?
+    } catch { std.sys.IoError { .. } => { let _ = dbg("could not store a formula in the cache") } }
+}
+
+fn is_transport(e: decant.core.NetError) -> bool { match e { decant.core.NetError.Transport { .. } => true, _ => false } }
+
+fn formula_cached(root: str, ttl: i64, name: decant.core.ValidName) -> str needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { decant.core.NetError } {
+    let path = cache_path(root, name)
+    let now = secs()
+    let hit = read_entry(path)
+    match hit {
+        .Some(h) => { if now - h.1 < ttl && now >= h.1 { return h.0.clone() } },
+        .None => {},
+    }
+    let fetched = try { decant.core.Registry.formula_json(name)? } catch { e => {
+        match hit { .Some(h) => { if is_transport(e.clone()) { return h.0.clone() } }, .None => {} }
+        fail e
+    } }
+    write_entry(path, fetched, now)
+    fetched
+}
+
+/// The cache layer. `ttl` is in seconds; `0` turns the fresh path off.
+pub layer RegistryCached(move root: str, move ttl: i64): decant.core.Registry needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } {
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
+        formula_cached(root, ttl, name)?
+    }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
+        decant.core.Registry.download(f, file, dest)?
+    }
+}

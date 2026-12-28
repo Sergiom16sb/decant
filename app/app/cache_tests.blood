@@ -1,0 +1,71 @@
+namespace decant.app
+
+fn ask(n: str) -> Result<str, decant.core.NetError> needs { decant.core.Registry } fails { decant.core.NameError } {
+    let name = nm(n)?
+    try { Result.Ok(decant.core.Registry.formula_json(name)?) } catch { e => Result.Err(e) }
+}
+
+fn cache_file() -> str { "${PREFIX}/cache/formula/tool.json" }
+
+test "cache: a fresh entry is served without asking the network again" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), RegistryCached(PREFIX.clone(), 600) } {
+        let first = ask("tool")?
+        let second = ask("tool")?
+        assert first == second
+        assert match first { .Ok(t) => t.contains("\"name\":\"tool\""), .Err(_) => false }
+        assert RegProbe.asked() == ["formula tool"]
+        let on_disk = std.sys.Fs.read_text(cache_file())?
+        assert on_disk.starts_with("decant-cache 1 ")
+    }
+}
+
+test "cache: ttl 0 never serves from the cache" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), RegistryCached(PREFIX.clone(), 0) } {
+        let _ = ask("tool")?
+        let _ = ask("tool")?
+        assert RegProbe.asked() == ["formula tool", "formula tool"]
+    }
+}
+
+test "cache: when the network is down a stale entry is used; when the server says no, it is not" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()), RegistryCached(PREFIX.clone(), 0) } { let _ = ask("tool")? }
+        provide { DownRegistry, RegistryCached(PREFIX.clone(), 0) } {
+            assert match ask("tool")? { .Ok(t) => t.contains("\"name\":\"tool\""), .Err(_) => false }
+            assert ask("lib")? == Result.Err(decant.core.NetError.Transport { what: "down" })
+        }
+        provide { FakeRegistry([], []), RegistryCached(PREFIX.clone(), 0) } {
+            assert ask("tool")? == Result.Err(decant.core.NetError.Status { code: 404u16 })
+        }
+    }
+}
+
+test "cache: an entry that cannot be read is a miss, not an error" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), RegistryCached(PREFIX.clone(), 600) } {
+        std.sys.Fs.make_dir_all("${PREFIX}/cache/formula")?
+        std.sys.Fs.write(cache_file(), std.bytes.of_str("garbage without a header"))?
+        assert match ask("tool")? { .Ok(t) => t.contains("\"name\":\"tool\""), .Err(_) => false }
+        std.sys.Fs.write(cache_file(), std.bytes.of_str("decant-cache 1 notanumber\n{}"))?
+        assert match ask("tool")? { .Ok(t) => t.contains("\"name\":\"tool\""), .Err(_) => false }
+        std.sys.Fs.write(cache_file(), std.bytes.of_str("decant-cache 1 99999999999\n{}"))?
+        assert match ask("tool")? { .Ok(t) => t.contains("\"name\":\"tool\""), .Err(_) => false }
+        assert RegProbe.asked().len() == 3
+    }
+}
+
+test "install through the cache: the second install of a different formula reuses the cached metadata" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), RegistryCached(PREFIX.clone(), 600) } {
+        let _ = try_install(["lib"])?
+        let _ = uninstall_formulae(PREFIX, roots(["lib"])?, false)?
+        let _ = try_install(["tool"])?
+        let formulas: Vec<str> = []
+        for a in RegProbe.asked() { if a.starts_with("formula ") { formulas.push(a.clone()) } }
+        formulas.sort()
+        assert formulas == ["formula lib", "formula tool"]
+    }
+}

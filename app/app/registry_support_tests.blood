@@ -55,14 +55,17 @@ fn bottle_bytes(name: str, version: str, content: str) -> Vec<u8> fails { tar.Er
 fn sha_hex(bytes: Vec<u8>) -> str { std.enc.hex_32(std.crypto.sha256(bytes.view_of())) }
 
 /// The formula JSON Homebrew would serve, for a bottle whose bytes hash to `sha`.
-fn formula_text(name: str, version: str, deps: Vec<str>, sha: str, cellar: str) -> str { formula_text_with(name, version, deps, sha, cellar, false) }
+fn formula_text(name: str, version: str, deps: Vec<str>, sha: str, cellar: str) -> str { formula_text_with(name, version, deps, sha, cellar, Odd { keg_only: false, post_install: false }) }
 
-fn formula_text_with(name: str, version: str, deps: Vec<str>, sha: str, cellar: str, keg_only: bool) -> str {
+@derive(Copy)
+struct Odd { keg_only: bool, post_install: bool }
+
+fn formula_text_with(name: str, version: str, deps: Vec<str>, sha: str, cellar: str, odd: Odd) -> str {
     let ds: Vec<str> = []
     for d in deps { ds.push("\"${d}\"") }
     let j: Vec<str> = []
     j.push("{\"name\":\"${name}\",\"versions\":{\"stable\":\"${version}\"},\"revision\":0,")
-    j.push("\"dependencies\":[${std.text.join(ds, ",")}],\"keg_only\":${keg_only},\"post_install_defined\":false,")
+    j.push("\"dependencies\":[${std.text.join(ds, ",")}],\"keg_only\":${odd.keg_only},\"post_install_defined\":${odd.post_install},")
     j.push("\"bottle\":{\"stable\":{\"files\":{\"x86_64_linux\":{\"cellar\":\"${cellar}\",")
     j.push("\"url\":\"https://ghcr.io/v2/homebrew/core/${name}/blobs/sha256:${sha}\",\"sha256\":\"${sha}\"}}}}}")
     std.text.join(j, "")
@@ -86,7 +89,7 @@ fn registry_of(ps: Vec<Pub>) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) {
 
 fn host() -> decant.core.Host fails { decant.core.PrefixError } {
     let p = decant.core.Prefix.parse(PREFIX, decant.core.PrefixPolicy.Strict)?
-    match decant.core.linux_host(decant.core.MACHINE_X86_64, move p) { .Some(h) => h, .None => { fail decant.core.PrefixError.Root } }
+    match decant.core.linux_host(std.os.CpuArch.X86_64, move p) { .Some(h) => h, .None => { fail decant.core.PrefixError.Root } }
 }
 
 fn roots(names: Vec<str>) -> Vec<decant.core.ValidName> fails { decant.core.NameError } {
@@ -99,4 +102,10 @@ fn single(name: str, json: str, sha: str, bytes: Vec<u8>) -> (Vec<(str, str)>, V
     let js: Vec<(str, str)> = [(name.clone(), json.clone())]
     let bs: Vec<(str, Vec<u8>)> = [(sha.clone(), bytes.clone())]
     (js, bs)
+}
+
+/// A network that is down: every request fails in transport.
+pub layer DownRegistry: decant.core.Registry {
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } { fail decant.core.NetError.Transport { what: "down" } }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } { fail decant.core.NetError.Transport { what: "down" } }
 }

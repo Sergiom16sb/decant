@@ -25,6 +25,8 @@ Status: `open` (no workaround), `worked around`, `upstream` (reported or reporta
 | P17 | K3 | `verify.Sut` (`reset`, `apply`, `observe`) declares no `needs`, so an implementation that uses the filesystem service cannot be driven by `Spec.conform` | the conformance walk is hand-written: a breadth-first pass over the model's states and a replay per action | worked around |
 | P18 | K3 | Slow feedback again: `blood check` took 143 s after a one-line change in `core` (every package above it is rechecked, `decant.db` carries the SQLite engine); the first `blood test` of `decant.db` 57 s to 79 s; `blood pkg lock` 87 s to 102 s. Scoping with `blood check core` / `blood test app -k ...` brings an iteration to 1 s to 25 s | an iteration on `core` costs minutes when the machine is busy; see P1 | worked around |
 | P19 | K4 | `blood cache prune` also deletes package sources under `v1/pkgs`: after it, `blood check` failed with "cannot read safe package tree ... run blood pkg fetch", and the refetch needed the network (27.8 s for 3 packages). The verb has no option to keep package sources | a prune breaks offline work until `pkg fetch` runs; do not prune before a trip or a build without network | worked around (`blood pkg fetch`) |
+| P20 | K4 | `dbg` is the reporting that `silent_catch` accepts and release builds remove it: `blood build` warns `dbg_in_release` and names the seven places in decant where a best-effort cleanup failure is only reported with `dbg` | a cleanup that fails in the shipped binary is silent; `decant.store` and `decant.app` have no `.Stdio` to print with | worked around (documented, S12) |
+| P21 | K4 | `blood pkg add` needs the transitive grants of `http` (`schedule`, `tls`, `tls.io`) written by hand and only in the root `workspace.blood`; a member's `package.blood` with `grants` is refused with a clear message, one extra round trip each. `provide { std.sys.Host, http.Client.Host }` is `ambiguous_provider`; `provide { http.Client.Host }` alone gives `main` its host services | about 10 minutes the first time | worked around |
 
 ## P1: build time depends on the disk
 
@@ -79,6 +81,8 @@ Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that
 | P17 | The replay walk in `app/app/conformance_tests.blood` | Candidate U7: `verify.Sut` operations cannot declare `needs` (no issue found; #8110 and #10138 are other `verify` gaps) |
 | P18 | Scoped commands (`blood check core`, `blood test app -k name`); keep `core` small and stable, since every package above rechecks when it changes; `--offline` for pkg | Same as P1 and P15 |
 | P19 | Run `blood pkg fetch` in each project after a prune; do not prune before working offline | Candidate U8: `cache prune` should keep package sources or say so (no issue found) |
+| P20 | `Stdio` for the two packages would widen their `caps` (P14); a small `Diagnostics` service in `decant.core` whose live layer prints would keep them pure | Candidate U9: `silent_catch` should not accept `dbg` outside tests |
+| P21 | Documented in K4-findings; nothing to do | Not an issue: the messages are clear |
 
 ### Rule that came out of this
 

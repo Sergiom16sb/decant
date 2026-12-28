@@ -1,0 +1,143 @@
+namespace decant.cli
+
+// decant [--prefix DIR] install [--dry-run] NAME... | uninstall [--force] NAME... | upgrade [NAME...]
+//        | rollback NAME | list | doctor [--fix] | cleanup | version | help
+//
+// Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
+// says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
+
+/// How long a formula fetched from the API is reused, in seconds.
+priv const CACHE_SECONDS: i64 = 600
+
+priv fn out(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("${text}\n").view_of()) catch { std.sys.IoError { .. } => { let _ = dbg("could not write to stdout") } }
+}
+
+priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    err("usage: decant [--prefix DIR] install [--dry-run] NAME... | uninstall [--force] NAME... | upgrade [NAME...] | rollback NAME | list | doctor [--fix] | cleanup | version")
+    2
+}
+
+priv fn usage_text(e: UsageError) -> str {
+    match e {
+        .NoCommand => "no command given",
+        .UnknownCommand { word } => "unknown command ${decant.core.printable(word)}",
+        .UnknownFlag { flag } => "unknown option ${decant.core.printable(flag)}",
+        .MissingValue { flag } => "${flag} needs a value",
+        .MissingName { cmd } => "${cmd} needs at least one formula name",
+        .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
+    }
+}
+
+priv fn names_of(raw: Vec<str>) -> Result<Vec<decant.core.ValidName>, str> {
+    let out: Vec<decant.core.ValidName> = []
+    for r in raw {
+        match decant.core.ValidName.parse(r) {
+            .Ok(n) => { out.push(n) },
+            .Err(e) => { return .Err("${decant.core.printable(r)} is not a formula name here (${std.text.show(e)})") },
+        }
+    }
+    .Ok(out)
+}
+
+priv fn code_of(e: decant.app.UseError) -> u8 needs { std.sys.Stdio } {
+    err(decant.app.render_error(e))
+    if e.is_refusal() { 2 } else { 1 }
+}
+
+priv fn lines(ls: Vec<str>) needs { std.sys.Stdio } { for l in ls { out(l) } }
+
+priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    if dry_run {
+        let steps = try { decant.app.plan_install(prefix, host, names)? } catch { e => { return code_of(e) } }
+        for s in steps { out("would install ${s.formula.name.token()} ${s.formula.version.raw()}") }
+        return 0
+    }
+    let rep = try { decant.app.install_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
+    for a in rep.already { out("${decant.core.printable(a)} is already installed") }
+    for i in rep.installed { out("installed ${i}") }
+    for n in rep.not_run { err("${n} defines a post_install step; decant does not run it") }
+    0
+}
+
+priv fn do_uninstall(prefix: str, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let gone = try { decant.app.uninstall_formulae(prefix, names, force)? } catch { e => { return code_of(e) } }
+    for g in gone { out("removed ${g}") }
+    0
+}
+
+priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let done = try { decant.app.upgrade_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
+    if done.len() == 0 { out("nothing to upgrade") }
+    for d in done { out("upgraded ${d}") }
+    0
+}
+
+priv fn do_rollback(prefix: str, raw: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let names = match names_of([raw.clone()]) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let line = try { decant.app.rollback_formula(prefix, names[0].clone())? } catch { e => { return code_of(e) } }
+    out("rolled back ${line}")
+    0
+}
+
+priv fn do_doctor(prefix: str, fix: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let r = try { decant.app.run_doctor(prefix, fix)? } catch { e => { return code_of(e) } }
+    for f in r.0 { out(decant.app.render_finding(f)) }
+    if r.0.len() == 0 { out("nothing wrong") }
+    if fix { out("fixed ${r.1.fixed}, left ${r.1.left.len()}") }
+    if r.0.len() == 0 || (fix && r.1.left.len() == 0) { 0 } else { 1 }
+}
+
+priv fn do_cleanup(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let c = try { decant.app.cleanup(prefix)? } catch { e => { return code_of(e) } }
+    out("removed ${c.store_entries} store entries, ${c.keg_dirs} keg directories, ${c.tmp_dirs} work directories")
+    0
+}
+
+priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let ls = try { decant.app.list_kegs(prefix)? } catch { e => { return code_of(e) } }
+    lines(ls)
+    0
+}
+
+priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, decant.core.Registry } {
+    match p.cmd {
+        .Help => { return usage() },
+        .Version => { out("decant 0.0.1 (a learning project: Blood's TLS and crypto are unaudited; do not use for real installs)"); return 0 },
+        _ => {},
+    }
+    let path = p.prefix ?? decant.core.DEFAULT_PREFIX
+    let prefix = match decant.core.Prefix.parse(path, decant.core.PrefixPolicy.Strict) { .Ok(x) => x, .Err(e) => { err("the prefix ${decant.core.printable(path)} is refused (${std.text.show(e)})"); return 2 } }
+    let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return 1 } }
+    let host = match decant.core.linux_host(arch, move prefix) { .Some(h) => h, .None => { err("no bottles for this machine"); return 2 } }
+    let root = host.prefix.path()
+    provide { decant.app.RegistryCached(root.clone(), CACHE_SECONDS) } { dispatch(p.cmd, root, host) }
+}
+
+priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+    match cmd {
+        .Install { names, dry_run } => do_install(root, host, names, dry_run),
+        .Uninstall { names, force } => do_uninstall(root, names, force),
+        .Upgrade { names } => do_upgrade(root, host, names),
+        .Rollback { name } => do_rollback(root, name),
+        .List => do_list(root),
+        .Doctor { fix } => do_doctor(root, fix),
+        .Cleanup => do_cleanup(root),
+        _ => usage(),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host, decant.net.RegistryLive } {
+        let args = std.os.args()
+        match parse_args(args) {
+            .Ok(p) => run(p),
+            .Err(e) => { err(usage_text(e)); usage() },
+        }
+    }
+}

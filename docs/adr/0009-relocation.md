@@ -1,6 +1,6 @@
 # ADR-0009: Relocation is a Platform operation, scripts are never run
 
-Status: proposed.
+Status: proposed. Revised 2026-12-28 after K4: see "What K4 found".
 
 ## Context
 
@@ -27,4 +27,12 @@ From the bulk index `formulae.brew.sh/api/formula.json` (8 809 formulae, 7 521 w
 |`:any_skip_relocation`|2 594|34 %|text only (K1 to K4)|
 |absolute path (pinned)|1 118|15 %|in-place swap, prefix not longer than the build prefix (K5)|
 
-Another 1 121 formulae carry an `all` bottle. `hello`, the usual first example, is **pinned** on Linux (`/home/linuxbrew/.linuxbrew/Cellar`), so K1 to K4 refuse it on purpose (`PourError.NeedsBinaryRelocation`); the K4 acceptance needs a formula that is `:any_skip_relocation` without dependencies, for example `abduco` or `aalib` (both in the index with that cellar and no dependencies). Until K5, about a third of the Linux bottles can be installed.
+Another 1 121 formulae carry an `all` bottle. `hello`, the usual first example, is **pinned** on Linux (`/home/linuxbrew/.linuxbrew/Cellar`), so K1 to K4 refuse it on purpose (`PourError.NeedsBinaryRelocation`); the K4 acceptance needs a formula that is `:any_skip_relocation` and has no placeholder. `abduco` and `aalib` have that cellar and no dependencies, and **both were refused** by the placeholder scan (below); the formulae K4 installed for real are statically linked Go programs (`micro`, `fortio`, `bazelisk`, `aws-nuke`). Until K5, about a third of the Linux bottles can be installed.
+
+## What K4 found (2026-12-28)
+
+The assumption "`:any_skip_relocation` means text only" is wrong for dynamically linked programs on Linux. An `abduco` bottle has `PT_INTERP` `@@HOMEBREW_PREFIX@@/lib/ld.so` and RPATH `@@HOMEBREW_PREFIX@@/Cellar/abduco/0.6/lib:@@HOMEBREW_PREFIX@@/lib` in the ELF headers. A scan for `@@HOMEBREW_` before a keg is built (`decant.store.find_placeholders`) refused 11 of 15 sampled leaf `:any_skip_relocation` formulae and the first dependency of every one of 22 sampled formulae with leaf dependencies ([K4-findings](../K4-findings.md) F1 to F4). So:
+
+- K4 keeps the scan as the guard: a bottle with a placeholder is refused, never installed half-relocated.
+- K5 must rewrite the ELF interpreter and RPATH, not only text. The host loader path is shorter than the interpreter placeholder (27 and 29 bytes), so an in-place rewrite is possible; whether to point at the host loader or at a `lib/ld.so` link in the prefix is a K5 decision.
+- The share of formulae K4 can install is much smaller than 34 %. It was not measured over the whole index; the sample is 15 and 22 formulae, not a random sample of the 2 594.

@@ -1,0 +1,11 @@
+namespace decant.core
+
+test "printable: control bytes are shown, newline, tab and UTF-8 are kept" {
+    assert printable("plain text 1.2.3") == "plain text 1.2.3"
+    assert printable("a\u{1b}[2Jb") == "a\\x1b[2Jb"
+    assert printable("x\ry\u{8}z\u{7f}") == "x\\x0dy\\x08z\\x7f"
+    assert printable("line\n\tnext") == "line\n\tnext"
+    assert printable("café ☕") == "café ☕"
+    assert printable("") == ""
+    assert printable("\u{0}") == "\\x00"
+}

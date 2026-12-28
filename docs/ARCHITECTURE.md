@@ -40,8 +40,8 @@ flowchart TD
 | `decant.db` | `State` (the open state file; only this package names the SQL engine), schema, migrations, typed queries, `atomically` | `.Fs`, `.Clock`, `.Stdio` | the grants `bsqlite` asks for (docs/PROBLEMS.md P14) |
 | `decant.net` | the live `Registry` layer (formula API, GHCR flow, streaming download) over `http.Client` | `.Clock`, `.Fs`, `.Net`, `.Process`, `.Random`, `.Scheduler` | the only package with the network; `http` demands the whole set (K0-findings F13). The service itself (`Registry`, `NetError`, URL rules) is in `decant.core`, so the use cases never depend on this package; only the composition root does |
 | `decant.platform.linux` | `Platform` implementation: tags, hard-link/copy, ELF and text relocation | `.Fs` | |
-| `decant.app` | use cases: stage, install, uninstall, switch, doctor; the linker that needs both the ledger and the filesystem | `.Fs`, `.Clock`, `.Stdio` | a package holds the caps of everything it depends on (K3-findings F9) |
-| `decant.cli` | argument parsing (`std.cli`), rendering, composition root | `.Stdio`, `.Env` | wires live layers |
+| `decant.app` | use cases: stage, install, uninstall, switch, upgrade, rollback, cleanup, doctor, the formula cache layer, error rendering; the linker that needs both the ledger and the filesystem | `.Fs`, `.Clock`, `.Stdio` | a package holds the caps of everything it depends on (K3-findings F9) |
+| `decant.cli` | argument parsing (by hand), rendering, exit codes, the composition root (`provide { http.Client.Host, RegistryLive }` and the formula cache layer) | every capability the program has | the only package that depends on `decant.net`; `bandage` `layers` keeps it that way |
 
 `[INFERENCE]` how Blood scopes `caps` per workspace member and per dependency (the manifests we have seen use `caps` and `Dep { caps: [...] }` in single packages, not a workspace with several members). K0 verifies this and, if a workspace cannot give each member its own caps, falls back to one package with the `Http` implementation behind a `Dep` that carries the `.Net` grant. ADR-0003 records the outcome.
 
@@ -107,7 +107,7 @@ Resolve all names first, refuse if a dependent is installed unless `--force` (ma
 
 ### 5.4 Interrupts and crashes
 
-`SIGINT` sets a flag polled between steps, a second `SIGINT` kills (R17). Work happens in `tmp/<pid>-<n>`; startup sweeps temp directories whose PID is dead. Every publish is a rename; every database change is a transaction; the only non-atomic window is "database committed, directory not yet deleted", and `doctor` repairs it.
+`SIGINT` sets a flag polled between steps, a second `SIGINT` kills (R17). **Not built in K4**: `SIGINT` ends the process like `SIGKILL`, which the design survives (K4-findings F7, F8). Work happens in `tmp/<pid>-<n>`; startup sweeps temp directories whose PID is dead. Every publish is a rename; every database change is a transaction; the only non-atomic window is "database committed, directory not yet deleted", and `doctor` repairs it.
 
 ## 6. Data model
 

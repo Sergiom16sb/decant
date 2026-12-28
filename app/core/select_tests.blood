@@ -58,12 +58,11 @@ test "pour: the length check comes before the relocator check" {
     assert pour_check(f, long_text_only) == .Err(PourError.PrefixLongerThanBuild)
 }
 
-test "linux_host: x86_64 and aarch64 get their own tag then all; anything else gets no host" {
+test "linux_host: x86_64 and aarch64 get their own tag then all; each gets its own tags" {
     let p = pf("/opt/decant")?
-    let x = linux_host(MACHINE_X86_64, move p.clone()) ?? { assert false; return }
+    let x = linux_host(std.os.CpuArch.X86_64, move p.clone()) ?? { assert false; return }
     assert x.tags.len() == 2 && x.tags[0].name() == "x86_64_linux" && x.tags[1].name() == "all"
     assert x.relocator == Relocator.TextOnly
-    let a = linux_host(MACHINE_AARCH64, move p.clone()) ?? { assert false; return }
+    let a = linux_host(std.os.CpuArch.Aarch64, move p.clone()) ?? { assert false; return }
     assert a.tags[0].name() == "arm64_linux"
-    assert linux_host(40, move p) is .None
 }
