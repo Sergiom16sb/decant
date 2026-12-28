@@ -29,6 +29,7 @@ Status: `open` (no workaround), `worked around`, `upstream` (reported or reporta
 | P21 | K4 | `blood pkg add` needs the transitive grants of `http` (`schedule`, `tls`, `tls.io`) written by hand and only in the root `workspace.blood`; a member's `package.blood` with `grants` is refused with a clear message, one extra round trip each. `provide { std.sys.Host, http.Client.Host }` is `ambiguous_provider`; `provide { http.Client.Host }` alone gives `main` its host services | about 10 minutes the first time | worked around |
 | P22 | K5 | `pkg/tar` `Members.Extract` refuses three shapes that real Homebrew Linux bottles contain, with no switch except `Options.raw()`: ASCII case aliases (`openssl@4`), a symlink through a name a later entry makes a symlink (`icu4c`), a symlink above the archive root (`binutils`, `certifi`, `python`). Even `Members.Stream` refused `icu4c`. 3 of the first 12 refusals of the 60-formula sample | measured: K5-findings F6 |
 | P23 | K5 | A decant built on Ubuntu 24.04 (glibc 2.39) needs `GLIBC_2.38` and `GLIBC_ABI_DT_RELR`, so it does not start on Ubuntu 22.04 (glibc 2.35), the oldest host Homebrew supports. CI: both 22.04 runners, x86_64 and arm64, failed with that message when given the 24.04 binary; Blood cannot be built there (Clang 15, it needs 16) | CI run 52311595478 |
+| P24 | step 3 | In Blood 0.0.25 `bsqlite` answers `WHERE col IN (...)` by reading the whole table, also for a `UNIQUE` text column: `= ?` 8 us, `IN (?)` 264 us, an `IN` list of 500 keys 27 ms (3 000 rows); libsqlite3 uses the index. Found when a batched owner lookup made the keg stage slower | standalone reproduction, docs/PERFORMANCE.md step 3 |
 
 ## P1: build time depends on the disk
 
@@ -111,6 +112,7 @@ Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that
 | P21 | Documented in K4-findings; nothing to do | Not an issue: the messages are clear |
 | P22 | Own checks (K5-findings F6, SECURITY S03 S04); candidate U10 | `Members.Extract` is stricter than what the ecosystem it is used for needs, with no option to relax single rules |
 | P23 | Already filed upstream: #6123 (RELR), #1476 (static musl target). Release binaries must be built on the oldest glibc to support, or static; until then decant needs glibc 2.38 or newer. Nothing to file | The 22.04 runners stay out of CI until that is solved |
+| P24 | Already upstream: #4417, closed 2026-12-27 by PR #7009 (in `dev`, not in 0.0.25). Not filed again; decant keeps a constant `= ?` query per link and revisits the batched lookup when a release has the fix | Whether the fix covers an index on a text column was not checked: only 0.0.25 was available |
 
 ### Rule that came out of this
 
