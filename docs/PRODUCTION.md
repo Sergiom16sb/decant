@@ -1,6 +1,6 @@
 # What stands between decant and real use
 
-Status on 2026-12-28. decant is a learning project ([README](../README.md)); this page lists what would have to change before anyone relied on it, each with the evidence and, where there is one, the upstream issue. Nothing here was filed or commented by decant's owner.
+Status on 2026-12-28. decant is a learning project ([README](../README.md)); this page lists what would have to change before anyone relied on it, each with the evidence and, where there is one, the upstream issue. Posted by the owner on 2026-12-28: a comment on #10317 and the new issue #10868 (docs) are listed in UPSTREAM.md.
 
 ## 1. Cryptography and TLS (Blood, not decant)
 
