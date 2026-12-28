@@ -1,0 +1,46 @@
+# Performance
+
+Measured in CI, [`.github/bench.sh`](../.github/bench.sh), job `bench` (runs when a commit message contains `[bench]`). Run 52329916343, 2026-12-28: `ubuntu-24.04` runner, 2 CPUs, 8 GB, x86_64, glibc 2.39, a data-centre network. Median of 3 runs, wall clock in milliseconds. Homebrew was the runner's own installation, timed with `--skip-post-install`; decant never runs post-install steps, zerobrew 0.4.2 and nanobrew 0.1.216 are the release binaries (SHA-256 pinned).
+
+- **cold**: nothing installed, nothing cached (decant: empty prefix; brew: formula and dependencies uninstalled, download cache emptied; zerobrew: its directories removed; nanobrew: its tree restored from an empty snapshot).
+- **warm**: nothing installed, downloads (brew) or the unpacked store (decant) kept. Measured for decant and brew only: zerobrew and nanobrew have no equivalent reset that I could drive without guessing.
+- **noop**: installed already, the same command again.
+
+| formula (formulae installed) | mode | decant | brew | zerobrew | nanobrew |
+|---|---|---:|---:|---:|---:|
+| tree (1) | cold | 166 | 3 024 | 522 | 261 |
+| tree | warm | 45 | 2 745 | - | - |
+| tree | noop | 3 | 445 | 9 | 30 |
+| jq (2) | cold | 335 | 4 649 | 574 | 346 |
+| jq | warm | 79 | 4 355 | - | - |
+| jq | noop | 3 | 498 | 10 | 28 |
+| wget (9) | cold | 3 857 | 39 665 | 6 566 | 3 308 |
+| wget | warm | 2 057 | 37 657 | - | - |
+| wget | noop | 6 | 489 | 20 | 41 |
+| git (many; not counted) | cold | 4 580 | 74 488 | 7 648 | 3 226 |
+| git | warm | 2 837 | 71 044 | - | - |
+| git | noop | 6 | 486 | 75 | 35 |
+
+Small commands (median of 15): `decant --version` 2 ms (brew 18), `decant list` 3 ms (brew 12), `decant install --dry-run jq` with the formula already cached 3 ms.
+
+## What it says
+
+- **Against Homebrew**: cold 10 to 18 times faster, warm 18 to 61 times. The README of zerobrew claims 7.5 times cold and 62 times warm at the median of 100 packages on macOS; here four packages on Linux are in the same range. `[INFERENCE]` the gap that the owner expected does not exist on this runner; what differs is the machine (an M3 Pro and APFS clones against a 2-CPU Linux runner) and the sample (4 formulae, not 100).
+- **Against zerobrew**: decant is 1.7 to 3.1 times faster cold on these four.
+- **Against nanobrew**: a tie on tiny formulae (166 against 261 ms for `tree`, 335 against 346 for `jq`), and nanobrew is 14 % (`wget`) and 30 % (`git`) faster cold on the two big ones. Both tools do the same bottles; `[INFERENCE]` nanobrew overlaps download and unpack, decant does them one after the other.
+- **Where decant's own time goes** (`time:` line of `decant install`, last cold run): for `git`, `download 767 ms, verify 29, extract 3 162, keg 1 618`; for `wget`, `download 1 273, verify 19, extract 926, keg 1 539`. On a fast network the download is the smaller part: **extract** (checks and write into the store) and **keg** (relocate, hard-link, link into the prefix, state file) are the cost, and both run serially on one core of a 2-CPU machine. Before this change decant did not say so; the line is printed on stderr after every install.
+- **On the owner's machine** (home network, 2026-12-28): cold `wget` took 12.2 s, of which 10.5 s was download (a variable home connection); a single 10 MB bottle takes 2.0 s in decant and 1.6 to 1.9 s in `curl`, so the transfer itself is not slower than curl.
+
+## Limits of these numbers
+
+- Four formulae, three runs each, one runner type. A runner is shared and noisy; treat differences under about 20 % as a tie.
+- decant skips `post_install`, which Homebrew and zerobrew run (`ca-certificates` alone costs Homebrew seconds on macOS, per zerobrew's README). Homebrew was timed with `--skip-post-install` to compare like with like; zerobrew was not, because it has no such flag that I found.
+- The cold run of decant starts without its formula cache but with a warm DNS and TLS path on the runner; a laptop on a home link is bandwidth-bound.
+- No parallelism was measured: the runner has 2 CPUs. On 8 or 16 cores serial extraction costs relatively more.
+- Nothing here was run for macOS or arm64.
+
+## Next
+
+1. Overlap the next download with the current extract and keg (the pipeline is serial today); measure again with `[bench]`.
+2. Add the warm mode for zerobrew and nanobrew when their reset can be driven without guessing, and 100 formulae as in zerobrew's table.
+3. Report the `time:` phases of `sample` runs, to see which formula is slow and why.

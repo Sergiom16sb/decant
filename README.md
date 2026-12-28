@@ -47,6 +47,7 @@ Exit status: 0 done, 1 something broke, 2 refused or misused. `--prefix` is the 
 | [docs/BLOOD-FIT.md](docs/BLOOD-FIT.md) | what Blood 0.0.25 provides for each need, verified or not, and the spike that settles the unknowns |
 | [docs/PROBLEMS.md](docs/PROBLEMS.md) | running log of the friction met with Blood and its tools, with measurements |
 | [docs/PLAN.md](docs/PLAN.md) | milestones, acceptance, and kill criteria |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | CI benchmark against Homebrew, zerobrew and nanobrew; where the time goes |
 | [docs/adr/](docs/adr/) | decision records |
 | [reference/](reference/) | read-only copies of upstream files we study (not built, not ours) |
 
