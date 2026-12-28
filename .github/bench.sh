@@ -30,6 +30,10 @@ decant_reset_warm() { rm -rf "$DT"; mkdir -p "$DT"; [ -d "$OUT/store-keep" ] && 
 decant_after_cold() { rm -rf "$OUT/store-keep"; cp -a "$DT/store" "$OUT/store-keep"; }
 decant_have() { [ -x "$DECANT" ]; }
 
+mid_install() { "$DECANT_MID" --prefix "$DT" install "$@"; }
+mid_reset_cold() { rm -rf "$DT"; }
+mid_have() { [ -n "${DECANT_MID:-}" ] && [ -x "$DECANT_MID" ]; }
+
 base_install() { "$DECANT_BASE" --prefix "$DT" install "$@"; }
 base_reset_cold() { rm -rf "$DT"; }
 base_have() { [ -n "${DECANT_BASE:-}" ] && [ -x "$DECANT_BASE" ]; }
@@ -61,13 +65,13 @@ measure() { # tool formula mode: one timed install, recorded under tool|formula|
   local tool=$1 f=$2 mode=$3 t
   if t=$(ms_of "${tool}_install" $f); then TIMES["$tool|$f|$mode"]+="$t"$'\n'
   else echo "  $tool $f $mode failed: $(tail -2 "$OUT/last.log" | tr '\n' ' ' | cut -c1-200)" >&2; fi
-  case $tool in decant|dns|base) grep 'time:' "$OUT/last.log" > "$OUT/$tool-$f-$mode.phases" 2>/dev/null;; esac
+  case $tool in decant|dns|base|mid) grep 'time:' "$OUT/last.log" > "$OUT/$tool-$f-$mode.phases" 2>/dev/null;; esac
 }
 
 # Rounds are alternated: every round runs every tool once, starting from a different tool, so a runner that
 # slows down or speeds up during the job affects all of them alike. Homebrew is 10 times slower and runs
 # BREW_RUNS rounds only.
-TOOLS=(); for t in decant base dns brew zb nb; do "${t}_have" && TOOLS+=("$t"); done
+TOOLS=(); for t in decant mid base dns brew zb nb; do "${t}_have" && TOOLS+=("$t"); done
 BREW_RUNS=${BREW_RUNS:-3}
 rotated() { local n=${#TOOLS[@]} k=$(( ($1 - 1) % ${#TOOLS[@]} )) j; for ((j = 0; j < n; j++)); do echo "${TOOLS[$(( (j + k) % n ))]}"; done; }
 
@@ -105,18 +109,18 @@ brew_have && L_brew_version=$(lat "$BREW" --version) && L_brew_list=$(lat "$BREW
 {
   echo "### Install, median (min-max) of $RUNS alternated rounds, ms (lower is better; Homebrew: $BREW_RUNS rounds)"
   echo
-  echo "| formula | mode | decant | decant on main | decant, fsync off (eatmydata) | brew | zerobrew | nanobrew |"
-  echo "|---|---|---:|---:|---:|---:|---:|---:|"
+  echo "| formula | mode | decant | decant, sync only | decant on main | decant, fsync off (eatmydata) | brew | zerobrew | nanobrew |"
+  echo "|---|---|---:|---:|---:|---:|---:|---:|---:|"
   for f in $FORMULAE; do
     for mode in cold warm noop; do
-      echo "| $f | $mode | ${R[decant|$f|$mode]:--} | ${R[base|$f|$mode]:--} | ${R[dns|$f|$mode]:--} | ${R[brew|$f|$mode]:--} | ${R[zb|$f|$mode]:--} | ${R[nb|$f|$mode]:--} |"
+      echo "| $f | $mode | ${R[decant|$f|$mode]:--} | ${R[mid|$f|$mode]:--} | ${R[base|$f|$mode]:--} | ${R[dns|$f|$mode]:--} | ${R[brew|$f|$mode]:--} | ${R[zb|$f|$mode]:--} | ${R[nb|$f|$mode]:--} |"
     done
   done
   echo
   echo "### Where decant's time goes (last cold run of each formula; ms)"
   echo
   echo '```'
-  for f in $FORMULAE; do echo "$f  $(cat "$OUT/decant-$f-cold.phases" 2>/dev/null)"; echo "$f  (main) $(cat "$OUT/base-$f-cold.phases" 2>/dev/null)"; echo "$f  (fsync off) $(cat "$OUT/dns-$f-cold.phases" 2>/dev/null)"; done
+  for f in $FORMULAE; do echo "$f  $(cat "$OUT/decant-$f-cold.phases" 2>/dev/null)"; echo "$f  (sync only) $(cat "$OUT/mid-$f-cold.phases" 2>/dev/null)"; echo "$f  (main) $(cat "$OUT/base-$f-cold.phases" 2>/dev/null)"; echo "$f  (fsync off) $(cat "$OUT/dns-$f-cold.phases" 2>/dev/null)"; done
   echo '```'
   echo
   echo "### Latency of small commands, median of 15, ms"
