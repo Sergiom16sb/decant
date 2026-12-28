@@ -18,3 +18,7 @@ Things found while building decant that may deserve an issue in `anomalyco/blood
 Comments (not new issues), if the owner wants them: P8 on #8360 (our case, any struct or `Vec` comparison); P11 on #2562 (the HTTP client itself needs `.Process`); P12 on #9193 (a pinned certificate would give a public-host-free TLS test); P16 on #9254.
 
 Not an issue: P1 (cold build at low load is 5 s; see PROBLEMS.md), P13 (`blood cache prune` exists), P5, P6, P10 (design friction with open issues of their own).
+
+## Draft comment for #10317 (not sent)
+
+> A data point from a downstream user. decant, a Homebrew bottle client written in Blood, downloads from `ghcr.io` over `pkg/http` and verifies each bottle with `std.crypto` SHA-256 before extracting it. Two things would let it stop depending on the unaudited code: the `tls.openssl` and `crypto.openssl` backends in a release (they are in `dev` since #9798 and #10060), and `http.Client`'s fetch path going through the `http.Tls` swap point (#8025), which today covers `HttpStream` only. Happy to test either on a `dev` build and report the result on Linux x86_64 and arm64.

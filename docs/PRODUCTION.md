@@ -1,0 +1,34 @@
+# What stands between decant and real use
+
+Status on 2026-12-28. decant is a learning project ([README](../README.md)); this page lists what would have to change before anyone relied on it, each with the evidence and, where there is one, the upstream issue. Nothing here was filed or commented by decant's owner.
+
+## 1. Cryptography and TLS (Blood, not decant)
+
+decant downloads bottles over HTTPS (`pkg/http`, which uses `pkg/tls`) and checks them with `std.crypto` SHA-256. Blood states in `README.md`, `.github/SECURITY.md`, `std/crypto/README.md`, `pkg/tls/README.md` and `pkg/http/README.md` that all of it is pre-alpha and unaudited and must not be used in production.
+
+Upstream state, read on 2026-12-28 (issues of `anomalyco/blood`, read only):
+
+| Issue | What | State |
+|---|---|---|
+| #10317 | `[std.crypto]` independent audit and production-readiness roadmap: asks whether swappable audited backends are the recommended near-term path, and which milestones come before an audit | open, opened 2026-12-28, no comments |
+| #9738, #10060, #9798 | `crypto.Crypto` service with an OpenSSL 3 backend on Linux (`crypto.openssl`), and an OpenSSL 3 client backend for `tls.Tls` (`tls.openssl`) | merged into `dev` on 2026-12-27 and 28; **not in Blood 0.0.25**, which decant uses |
+| #8025 | the swap point `http.Tls` only covers `http.HttpStream`; `http.ClientFetch`, the path decant uses, still calls `pkg/tls` directly | open |
+| #2789 | notes from an independent review of tls and crypto (documentation drift, constant-time test matcher, hardening) | open, 1 comment |
+| #7226, #7842 | secret erasure: `--release` drops a helper whose only effect is `volatile_zero`; `std.text.zeroize` cannot reach moved short strings | open |
+
+Reading: the near-term path to a decant that does not depend on the unaudited code is **the OpenSSL backends, once they are in a release and `http.Client` goes through the swap point (#8025)**. `[INFERENCE]` that the first release to have them is 0.0.26; not stated anywhere I read. Until then, do not use decant for anything whose integrity matters. The SHA-256 check is only as good as the hash code, and the bottle sha256 comes from the same TLS channel.
+
+## 2. Release binaries
+
+A decant built on Ubuntu 24.04 needs `GLIBC_2.38` and `GLIBC_ABI_DT_RELR` and does not start on Ubuntu 22.04 (P23; upstream #6123, #1476 for the static musl target). Release builds need either the oldest glibc to support or a static build.
+
+## 3. decant itself
+
+- `SIGINT` is not handled: an interrupt can leave a `tmp/` directory that the next command sweeps.
+- No concurrency test exists yet; the install pipeline is serial except `sync_tree` (branch `perf/parallel-install`).
+- Files over 256 MiB that hold a marker are refused (`spidermonkey@140`, `julia`).
+- `post_install` steps are not run, so some formulae install but do not work as Homebrew's do.
+- Version ordering is an approximation of Homebrew's.
+- The tar reader runs raw with decant's own checks (K5-findings F6); an outside review of that code has not happened.
+- Only Linux, x86_64 and arm64, glibc 2.38 or newer; no macOS adapter (K6).
+- Licence undecided: [docs/PROBLEMS.md](PROBLEMS.md) and the licence study in the owner's private notes.
