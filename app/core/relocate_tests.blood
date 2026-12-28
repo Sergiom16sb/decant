@@ -195,7 +195,7 @@ test "text: both placeholders are filled at any length, others are left and repo
     let src = std.bytes.of_str("prefix=@@HOMEBREW_CELLAR@@/libogg/1.3.6\nlibdir=@@HOMEBREW_PREFIX@@/lib\n")
     let out = relocate_text(src.view_of(), "/a/very/long/prefix/for/a/text/file", BUILT_FOR_LINUX)?
     assert std.text.from_utf8_lossy(out.view_of()) == "prefix=/a/very/long/prefix/for/a/text/file/Cellar/libogg/1.3.6\nlibdir=/a/very/long/prefix/for/a/text/file/lib\n"
-    let other = std.bytes.of_str("x=@@HOMEBREW_REPOSITORY@@/y")
+    let other = std.bytes.of_str("x=@@HOMEBREW_SOMETHING_NEW@@/y")
     assert relocate_text(other.view_of(), "/tmp/dt", BUILT_FOR_LINUX) == .Err(RelocError.Leftover { what: "text" })
     let none = std.bytes.of_str("nothing to see\n")
     assert relocate_text(none.view_of(), "/tmp/dt", BUILT_FOR_LINUX)? == std.bytes.of_str("nothing to see\n").view_of().to_vec()
