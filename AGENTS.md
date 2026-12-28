@@ -10,6 +10,7 @@ Everything that goes into git is in English: docs, comments, commit messages, br
 
 - **No `git commit` or `git push` without the owner's approval.** No AI attribution anywhere. Commits are conventional (`type(scope): imperative sentence`), one work unit each, with its tests and docs. Branches are `type/description`. Merge with `--ff-only`.
 - Verification means output you saw. Anything else is `[INFERENCE]`.
+- **Upstream findings.** When something in Blood costs more than a minute or looks like a fault: add a row to `docs/PROBLEMS.md` (measure again at low load first), search `anomalyco/blood` issues read-only (`gh issue list --repo anomalyco/blood --state all --search "..."`), and if nothing covers it add a draft to `docs/UPSTREAM.md`. Say it to the owner in the milestone report. Never open, comment on or react to an upstream issue without the owner's OK.
 - A number, a status or a finding changes in the same commit as the document that cites it.
 - The gate (once `app/` exists): `blood check`, `blood test`, `blood lint` with 0 findings, then `~/Documents/github/Blood/.sandbox/bin/bandage` with no findings. Never run `blood check` and `blood test` in parallel. Mutation-check new tests by breaking the code on purpose.
 - `export PATH="$HOME/.blood/bin:$PATH"` for `blood`.

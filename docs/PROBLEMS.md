@@ -6,7 +6,7 @@ Status: `open` (no workaround), `worked around`, `upstream` (reported or reporta
 
 | # | Milestone | Problem | Cost | Status |
 |---|---|---|---|---|
-| P1 | K2, K3 | Build time varies with the disk, not the CPU (below) | 4 s to 102 s for the same cold build | open |
+| P1 | K2, K3 | Wall time of a cold build swings with machine load and disk state, not with CPU (below). At low load it is 5 s | 4 s to 102 s for the same cold build | worked around (dev cache on tmpfs, `--offline`; see Triage) |
 | P2 | K2 | `caps` is checked where a host layer is provided, not where a service is needed | the "pure core" is not enforced by the compiler | worked around (`bandage` `layers`, review) |
 | P3 | K2 | `caps` apply to the whole package, tests included | no real threads or `TempDir.with_prefix` in a package that lacks `.Scheduler` or `.Env`; the S13 race is simulated | worked around |
 | P4 | K2 | The crash-test API (`std.sim.sim_fs_cut_sweep`, `CutSweepTarget`) has no guide topic | found by reading `std.sig` and the source printed by `blood show`, and by trial | upstream |
@@ -18,9 +18,9 @@ Status: `open` (no workaround), `worked around`, `upstream` (reported or reporta
 | P10 | K2 | `silent_catch` lint wants a named failure or a report in every `catch` arm; in test closures a `dbg(...)` satisfies it | noise in property tests | worked around |
 | P11 | K0 | `pkg/http` requires the `.Process` capability | the one package that holds `.Net` also holds `.Process`; the "no network package can spawn" argument is weaker (ADR-0003) | open |
 | P12 | K0 | TLS rejection could only be shown against a local self-signed server, not against public bad-certificate hosts | S07 evidence is thinner than wanted | open |
-| P13 | all | The Blood cache is large and lives in `~/.cache/blood` | 8.8 GB on this machine: `v1` 7.3 GB, `objs` 1.3 GB (5 707 object files), `k2-std` 248 MB | open |
+| P13 | all | The Blood cache is large and lives in `~/.cache/blood` | 9.2 GB on this machine, 66 372 entries; `blood cache prune --max-gb 4 --dry-run` says it would free 5.4 GiB | worked around (`blood cache prune`, the owner runs it) |
 | P14 | K3 | `bsqlite` (the SQLite engine in Blood) needs `.Fs`, `.Clock` and `.Stdio`; `blood pkg add` refuses a narrower `caps` and asks for authority approval (`--caps Clock,Fs,Stdio`). Worse, **`caps` is a ceiling for the whole dependency subtree**: a package that depends on `decant.db` must itself declare `.Clock` and `.Stdio`, and narrowing the `Dep` is refused (`requires capabilities .Clock, .Stdio, not granted`) | `.Stdio` and `.Clock` reach every package above the database. We kept `decant.store` at `.Fs` by making `decant.db` and `decant.store` siblings and putting the code that needs both in `decant.app`; the ledger-aware linker lives there, not in the store | worked around |
-| P15 | K3 | `blood pkg add`, `pkg lock` and the first `check` after a new dependency are slow: `pkg add bsqlite` 87 s wall for 2 s of CPU, `pkg lock` plus `check` 102 s, the first `check` with bsqlite 34 s of CPU (the engine compiles with the package) | a new dependency costs minutes of waiting, see P1 | open |
+| P15 | K3 | `blood pkg add` waits on the network, not on the compiler: it runs about 24 `git` calls and a fetch from `github.com/anomalyco/blood`. 5.1 s wall for 0.35 s CPU at low load, 87 s on the bad day; with `--offline` and the package already cached it takes 0.4 s. `blood pkg lock` is 0.03 s once the dependency is cached | a new dependency costs seconds to minutes of waiting, none of it compile time | worked around (`--offline`) |
 | P16 | K3 | A generic error type cannot be raised: `fn f<T, E>(...) fails { E }` is refused (`invalid_error_type`). A transaction helper that serves callers with their own error enums has to return `Result<T, E>` and take a function that turns the engine's error into `E` | the `decant.db.atomically` signature is unusual and callers `match` on its result | worked around |
 | P17 | K3 | `verify.Sut` (`reset`, `apply`, `observe`) declares no `needs`, so an implementation that uses the filesystem service cannot be driven by `Spec.conform` | the conformance walk is hand-written: a breadth-first pass over the model's states and a replay per action | worked around |
 | P18 | K3 | Slow feedback again: `blood check` took 143 s after a one-line change in `core` (every package above it is rechecked, `decant.db` carries the SQLite engine); the first `blood test` of `decant.db` 57 s to 79 s; `blood pkg lock` 87 s to 102 s. Scoping with `blood check core` / `blood test app -k ...` brings an iteration to 1 s to 25 s | an iteration on `core` costs minutes when the machine is busy; see P1 | worked around |
@@ -39,6 +39,8 @@ The CPU time is the same in every run (16 s to 19 s); the wall time moves by a f
 
 `[INFERENCE]` the build is bound by many small writes plus the syncs when the filesystem is busy; we did not profile which of the two dominates. The compiler itself is not slow here: 16 s of CPU for the whole cold workspace including the simulation layers, parallel on 16 threads.
 
+**Re-measured at low load (2026-12-28, load average 2, `blood check` of the whole workspace, empty cache, `--self-profile`):** 5.0 s wall on tmpfs and 5.1 s wall on btrfs, 34 s of user CPU, peak RSS 1.1 GB (7 921 query roots, 45 517 producers; the `access` and `check` passes are 14.6 s and 7.9 s of summed thread time). So the 102 s run was the machine, not the cold build. `[INFERENCE]` what loaded it: `/home` is a btrfs volume at 96 % (47 GB free), the load average was 22 to 38 with `kworker/btrfs-endio-meta` busy, and other builds were running; which of these mattered was not isolated.
+
 **Comparison with other tool chains: not measured.** The owner reports that cold builds feel slow compared with the alternatives. A fair comparison needs the same program in Rust, Go and Zig, built cold on the same disk in the same load; `go build` and `cargo` also write many files. Until that is done the claim is "Blood's wall time is sensitive to disk contention", not "Blood is slower".
 
 Reproduce:
@@ -50,3 +52,32 @@ strace -f -c -e trace=fsync,fdatasync,openat,write blood test                   
 ```
 
 Remove the scratch cache afterwards. Never point `HOME` elsewhere for this: the toolchains live in `~/.blood`.
+
+## Triage: what we can do, what goes upstream
+
+Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that removes or reduces the cost. "Upstream" lists the issue in `anomalyco/blood` that already covers it (found with `gh issue list --search`, read only; the match is by title, not by reading each thread) or marks a candidate. Candidates with a draft are in [UPSTREAM.md](UPSTREAM.md). **Nothing has been filed or commented**; each one waits for the owner.
+
+| # | Ours | Upstream |
+|---|---|---|
+| P1 | Not reproduced at idle (5 s cold). For the dev loop put the cache on tmpfs: `XDG_CACHE_HOME=/tmp/decant-cache BLOOD_PKG_CACHE=$HOME/.cache/blood/v1/pkgs blood test` (4.2 s cold on tmpfs while the same build took 102 s on btrfs, 83 MB written; lost at reboot, which only costs one cold build). Owner side: free space on `/home` (96 % full) and `blood cache prune`. `BLOOD_JOBS` limits compiler workers when the machine is shared | Not a bug as measured. Related by title: #9670 (incremental build times out while a cold one finishes), #3325 (9 s instead of 1 s until a store directory is deleted). Candidate only if it reproduces under load with `--self-profile` showing which phase waits |
+| P2 | `bandage` `layers` and the review rule in AGENTS.md already enforce the boundary. A manifest test that fails when a pure package declares `needs { std.sys.* }` would be cheaper than reading | #952 and #5499 touch the same semantics (what `caps` limits). Candidate U1: a lint or check for a `needs` the package's `caps` do not cover |
+| P3 | Put what needs `.Scheduler` or `.Env` (real threads for S13, `TempDir.with_prefix`) in a leaf test-only member with those caps. A leaf has no dependents, so the ceiling of P14 costs nothing there. This closes the "no real concurrency test" gap; it is a K4 task | Candidate U2: test-only caps. #10003 (a dependency's `caps` rejects unused ones) is the nearest |
+| P4 | Our guide topic for it is `docs/K2-findings.md`; the sweeps in `app/app/crash_tests.blood` are the worked example | Candidate U3: a guide topic for `std.sim` crash sweeps (no issue found) |
+| P5 | Keep the file open inside one function and close it with `defer`; the extractor already does. A struct that owns a fd cannot be avoided | By title: #8314, #3424, #6165 (linear values with `Option` and `match`) |
+| P6 | Pick one style per package: functions `fails`, `Result` only at the engine edge (done in `decant.db`) | By title: #5452 (`Result?` inside `fails` hijacked by the return type), #9418 |
+| P7 | The perl column script works; repeat it. Not worth a tool | #9180 (`--fix` skips a `.clone()` rewrite when a comment is inside the expression) may be the cause: **check whether our sites had comments, then reproduce on a 5-line file before adding to it** |
+| P8 | A helper that prints both values before asserting (`dbg`) is what we use | Duplicates: #8360, #4023, #6387. Add our case (a `Vec<u8>` and a struct) to one of them if the owner wants; do not file |
+| P9 | Mode and hard-link assertions run in `realfs_tests.blood` on a real temporary directory | Candidate U4: `MemFs` returns mode 0 (no issue found; #9309 and #2298 are other `MemFs`/`Stat` gaps) |
+| P10 | Name the failure in each arm; the `dbg` in test arms is accepted | #10046 (silent_catch findings on an empty arm have no file and line) is adjacent; ours is style noise, not a bug |
+| P11 | The adapter packages split already isolates `.Net`; with `.Process` unavoidable the real defence is "no shell, argv only" in AGENTS.md | #2562 (`pkg/http` requires every capability, even for pure HTML types). Comment candidate: the HTTP client itself needs `.Process` |
+| P12 | Keep the S07 evidence as a local self-signed server; do not pretend more | #9193 (custom certificate verification in `ClientConfig`) would let a test pin a certificate; #4534 is a review of the TLS client. Comment candidate only |
+| P13 | `blood cache prune --max-gb 4` (dry run: 5.4 GiB freed, 66 372 entries). The owner decides; it is a cache | Nothing to file; the verb exists. Docs: mention it next to the cache size |
+| P14 | The `decant.db` / `decant.app` split (done). Never make `decant.store` depend on `decant.db` | #10003 and #4859 are the same area. Candidate U5: say in the packages guide that `caps` is a subtree ceiling and `Dep.caps` cannot narrow it |
+| P15 | Use `--offline` when the dependency is already in the package cache (0.4 s instead of 5 s to 87 s) | #3176 (`blood pkg` ignores `BLOOD_OFFLINE=1` and contacts the remote), #9064 (offline and frozen on cold caches). Candidate U6: `pkg add` of a version already cached still fetches the whole repository |
+| P16 | `atomically` takes a lift function (done) | #10390, #9254, #4148 cover generic error types and `fails E` by title |
+| P17 | The replay walk in `app/app/conformance_tests.blood` | Candidate U7: `verify.Sut` operations cannot declare `needs` (no issue found; #8110 and #10138 are other `verify` gaps) |
+| P18 | Scoped commands (`blood check core`, `blood test app -k name`); keep `core` small and stable, since every package above rechecks when it changes; `--offline` for pkg | Same as P1 and P15 |
+
+### Rule that came out of this
+
+Every problem that costs time or looks like a Blood fault gets a row here, then a read-only search of the upstream issues, then a line in [UPSTREAM.md](UPSTREAM.md) when no issue covers it. The owner decides what is filed. Measure again at low load before blaming the tool: P1 and P15 both turned out to have a cause other than the one first written down.
