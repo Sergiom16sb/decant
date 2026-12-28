@@ -48,6 +48,7 @@ Exit status: 0 done, 1 something broke, 2 refused or misused. `--prefix` is the 
 | [docs/PROBLEMS.md](docs/PROBLEMS.md) | running log of the friction met with Blood and its tools, with measurements |
 | [docs/PLAN.md](docs/PLAN.md) | milestones, acceptance, and kill criteria |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | CI benchmark against Homebrew, zerobrew and nanobrew; where the time goes |
+| [docs/PRODUCTION.md](docs/PRODUCTION.md) | what stands between decant and real use, with the upstream TLS and crypto issues |
 | [docs/adr/](docs/adr/) | decision records |
 | [reference/](reference/) | read-only copies of upstream files we study (not built, not ours) |
 
