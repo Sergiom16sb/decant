@@ -179,6 +179,11 @@ test "text: the Java placeholder becomes the openjdk libexec directory" {
     assert relocate_text(src.view_of(), "/tmp/dt", BUILT_FOR_LINUX)? == std.bytes.of_str("exec /tmp/dt/opt/openjdk/libexec -cp x\n").view_of().to_vec()
 }
 
+test "text: Homebrew's Library and repository placeholders become directories under the prefix (a Python sysconfig file has them)" {
+    let src = std.bytes.of_str("CC = @@HOMEBREW_LIBRARY@@/Homebrew/shims/mac/super/clang\nR = @@HOMEBREW_REPOSITORY@@\n")
+    assert relocate_text(src.view_of(), "/tmp/dt", BUILT_FOR_MACOS)? == std.bytes.of_str("CC = /tmp/dt/Library/Homebrew/shims/mac/super/clang\nR = /tmp/dt/Homebrew\n").view_of().to_vec()
+}
+
 test "text: the Perl placeholder becomes the system's perl, and only in text" {
     let src = std.bytes.of_str("#!@@HOMEBREW_PERL@@ -w\nuse strict;\n")
     assert relocate_text(src.view_of(), "/tmp/dt", BUILT_FOR_LINUX)? == std.bytes.of_str("#!/usr/bin/perl -w\nuse strict;\n").view_of().to_vec()

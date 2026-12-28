@@ -28,6 +28,10 @@ pub const PH_PERL: str = "@@HOMEBREW_PERL@@"
 pub const PERL_PATH: str = "/usr/bin/perl"
 /// The Java a script names (`bbtools`, as a `JAVA_HOME`): the `libexec` of the `openjdk` formula it depends on, through its `opt` link.
 pub const PH_JAVA: str = "@@HOMEBREW_JAVA@@"
+/// Homebrew's own `Library` and repository directories, which decant has not: a Python `sysconfig` file names the compiler
+/// shims in them. A path under the prefix that does not exist, as on a machine without Homebrew. Text files only.
+pub const PH_LIBRARY: str = "@@HOMEBREW_LIBRARY@@"
+pub const PH_REPOSITORY: str = "@@HOMEBREW_REPOSITORY@@"
 /// Every Homebrew placeholder starts with this.
 pub const PH_ANY: str = "@@HOMEBREW_"
 
@@ -74,7 +78,7 @@ pub fn has_placeholder(data: [u8], built_for: str) -> bool {
 /// `prefix/Cellar`. Other placeholders stay, so the caller can see them.
 pub fn fill_placeholders(data: [u8], prefix: str, built_for: str) -> Vec<u8> {
     // marker, and what replaces it
-    let table: Vec<(str, str)> = [(PH_PREFIX, prefix.clone()), (PH_CELLAR, "${prefix}/Cellar"), (built_for.clone(), prefix.clone()), (PH_PERL, PERL_PATH), (PH_JAVA, "${prefix}/opt/openjdk/libexec")]
+    let table: Vec<(str, str)> = [(PH_PREFIX, prefix.clone()), (PH_CELLAR, "${prefix}/Cellar"), (built_for.clone(), prefix.clone()), (PH_PERL, PERL_PATH), (PH_JAVA, "${prefix}/opt/openjdk/libexec"), (PH_LIBRARY, "${prefix}/Library"), (PH_REPOSITORY, "${prefix}/Homebrew")]
     let pats: Vec<Vec<u8>> = []
     let with: Vec<Vec<u8>> = []
     for t in table { pats.push(std.bytes.of_str(t.0)); with.push(std.bytes.of_str(t.1)) }
