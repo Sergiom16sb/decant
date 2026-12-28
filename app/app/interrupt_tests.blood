@@ -1,0 +1,97 @@
+namespace decant.app
+
+// The first Ctrl-C asks a command to stop between two steps (docs/ARCHITECTURE.md 5.4). The command looks at
+// `Interrupt` before each bottle it fetches and before each keg it makes, never inside one, so what is on disk
+// afterwards is whole kegs and a prefix that the same command finishes. Names: `tool` needs `lib`.
+
+/// Says no to the first `polls` questions and yes to every one after.
+layer InterruptAfter(polls: u64): decant.core.Interrupt {
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn requested() -> bool { asked.fetch_add(1u64, std.sync.Ordering.SeqCst) >= polls }
+}
+
+fn blobs_asked() -> u64 needs { RegProbe } {
+    let n: u64 = 0
+    for l in RegProbe.asked() { if l.starts_with("blob ") { n = n + 1 } }
+    n
+}
+
+fn interrupted_with(r: Result<InstallReport, UseError>) -> Option<(Vec<str>, u64)> {
+    match r { .Err(UseError.Interrupted { installed, left }) => .Some((installed.clone(), left)), _ => .None }
+}
+
+test "interrupt: asked before the downloads, nothing is downloaded or installed, and the next run does it all" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        provide { InterruptAfter(0) } {
+            let r = try_install(["tool"])?
+            assert interrupted_with(r) == .Some(([], 2))
+            assert blobs_asked() == 0
+            assert kegs_line()? == ""
+            assert store_entries()? == 0
+            assert tmp_entries()? == 0
+        }
+        provide { decant.core.NoInterrupt } {
+            let r = try_install(["tool"])?
+            let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+            assert rep.installed == ["lib 1.0", "tool 1.0"]
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        }
+    }
+}
+
+test "interrupt: asked between two kegs, the first is whole and linked, the second is not started, and the next run makes it" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        // Three questions are answered no: the fetch of `lib`, the fetch of `tool`, the keg of `lib`.
+        provide { InterruptAfter(3) } {
+            let r = try_install(["tool"])?
+            assert interrupted_with(r) == .Some((["lib 1.0"], 1))
+            assert blobs_asked() == 2
+            assert kegs_line()? == "lib 1.0 linked dependency"
+            assert read("bin/lib")? == "LIB1"
+            assert tmp_entries()? == 0
+        }
+        provide { decant.core.NoInterrupt } {
+            let r = try_install(["tool"])?
+            let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+            assert rep.installed == ["tool 1.0"]
+            assert rep.already.len() == 0
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+            assert blobs_asked() == 2
+        }
+    }
+}
+
+test "interrupt: asked after the last keg was started, the command finishes and reports success" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        provide { InterruptAfter(4) } {
+            let r = try_install(["tool"])?
+            let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+            assert rep.installed == ["lib 1.0", "tool 1.0"]
+        }
+    }
+}
+
+test "interrupt: an upgrade stops between two formulae and the next run upgrades the rest" {
+    let w = shop()?
+    let n = registry_of([published("lib", "1.1", [], "LIB11")?, published("tool", "1.1", ["lib"], "TOOL11")?])
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()), decant.core.NoInterrupt } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            provide { InterruptAfter(1) } {
+                let h = host()?
+                let r: Result<Vec<str>, UseError> = try { .Ok(upgrade_formulae(PREFIX, h, [])?) } catch { e => .Err(e) }
+                assert match r { .Err(UseError.Interrupted { installed, left }) => installed == ["lib 1.0 -> 1.1"] && left == 1, _ => false }
+                assert read("bin/lib")? == "LIB11"
+                assert read("bin/tool")? == "TOOL1"
+            }
+            provide { decant.core.NoInterrupt } {
+                let rest = upgrade_formulae(PREFIX, host()?, [])?
+                assert rest == ["tool 1.0 -> 1.1"]
+                assert read("bin/tool")? == "TOOL11"
+            }
+        }
+    }
+}

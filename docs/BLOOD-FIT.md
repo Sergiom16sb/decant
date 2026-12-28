@@ -23,7 +23,7 @@ What Blood 0.0.25 provides for each need of decant. "Read" means we saw the decl
 | Free space | none | upstream issue #3692 (closed as a duplicate of #2996), still absent in 0.0.25 | skip the "enough space" check in v1 or use a documented estimate |
 | Binary patching | `pkg/binfmt`: `patch_elf64_image`, `patch_macho64_image`, `patch_window_ok`, `patch_preimage_ok`, `Mach64File`, `Elf64File`, `CodeSignature`, `SignedImage`, `CodeSignError` | read (`pkg.sig:1415-1418,1486-1506,1652-1728`) | behaviour not run; ELF RPATH rewrite (as opposed to a byte swap) not confirmed; ad-hoc signing correctness unverified (K6) |
 | Parallel downloads | `std.tasks.Tasks`, `PoolTasks`, `std.sync` | named in `blood guide concurrency` | none known |
-| Signals | `std.sys.Signals` | run in an earlier Blood program (0.0.23; a command wrapper that forwards signals) | SIGHUP and a real terminal Ctrl-C not tested there |
+| Signals | `std.sys.Signals` | **run in decant** (0.0.25, SIGINT step): `install` and `upgrade` handle SIGINT and SIGTERM, with real signals sent by `kill` | `open` must come before the first worker thread (P25); SIGHUP, and Ctrl-C typed at a terminal as opposed to `kill -INT`, not tried |
 | Semver / version compare | `pkg/semver` | named | Homebrew versions are not semver (`1.2.3_1`, `2024.12`, letters): write `Version` ourselves with tests from zerobrew |
 | CLI | `std.cli` with subcommands | run in an earlier Blood program (0.0.23; `disk-add`, `scan`, ...) | none |
 | Windows | experimental in 0.x, cannot be cross-linked from Linux (issue #1442 comment) | read and run | out of scope; Homebrew has no Windows |

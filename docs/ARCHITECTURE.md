@@ -107,7 +107,7 @@ Resolve all names first, refuse if a dependent is installed unless `--force` (ma
 
 ### 5.4 Interrupts and crashes
 
-`SIGINT` sets a flag polled between steps, a second `SIGINT` kills (R17). **Not built in K4**: `SIGINT` ends the process like `SIGKILL`, which the design survives (K4-findings F7, F8). Work happens in `tmp/<pid>-<n>`; startup sweeps temp directories whose PID is dead. Every publish is a rename; every database change is a transaction; the only non-atomic window is "database committed, directory not yet deleted", and `doctor` repairs it.
+`SIGINT` sets a flag polled between steps, a second `SIGINT` kills (R17). Built in the SIGINT step (docs/INTERRUPTS.md): `install` and `upgrade` run on a worker task while the main thread watches the signals; the first `SIGINT` or `SIGTERM` sets the flag that `decant.core.Interrupt` reads, and the command stops before the next bottle or keg; the second ends the process with status 130. The other commands are short and keep the default: Ctrl-C ends them at once, which the design survives (K4-findings F7, F8). Work happens in `tmp/<pid>-<n>`; startup sweeps temp directories whose PID is dead. Every publish is a rename; every database change is a transaction; the only non-atomic window is "database committed, directory not yet deleted", and `doctor` repairs it.
 
 ## 6. Data model
 

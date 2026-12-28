@@ -24,7 +24,7 @@ A decant built on Ubuntu 24.04 needs `GLIBC_2.38` and `GLIBC_ABI_DT_RELR` and do
 
 ## 3. decant itself
 
-- `SIGINT` is not handled: an interrupt can leave a `tmp/` directory that the next command sweeps.
+- `SIGINT` and `SIGTERM` are handled by `install` and `upgrade` only (docs/INTERRUPTS.md). A second signal, or any signal during the other commands, ends the process at once and can leave a `tmp/` directory that the next command sweeps.
 - No concurrency test exists yet; the install pipeline is serial except `sync_tree` (branch `perf/parallel-install`).
 - Files over 256 MiB that hold a marker are refused (`spidermonkey@140`, `julia`).
 - `post_install` steps are not run, so some formulae install but do not work as Homebrew's do.

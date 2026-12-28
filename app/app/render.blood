@@ -54,6 +54,7 @@ fn fetch_text(name: str, e: FetchError) -> str {
             _ => "could not unpack ${p(name)}: ${p(std.text.show(why))}",
         },
         .Io { what } => "could not write while fetching ${p(name)}: ${p(what)}",
+        .Interrupted => "interrupted before ${p(name)} was fetched",
     }
 }
 
@@ -93,7 +94,15 @@ pub fn render_error(e: UseError) -> str {
         .Db { why } => "the state file: ${p(std.text.show(why))}",
         .Doctor { why } => "doctor: ${p(std.text.show(why))}",
         .Io { what } => p(what),
+        .Interrupted { installed, left } => interrupted_text(installed, left),
     }
+}
+
+/// What an interrupted command did and what it left undone. Whole kegs only: each one was finished before the
+/// next was started.
+fn interrupted_text(installed: Vec<str>, left: u64) -> str {
+    let did = if installed.len() == 0 { "nothing was installed" } else { "installed ${p(std.text.join(installed, ", "))}" }
+    "interrupted: ${did}; ${left} left undone. Run the same command again to finish (downloaded bottles are kept)"
 }
 
 /// One line per `doctor` finding.

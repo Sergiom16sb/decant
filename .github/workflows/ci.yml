@@ -85,6 +85,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Install and run
         run: .github/smoke.sh "$RUNNER_TEMP/decant"
+      - name: Ctrl-C and SIGTERM during a real install
+        run: .github/interrupt.sh "$RUNNER_TEMP/decant"
 
 
   sample:

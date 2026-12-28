@@ -44,12 +44,12 @@ priv fn names_of(raw: Vec<str>) -> Result<Vec<decant.core.ValidName>, str> {
 
 priv fn code_of(e: decant.app.UseError) -> u8 needs { std.sys.Stdio } {
     err(decant.app.render_error(e))
-    if e.is_refusal() { 2 } else { 1 }
+    if e.is_interrupt() { 130 } else if e.is_refusal() { 2 } else { 1 }
 }
 
 priv fn lines(ls: Vec<str>) needs { std.sys.Stdio } { for l in ls { out(l) } }
 
-priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, std.tasks.Tasks } {
+priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     if dry_run {
         let steps = try { decant.app.plan_install(prefix, host, names)? } catch { e => { return code_of(e) } }
@@ -77,7 +77,7 @@ priv fn do_uninstall(prefix: str, raw: Vec<str>, force: bool) -> u8 needs { std.
     0
 }
 
-priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, std.tasks.Tasks } {
+priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let done = try { decant.app.upgrade_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
     if done.len() == 0 { out("nothing to upgrade") }
@@ -112,21 +112,36 @@ priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     0
 }
 
-priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, decant.core.Registry, std.tasks.Tasks } {
+/// What a command needs that comes from the machine: the prefix and the host. Looked up on the main thread
+/// (`std.sys.Env` cannot be reached from a worker task).
+priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host }
+
+/// `Ok` for a command that runs, `Err(status)` for one that is answered here (help, version) or refused.
+priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env } {
     match p.cmd {
-        .Help => { return usage() },
-        .Version => { out("decant 0.0.1 (a learning project: Blood's TLS and crypto are unaudited; do not use for real installs)"); return 0 },
+        .Help => { return .Err(usage()) },
+        .Version => { out("decant 0.0.1 (a learning project: Blood's TLS and crypto are unaudited; do not use for real installs)"); return .Err(0) },
         _ => {},
     }
     let path = p.prefix ?? decant.core.DEFAULT_PREFIX
-    let prefix = match decant.core.Prefix.parse(path, decant.core.PrefixPolicy.Strict) { .Ok(x) => x, .Err(e) => { err("the prefix ${decant.core.printable(path)} is refused (${std.text.show(e)})"); return 2 } }
-    let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return 1 } }
-    let host = match decant.core.linux_host(arch, move prefix) { .Some(h) => h, .None => { err("no bottles for this machine"); return 2 } }
+    let prefix = match decant.core.Prefix.parse(path, decant.core.PrefixPolicy.Strict) { .Ok(x) => x, .Err(e) => { err("the prefix ${decant.core.printable(path)} is refused (${std.text.show(e)})"); return .Err(2) } }
+    let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return .Err(1) } }
+    let host = match decant.core.linux_host(arch, move prefix) { .Some(h) => h, .None => { err("no bottles for this machine"); return .Err(2) } }
     let root = host.prefix.path()
-    provide { decant.app.RegistryCached(root.clone(), CACHE_SECONDS) } { dispatch(p.cmd, root, host) }
+    .Ok(Resolved { cmd: p.cmd.clone(), root, host })
 }
 
-priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, std.tasks.Tasks } {
+priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS) } { dispatch(r.cmd, r.root, r.host) }
+}
+
+priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.core.Registry, std.tasks.Tasks } {
+    let r = match resolve(p) { .Ok(r) => r, .Err(code) => { return code } }
+    if !polls(r.cmd) { return provide { decant.core.NoInterrupt } { serve(r) } }
+    watched(r)
+}
+
+priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     match cmd {
         .Install { names, dry_run } => do_install(root, host, names, dry_run),
         .Uninstall { names, force } => do_uninstall(root, names, force),
@@ -137,6 +152,42 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.
         .Cleanup => do_cleanup(root),
         _ => usage(),
     }
+}
+
+/// The commands that look at `Interrupt` between steps: the ones that download. The others are short, and a
+/// Ctrl-C ends them at once, which the design survives (docs/ARCHITECTURE.md 5.4).
+priv fn polls(cmd: Cmd) -> bool {
+    match cmd { .Install { dry_run, .. } => !dry_run, .Upgrade { .. } => true, _ => false }
+}
+
+/// The command on a worker task, and this thread watching the signals: the first Ctrl-C asks the command to stop
+/// at its next safe point, the second ends the process (`watch`). The watcher is opened before the worker, so the
+/// threads the worker starts inherit the blocked signals and only this thread sees them. If the signals cannot
+/// be watched the command runs as before: Ctrl-C ends it at once.
+priv fn watched(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, std.tasks.Tasks } {
+    provide { std.sys.Signals.Live } {
+        let w = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Usr1]) catch { std.sys.IoError { .. } => { return provide { decant.core.NoInterrupt } { serve(r) } } }
+        let done = std.tasks.CancelSource.new()
+        let code: u8 = 0
+        provide { CtrlC } {
+            scope {
+                let worker = fork { work(r, done) }
+                watch(w, done)
+                code = worker.join_ok()
+            }
+        }
+        let _ = std.sys.Signals.close(move w) catch { std.sys.IoError { .. } => { let _ = dbg("could not close the signal watcher") } }
+        done.close()
+        code
+    }
+}
+
+/// The worker: the command, then the wake-up (`SIGUSR1` to ourselves) that ends the watcher's wait at once.
+priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+    let code = serve(r)
+    done.cancel()
+    let _ = std.sys.Process.kill(std.sys.Process.pid().to_u64(), std.sys.Signal.Usr1.number()) catch { std.os.Errno { .. } => { let _ = dbg("could not wake the signal watcher; it wakes by itself within half a second") } }
+    code
 }
 
 pub fn main() -> u8 {

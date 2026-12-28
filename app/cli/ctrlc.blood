@@ -1,0 +1,53 @@
+namespace decant.cli
+
+// Ctrl-C (docs/ARCHITECTURE.md 5.4). `decant install` and `decant upgrade` look at `decant.core.Interrupt`
+// between steps; `CtrlC` is the layer that answers it. The first Ctrl-C (or SIGTERM) sets a flag and the command
+// stops at its next safe point; the second kills the process (`watch`).
+
+/// Sets the flag that `Interrupt` reads. A service of its own so that the thread watching the signals, which is
+/// not the one running the command, can reach the layer that the command reads.
+pub shareable service Asker {
+    fn ask();
+}
+
+/// One flag, read by the command (on any task) and set by the watcher.
+pub layer CtrlC: decant.core.Interrupt, Asker {
+    let flag: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    fn requested() -> bool { flag.load(std.sync.Ordering.SeqCst) }
+    fn ask() { flag.store(true, std.sync.Ordering.SeqCst) }
+}
+
+/// What a signal means, given how many arrived before it: the first asks the command to stop, any later one
+/// stops the process.
+@derive(Eq, Show, Copy)
+pub enum Reaction { Ask, Kill }
+
+pub fn reaction_to(seen_before: u64) -> Reaction { if seen_before == 0 { Reaction.Ask } else { Reaction.Kill } }
+
+/// Wait for signals on the thread that opened `w` until `done` is set. A second Ctrl-C or SIGTERM ends the process
+/// with status 130 at once, whatever the command is doing: a command stuck in a download cannot ignore it.
+/// `SIGUSR1` is only the wake-up that the worker sends to itself when it is done.
+pub fn watch(w: std.sys.SignalWatcher, done: std.tasks.CancelSource) needs { std.sys.Signals, std.sys.Process, std.sys.Stdio, Asker } {
+    let seen: u64 = 0
+    loop {
+        if done.is_cancelled() { break }
+        let got = std.sys.Signals.wait(w, .Some(500_000_000u64)) catch { std.sys.IoError { .. } => .None }
+        match got {
+            .Some(std.sys.Signal.Usr1) => {},
+            .Some(_) => {
+                match reaction_to(seen) {
+                    Reaction.Ask => {
+                        Asker.ask()
+                        std.sys.Stdio.eprintln("decant: interrupted: finishing the step in progress (press Ctrl-C again to stop now)")
+                    },
+                    Reaction.Kill => {
+                        std.sys.Stdio.eprintln("decant: stopped")
+                        std.sys.Process.exit(130u8)
+                    },
+                }
+                seen = seen + 1
+            },
+            .None => {},
+        }
+    }
+}

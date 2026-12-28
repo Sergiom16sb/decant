@@ -1,0 +1,16 @@
+namespace decant.core
+
+// Interrupts (docs/ARCHITECTURE.md 5.4, R17). The first Ctrl-C does not stop the process: it asks the
+// command to stop at the next safe point, and the command looks at this service between steps, never inside
+// one. A step that is running (a download, a keg being built) finishes, so nothing is left half done and the
+// lock is given back the usual way. The second Ctrl-C kills the process; the composition root does that.
+
+pub shareable service Interrupt {
+    /// True once the user has asked to stop.
+    fn requested() -> bool;
+}
+
+/// Nobody can ask: tests, and the commands that do not look.
+pub layer NoInterrupt: Interrupt {
+    fn requested() -> bool { false }
+}

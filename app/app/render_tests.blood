@@ -25,3 +25,11 @@ test "render: doctor findings and a link conflict read as sentences" {
     assert render_error(UseError.Install { name: "micro", why: InstallError.Link { why: LinkError.Conflicts { paths: ["bin/micro", "share/x"] } } }) == "micro would overwrite files decant did not create (nothing was changed): bin/micro, share/x"
     assert !render_finding(Finding.StaleWork { path: "bin/\u{1b}x" }).contains("\u{1b}")
 }
+
+test "render: an interrupt says what was finished, how much was left, and that a rerun finishes it" {
+    assert render_error(UseError.Interrupted { installed: [], left: 3 }) == "interrupted: nothing was installed; 3 left undone. Run the same command again to finish (downloaded bottles are kept)"
+    assert render_error(UseError.Interrupted { installed: ["lib 1.0", "tool 1.0"], left: 1 }) == "interrupted: installed lib 1.0, tool 1.0; 1 left undone. Run the same command again to finish (downloaded bottles are kept)"
+    assert UseError.Interrupted { installed: [], left: 0 }.is_interrupt()
+    assert !UseError.Locked.is_interrupt()
+    assert !UseError.Interrupted { installed: [], left: 0 }.is_refusal()
+}

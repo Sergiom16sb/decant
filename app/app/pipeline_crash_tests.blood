@@ -14,14 +14,14 @@ fn pipeline_states() -> Vec<str> {
 fn all_done() -> str { "lib 1.0 linked,tool 1.0 linked | bin/lib,bin/tool,opt/lib,opt/tool" }
 
 /// Run the install and say whether it went through. After the cut every call fails.
-fn pipeline_once() -> bool needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+fn pipeline_once() -> bool needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let h = host() catch { e => { fail invalid("host") } }
     let r = roots(["tool"]) catch { e => { fail invalid("names") } }
     let went: Result<InstallReport, UseError> = try { .Ok(install_formulae(PREFIX, h, r)?) } catch { e => .Err(e) }
     match went { .Ok(_) => true, .Err(_) => false }
 }
 
-layer PipelineTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, decant.core.Registry, std.tasks.Tasks } {
+layer PipelineTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     fn setup() fails { std.sys.IoError } {
         std.sys.Fs.make_dir_all(PREFIX)?
         fake_loader()?
@@ -45,7 +45,7 @@ layer PipelineTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, 
 @timeout(ms: 600000)
 test "crash sweep: the whole install is at a whole-keg state at every cut, and a retry completes it" {
     let w = shop()?
-    provide { std.tasks.Tasks.Deterministic, std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), PipelineTarget } {
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), PipelineTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
         let _ = dbg(s.edges())
         let _ = dbg(s.checks())

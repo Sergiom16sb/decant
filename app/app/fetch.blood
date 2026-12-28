@@ -8,6 +8,8 @@ pub enum FetchError {
     Net { why: decant.core.NetError },
     Store { why: decant.store.StoreError },
     Io { what: str },
+    /// The user asked to stop before this bottle was started; nothing was fetched.
+    Interrupted,
 }
 
 fn fio(e: std.sys.IoError) -> FetchError { FetchError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } }
@@ -29,7 +31,8 @@ pub struct Fetched { digest: decant.core.Digest64, phases: Phases }
 pub const FETCH_AT_ONCE: u64 = 4
 
 /// `fetch_step` for a task: the result is a value, so that the caller sees every outcome in plan order.
-fn fetch_bottle(prefix: str, step: decant.core.Step) -> Result<Fetched, FetchError> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+fn fetch_bottle(prefix: str, step: decant.core.Step) -> Result<Fetched, FetchError> needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if decant.core.Interrupt.requested() { return .Err(FetchError.Interrupted) }
     let ph = Phases.zero()
     try {
         let digest = fetch_step(prefix, step, mut ph)?
@@ -40,7 +43,7 @@ fn fetch_bottle(prefix: str, step: decant.core.Step) -> Result<Fetched, FetchErr
 /// Fetch every step into the store, up to `at_once` at a time, and return one outcome per step in the
 /// order of `steps`. Bottles are independent (each is addressed by its own digest and published with one
 /// rename, S13), so nothing here orders them: the caller installs kegs in plan order afterwards.
-pub fn fetch_all(prefix: str, steps: Vec<decant.core.Step>, at_once: u64) -> Vec<Result<Fetched, FetchError>> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+pub fn fetch_all(prefix: str, steps: Vec<decant.core.Step>, at_once: u64) -> Vec<Result<Fetched, FetchError>> needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     std.tasks.for_n_bounded(steps.len(), at_once, |i| fetch_bottle(prefix, steps[i].clone()))
 }
 

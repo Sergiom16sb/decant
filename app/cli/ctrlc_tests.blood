@@ -1,0 +1,7 @@
+namespace decant.cli
+
+test "ctrl-c: the first signal asks, every later one kills" {
+    assert reaction_to(0) == Reaction.Ask
+    assert reaction_to(1) == Reaction.Kill
+    assert reaction_to(7) == Reaction.Kill
+}

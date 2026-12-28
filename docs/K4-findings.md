@@ -46,7 +46,7 @@ Gate at the end of K4: `blood check` ok, `blood test` 177 of 177 (core 80, db 7,
 
 - **Keg-only formulae are refused** (`UseError.KegOnly`). Whether a formula is keg-only on Linux depends on the reason in the API record (`provided_by_macos` does not apply to Linux); decant does not read it yet, so the safe answer is "no". `[INFERENCE]` this refuses some formulae Homebrew would link on Linux. K5.
 - **A command that fails half way leaves whole kegs behind**, never half of one: each keg is its own transaction. The report says which were installed.
-- **`SIGINT` is not handled**: it ends the process like `SIGKILL`, which the design survives (F7, F8). The graceful "second Ctrl-C kills" of ARCHITECTURE 5.4 is not built.
+- **`SIGINT` was not handled in K4**: it ended the process like `SIGKILL`, which the design survives (F7, F8). `install` and `upgrade` handle it now (docs/INTERRUPTS.md).
 - **`dbg` is how best-effort cleanup failures are reported, and `dbg` is removed from release builds** (`warning[dbg_in_release]` names seven call sites). A cleanup that fails in a release binary is silent. PROBLEMS P20.
 - `post_install` is never run; the install report lists the formulae that define one (S10).
 - The formula cache holds JSON for ten minutes (`CACHE_SECONDS`); there is no `decant update`.
