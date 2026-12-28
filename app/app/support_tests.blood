@@ -39,7 +39,7 @@ fn no_deps() -> Vec<decant.core.ValidName> { [] }
 
 /// Install `name`/`version` from the entry written with `digest` as a direct install. Returns the
 /// outcome as a value.
-fn install(mut db: decant.db.State, digest: str, name: str, version: str) -> Result<Staged, InstallError> needs { std.sys.Fs } fails { decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
+fn install(mut db: decant.db.State, digest: str, name: str, version: str) -> Result<Staged, InstallError> needs { std.sys.Fs, std.tasks.Tasks } fails { decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
     let d = dg(digest)?
     let n = nm(name)?
     let v = ver(version)?

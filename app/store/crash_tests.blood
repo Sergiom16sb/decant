@@ -13,7 +13,7 @@ fn blob_digest() -> decant.core.Digest64 fails { decant.core.DigestError, tar.Er
     digest_of(gz(hello())?)?
 }
 
-layer PublishTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
+layer PublishTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.tasks.Tasks } {
     fn setup() fails { std.sys.IoError } {
         let bytes = gz(hello()) catch { e => { let _ = dbg("archive build failed"); fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "gz" } } }
         std.sys.Fs.make_dir_all("/p/cache")?
@@ -46,7 +46,7 @@ layer PublishTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
 }
 
 test "crash sweep: at every cut the entry is absent or complete" {
-    provide { std.sim.SimDisk, std.sys.SimFs, PublishTarget } {
+    provide { std.tasks.Tasks.Deterministic, std.sim.SimDisk, std.sys.SimFs, PublishTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
         let _ = dbg(s.edges())
         let _ = dbg(s.checks())

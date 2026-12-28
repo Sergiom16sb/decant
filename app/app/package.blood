@@ -3,11 +3,11 @@ Package {
     version: "0.0.1"
     // The use cases: they hold the capabilities of everything below them. `.Clock` and `.Stdio` come
     // from the database engine (docs/PROBLEMS.md P14); the store underneath keeps `.Fs` only.
-    caps: [.Fs, .Clock, .Stdio]
+    caps: [.Fs, .Clock, .Stdio, .Scheduler]
     deps: [
         Dep { name: "decant.core", source: .Path { path: "../core" } }
         Dep { name: "decant.db", source: .Path { path: "../db" }, caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "decant.store", source: .Path { path: "../store" }, caps: [.Fs] }
+        Dep { name: "decant.store", source: .Path { path: "../store" }, caps: [.Fs, .Scheduler] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }, Dep { name: "tar", source: .Blood }]
 }

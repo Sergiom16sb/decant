@@ -31,7 +31,7 @@ fn keg3(k: u8) -> Keg3 fails { std.sys.IoError } {
 }
 
 /// Apply one action to the real thing. True when it went through, false when it was refused.
-fn do_act(a: Act, p: Keg3) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn do_act(a: Act, p: Keg3) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let db = match opened() { .Some(d) => d, .None => { fail invalid("open state") } }
     defer db.close()
     try {
@@ -92,7 +92,7 @@ fn path_text(path: Vec<Act>) -> str {
 }
 
 /// Rebuild, replay `path` (every step must go through), and check we are where the model says.
-fn replay(path: Vec<Act>, at: W) -> bool needs { std.sys.Fs } fails { std.sys.IoError, decant.core.DigestError } {
+fn replay(path: Vec<Act>, at: W) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, decant.core.DigestError } {
     rebuild_world()?
     for a in path { if !do_act(a, keg3(a.k)?)? { return false } }
     match observed() { .Some(w) => w == at, .None => false }
@@ -107,7 +107,7 @@ fn extend(path: Vec<Act>, a: Act) -> Vec<Act> {
 fn code(w: W) -> u64 { w.k0.to_u64() + 3 * w.k1.to_u64() + 9 * w.k2.to_u64() }
 
 test "conformance: every action from every reachable state does what the model says" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let m = good_model()
         let start = W { k0: 0u8, k1: 0u8, k2: 0u8 }
         let seen: Set<u64> = Set.new()

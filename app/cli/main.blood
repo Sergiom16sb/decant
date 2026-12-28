@@ -49,7 +49,7 @@ priv fn code_of(e: decant.app.UseError) -> u8 needs { std.sys.Stdio } {
 
 priv fn lines(ls: Vec<str>) needs { std.sys.Stdio } { for l in ls { out(l) } }
 
-priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, std.tasks.Tasks } {
     let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     if dry_run {
         let steps = try { decant.app.plan_install(prefix, host, names)? } catch { e => { return code_of(e) } }
@@ -77,7 +77,7 @@ priv fn do_uninstall(prefix: str, raw: Vec<str>, force: bool) -> u8 needs { std.
     0
 }
 
-priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, std.tasks.Tasks } {
     let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let done = try { decant.app.upgrade_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
     if done.len() == 0 { out("nothing to upgrade") }
@@ -85,14 +85,14 @@ priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 nee
     0
 }
 
-priv fn do_rollback(prefix: str, raw: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn do_rollback(prefix: str, raw: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     let names = match names_of([raw.clone()]) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let line = try { decant.app.rollback_formula(prefix, names[0].clone())? } catch { e => { return code_of(e) } }
     out("rolled back ${line}")
     0
 }
 
-priv fn do_doctor(prefix: str, fix: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn do_doctor(prefix: str, fix: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     let r = try { decant.app.run_doctor(prefix, fix)? } catch { e => { return code_of(e) } }
     for f in r.0 { out(decant.app.render_finding(f)) }
     if r.0.len() == 0 { out("nothing wrong") }
@@ -112,7 +112,7 @@ priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     0
 }
 
-priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, decant.core.Registry } {
+priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, decant.core.Registry, std.tasks.Tasks } {
     match p.cmd {
         .Help => { return usage() },
         .Version => { out("decant 0.0.1 (a learning project: Blood's TLS and crypto are unaudited; do not use for real installs)"); return 0 },
@@ -126,7 +126,7 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
     provide { decant.app.RegistryCached(root.clone(), CACHE_SECONDS) } { dispatch(p.cmd, root, host) }
 }
 
-priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, std.tasks.Tasks } {
     match cmd {
         .Install { names, dry_run } => do_install(root, host, names, dry_run),
         .Uninstall { names, force } => do_uninstall(root, names, force),

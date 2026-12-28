@@ -1,7 +1,7 @@
 namespace decant.app
 
 test "on a real filesystem: install twice, hard links to the store entry, uninstall" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-k3")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()

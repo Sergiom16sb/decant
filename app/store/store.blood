@@ -70,7 +70,7 @@ pub fn Store.new_tmp(s: Store) -> str needs { std.sys.Fs } fails { std.sys.IoErr
 
 /// Extract `blob` and publish it as `store/<digest>`. A rival that published the same digest first
 /// is not an error (docs/SECURITY.md S13). On any failure the work directory is removed.
-pub fn ingest(s: Store, blob: VerifiedBlob, name: decant.core.ValidName, version: decant.core.PkgVersion, limits: Limits) -> Published needs { std.sys.Fs } fails { StoreError } {
+pub fn ingest(s: Store, blob: VerifiedBlob, name: decant.core.ValidName, version: decant.core.PkgVersion, limits: Limits) -> Published needs { std.sys.Fs, std.tasks.Tasks } fails { StoreError } {
     let tmp = try { s.new_tmp()? } catch { e => { fail io_error(e) } }
     let out = try { build_and_publish(s, blob, name, version, limits, tmp)? } catch { e => { remove_quiet(tmp); fail e } }
     remove_quiet(tmp)
@@ -81,7 +81,7 @@ pub fn remove_quiet(p: str) needs { std.sys.Fs } {
     std.sys.Fs.remove_tree(p) catch { std.sys.IoError { .. } => { let _ = dbg("cleanup of a work directory failed") } }
 }
 
-fn build_and_publish(s: Store, blob: VerifiedBlob, name: decant.core.ValidName, version: decant.core.PkgVersion, limits: Limits, tmp: str) -> Published needs { std.sys.Fs } fails { StoreError } {
+fn build_and_publish(s: Store, blob: VerifiedBlob, name: decant.core.ValidName, version: decant.core.PkgVersion, limits: Limits, tmp: str) -> Published needs { std.sys.Fs, std.tasks.Tasks } fails { StoreError } {
     let digest = blob.digest()
     if try { s.has(digest)? } catch { e => { fail io_error(e) } } { return Published.AlreadyThere }
     let tree = "${tmp}/tree"

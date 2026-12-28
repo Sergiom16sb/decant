@@ -9,7 +9,7 @@ namespace decant.app
 const V1: str = "1.0"
 const V2: str = "2.0"
 
-fn entry_durable(digest: str, version: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn entry_durable(digest: str, version: str, content: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let root = "${PREFIX}/store/${std.text.repeat(digest, 64)}/hello/${version}"
     std.sys.Fs.make_dir_all("${root}/bin")?
     std.sys.Fs.write_durable("${root}/bin/hello", std.bytes.of_str(content), std.os.SyncMode.Stable)?
@@ -100,7 +100,7 @@ fn disk_matches_ledger(mut db: decant.db.State) -> bool needs { std.sys.Fs } {
 
 /// `doctor` over an open state file; `Some(snapshot)` if it leaves nothing but unknown keg
 /// directories.
-fn recovered_in(mut db: decant.db.State) -> Option<str> needs { std.sys.Fs } {
+fn recovered_in(mut db: decant.db.State) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } {
     let verdict: Option<bool> = try {
         let fixed = repair(mut db, PREFIX, diagnose(mut db, PREFIX)?)?
         .Some(only_unknown_dirs(fixed.left) && only_unknown_dirs(diagnose(mut db, PREFIX)?))
@@ -113,7 +113,7 @@ fn recovered_in(mut db: decant.db.State) -> Option<str> needs { std.sys.Fs } {
 
 /// What a crashed disk holds after `doctor`, or `None` if the state file cannot be opened or
 /// `doctor` leaves anything but unknown keg directories.
-fn recovered() -> Option<str> needs { std.sys.Fs } {
+fn recovered() -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } {
     match opened() {
         .None => .None,
         .Some(db) => {
@@ -161,7 +161,7 @@ fn pkg(digest: str, version: str) -> Pkg fails { std.sys.IoError } {
 }
 
 /// Does the operation succeed? Any refusal is a `false`: after the cut every call fails.
-fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
+fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
     try { let _ = install_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 1)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
@@ -173,7 +173,7 @@ fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
     }
 }
 
-fn stage_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
+fn stage_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
     try { let _ = stage_keg(mut db, PREFIX, p.digest, p.name, p.version, decant.core.Reason.Direct, false, no_deps(), 2)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
@@ -185,7 +185,7 @@ fn stage_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
     }
 }
 
-fn setup_install(p: Pkg) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn setup_install(p: Pkg) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     match opened() {
         .None => { fail invalid("open state") },
         .Some(db) => {
@@ -197,7 +197,7 @@ fn setup_install(p: Pkg) needs { std.sys.Fs } fails { std.sys.IoError } {
 
 // ---- install ---------------------------------------------------------------------------
 
-layer InstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
+layer InstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     fn setup() fails { std.sys.IoError } { entry_durable("a", V1, "v1")?; make_db()? }
     fn run() fails { std.sys.IoError } {
         let p = pkg("a", V1)?
@@ -219,7 +219,7 @@ layer InstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } 
 
 @timeout(ms: 600000)
 test "crash sweep: install is absent, staged or complete at every cut, and a retry completes it" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, InstallTarget } {
+    provide { std.tasks.Tasks.Deterministic, std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, InstallTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
         let _ = dbg(s.edges())
         let _ = dbg(s.checks())
@@ -250,7 +250,7 @@ fn uninstall_once(mut db: decant.db.State, name: decant.core.ValidName) -> bool 
     }
 }
 
-layer UninstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
+layer UninstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     fn setup() fails { std.sys.IoError } {
         entry_durable("a", V1, "v1")?
         make_db()?
@@ -277,7 +277,7 @@ layer UninstallTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock 
 
 @timeout(ms: 600000)
 test "crash sweep: uninstall leaves the keg installed or gone at every cut, and a retry finishes it" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, UninstallTarget } {
+    provide { std.tasks.Tasks.Deterministic, std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, UninstallTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
         let _ = dbg(s.edges())
         let _ = dbg(s.checks())
@@ -289,7 +289,7 @@ test "crash sweep: uninstall leaves the keg installed or gone at every cut, and 
 
 // ---- switch ----------------------------------------------------------------------------
 
-fn switch_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs } {
+fn switch_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
     try { switch_to(mut db, PREFIX, p.name, p.version)?; true } catch {
         InstallError.Link { .. } => false,
         InstallError.Cellar { .. } => false,
@@ -311,7 +311,7 @@ fn hello_text() -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-layer SwitchTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
+layer SwitchTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     fn setup() fails { std.sys.IoError } {
         entry_durable("a", V1, "v1")?
         entry_durable("b", V2, "v2")?
@@ -351,7 +351,7 @@ layer SwitchTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
 
 @timeout(ms: 600000)
 test "crash sweep: a version switch is the old version or the new one at every cut, never neither" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, SwitchTarget } {
+    provide { std.tasks.Tasks.Deterministic, std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, SwitchTarget } {
         let s = std.sim.sim_fs_cut_sweep()?
         let _ = dbg(s.edges())
         let _ = dbg(s.checks())

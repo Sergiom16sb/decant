@@ -112,11 +112,11 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
     body(mut db)?
 }
 
-pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names)?) } catch { e => .Err(e) })?
 }
 
-fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix)?
     let installed = names_installed(mut db)?
     let t0 = std.sys.Clock.now()
@@ -165,11 +165,11 @@ fn linked_of(kegs: Vec<decant.core.Keg>) -> Option<decant.core.Keg> {
 /// Move each linked formula to the newest version the formula API offers. Returns `name old -> new`.
 /// The new keg is built and staged first; the switch is one transaction; the old version stays
 /// (unlinked) for `rollback` until `cleanup` is told otherwise.
-pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     locked(prefix, |mut db| try { .Ok(upgrade_in(mut db, prefix, host, only)?) } catch { e => .Err(e) })?
 }
 
-fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix)?
     let all = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
     let names: Vec<decant.core.ValidName> = []
@@ -185,7 +185,7 @@ fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only
 }
 
 /// One formula: `Some("name old -> new")` when a newer version was installed and linked.
-fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName) -> Option<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName) -> Option<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
     let cur = match linked_of(kegs) { .Some(k) => k, .None => { return .None } }
     let latest = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
@@ -201,7 +201,7 @@ fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: 
 }
 
 /// One step of an upgrade: the formula itself is staged and switched to, a new dependency is installed.
-fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, cur: decant.core.Keg, s: decant.core.Step) needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, cur: decant.core.Keg, s: decant.core.Step) needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let name = s.formula.name.token()
     let spent = Phases.zero()
     let digest = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
@@ -214,7 +214,7 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
 }
 
 /// Link the newest installed version below the linked one. No network. Returns `name old -> new`.
-pub fn rollback_formula(prefix: str, name: decant.core.ValidName) -> str needs { std.sys.Fs } fails { UseError } {
+pub fn rollback_formula(prefix: str, name: decant.core.ValidName) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     locked(prefix, |mut db| try { .Ok(rollback_in(mut db, prefix, name)?) } catch { e => .Err(e) })?
 }
 
@@ -231,7 +231,7 @@ fn previous_of(kegs: Vec<decant.core.Keg>, cur: decant.core.Keg) -> Option<decan
     best
 }
 
-fn rollback_in(mut db: decant.db.State, prefix: str, name: decant.core.ValidName) -> str needs { std.sys.Fs } fails { UseError } {
+fn rollback_in(mut db: decant.db.State, prefix: str, name: decant.core.ValidName) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let kegs = decant.db.kegs_named(mut db, name) catch { e => { fail UseError.Db { why: e } } }
     let cur = match linked_of(kegs) { .Some(k) => k, .None => { fail UseError.NotInstalled { name: name.token() } } }
     let prev = match previous_of(kegs, cur) { .Some(k) => k, .None => { fail UseError.NoPrevious { name: name.token() } } }
@@ -251,11 +251,11 @@ pub fn list_kegs(prefix: str) -> Vec<str> needs { std.sys.Fs } fails { UseError 
 }
 
 /// What the ledger and the disk disagree about, optionally repaired.
-pub fn run_doctor(prefix: str, fix: bool) -> (Vec<Finding>, Repaired) needs { std.sys.Fs } fails { UseError } {
+pub fn run_doctor(prefix: str, fix: bool) -> (Vec<Finding>, Repaired) needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     locked(prefix, |mut db| try { .Ok(doctor_in(mut db, prefix, fix)?) } catch { e => .Err(e) })?
 }
 
-fn doctor_in(mut db: decant.db.State, prefix: str, fix: bool) -> (Vec<Finding>, Repaired) needs { std.sys.Fs } fails { UseError } {
+fn doctor_in(mut db: decant.db.State, prefix: str, fix: bool) -> (Vec<Finding>, Repaired) needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let found = diagnose(mut db, prefix) catch { e => { fail UseError.Doctor { why: e } } }
     if !fix { return (found, Repaired { fixed: 0, left: [] }) }
     let r = repair(mut db, prefix, found) catch { e => { fail UseError.Doctor { why: e } } }

@@ -1,19 +1,19 @@
 namespace decant.app
 
-fn world(mut db: decant.db.State) needs { std.sys.Fs } fails { std.sys.IoError, decant.core.DigestError, decant.core.NameError, decant.core.VersionError } {
+fn world(mut db: decant.db.State) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, decant.core.DigestError, decant.core.NameError, decant.core.VersionError } {
     put_entry("a", "hello", "2.12.3", hello_files(), none())?
     let _ = install(mut db, "a", "hello", "2.12.3")?
 }
 
 fn findings(mut db: decant.db.State) -> Vec<Finding> needs { std.sys.Fs } fails { DoctorError } { diagnose(mut db, PREFIX)? }
 
-fn fix(mut db: decant.db.State) -> Repaired needs { std.sys.Fs } fails { DoctorError } {
+fn fix(mut db: decant.db.State) -> Repaired needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
     let f = diagnose(mut db, PREFIX)?
     repair(mut db, PREFIX, f)?
 }
 
 test "doctor: a clean install has nothing to report, and a user's own link is not an orphan" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let db = open_db()?
         defer db.close()
         world(mut db)?
@@ -23,7 +23,7 @@ test "doctor: a clean install has nothing to report, and a user's own link is no
 }
 
 test "doctor: a link into the Cellar that the ledger does not know is an orphan, and is removed" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let db = open_db()?
         defer db.close()
         world(mut db)?
@@ -38,7 +38,7 @@ test "doctor: a link into the Cellar that the ledger does not know is an orphan,
 }
 
 test "doctor: a ledger link that is missing or points elsewhere is put back as the ledger says" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let db = open_db()?
         defer db.close()
         world(mut db)?
@@ -55,7 +55,7 @@ test "doctor: a ledger link that is missing or points elsewhere is put back as t
 }
 
 test "doctor: a file of the user's where a link should be is reported and never replaced" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let db = open_db()?
         defer db.close()
         world(mut db)?
@@ -68,7 +68,7 @@ test "doctor: a file of the user's where a link should be is reported and never 
 }
 
 test "doctor: a missing keg directory is rebuilt from the store entry; without the entry it is reported" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let db = open_db()?
         defer db.close()
         world(mut db)?
@@ -85,7 +85,7 @@ test "doctor: a missing keg directory is rebuilt from the store entry; without t
 }
 
 test "doctor: temporaries from an interrupted step are removed, an unknown keg directory is only reported" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let db = open_db()?
         defer db.close()
         world(mut db)?

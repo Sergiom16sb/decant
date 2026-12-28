@@ -95,7 +95,7 @@ fn clone_tree(dirs: Spot, rel: str, prefix: str, mut done: Materialized) needs {
 
 /// Build the keg from `<entry>/<name>/<version>`. Returns what was made; if the keg directory
 /// already exists nothing is touched and the counts are zero.
-pub fn materialize(prefix: str, entry: str, name: decant.core.ValidName, version: decant.core.PkgVersion) -> Materialized needs { std.sys.Fs } fails { CellarError } {
+pub fn materialize(prefix: str, entry: str, name: decant.core.ValidName, version: decant.core.PkgVersion) -> Materialized needs { std.sys.Fs, std.tasks.Tasks } fails { CellarError } {
     let src = "${entry}/${name.token()}/${version.raw()}"
     let dest = keg_dir(prefix, name, version)
     let none = Materialized { dirs: 0, hard_links: 0, copies: 0, symlinks: 0, relocated: 0 }

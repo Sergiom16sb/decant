@@ -118,7 +118,7 @@ pub fn diagnose(mut db: decant.db.State, prefix: str) -> Vec<Finding> needs { st
 pub struct Repaired { fixed: u64, left: Vec<Finding> }
 
 /// Fix one finding if it can be fixed without a decision. False means it needs a person.
-fn repair_one(mut db: decant.db.State, prefix: str, f: Finding) -> bool needs { std.sys.Fs } fails { DoctorError } {
+fn repair_one(mut db: decant.db.State, prefix: str, f: Finding) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
     match f {
         Finding.OrphanLink { path, target } => {
             let _ = try { decant.store.remove_if_ours(prefix, path, target)? } catch { e => { fail dio(e) } }
@@ -145,7 +145,7 @@ fn repair_one(mut db: decant.db.State, prefix: str, f: Finding) -> bool needs { 
 /// Fix what can be fixed without a decision: remove orphan links and temporaries, put ledger links
 /// back as the ledger says, rebuild a missing keg directory from its store entry. What needs a person
 /// (a user's file where a link should be, an unknown keg directory) is returned in `left`.
-pub fn repair(mut db: decant.db.State, prefix: str, findings: Vec<Finding>) -> Repaired needs { std.sys.Fs } fails { DoctorError } {
+pub fn repair(mut db: decant.db.State, prefix: str, findings: Vec<Finding>) -> Repaired needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
     let fixed: u64 = 0
     let left: Vec<Finding> = []
     for f in findings {
@@ -155,7 +155,7 @@ pub fn repair(mut db: decant.db.State, prefix: str, findings: Vec<Finding>) -> R
 }
 
 /// Rebuild a keg directory from its store entry. False when the store entry is gone too.
-fn rebuild_keg(mut db: decant.db.State, prefix: str, name: str, version: str) -> bool needs { std.sys.Fs } fails { DoctorError } {
+fn rebuild_keg(mut db: decant.db.State, prefix: str, name: str, version: str) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { DoctorError } {
     let n = decant.core.ValidName.parse(name) catch { e => { fail DoctorError.Io { what: "keg name" } } }
     let v = decant.core.PkgVersion.parse(version) catch { e => { fail DoctorError.Io { what: "keg version" } } }
     let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail ddb(e) } }

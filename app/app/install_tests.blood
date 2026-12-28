@@ -1,7 +1,7 @@
 namespace decant.app
 
 test "install: links, ledger and keg row agree, and the links reach the keg files" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         let db = open_db()?
         defer db.close()
@@ -22,7 +22,7 @@ test "install: links, ledger and keg row agree, and the links reach the keg file
 }
 
 test "install: doing it again changes nothing and is not an error" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         let db = open_db()?
         defer db.close()
@@ -49,7 +49,7 @@ fn untouched(mut db: decant.db.State) -> bool needs { std.sys.Fs } fails { std.s
 }
 
 test "S16: a regular file in the way is not overwritten, and nothing else is changed" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         std.sys.Fs.make_dir_all("${PREFIX}/bin")?
         std.sys.Fs.write("${PREFIX}/bin/hello", std.bytes.of_str("mine"))?
@@ -62,7 +62,7 @@ test "S16: a regular file in the way is not overwritten, and nothing else is cha
 }
 
 test "S16: a foreign symlink, a directory and etc files are refused the same way" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         std.sys.Fs.make_dir_all("${PREFIX}/bin")?
         std.sys.Fs.symlink("/usr/bin/hello", "${PREFIX}/bin/hello")?
@@ -72,7 +72,7 @@ test "S16: a foreign symlink, a directory and etc files are refused the same way
         assert target_of("bin/hello")? == "/usr/bin/hello"
         assert untouched(mut db)?
     }
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         std.sys.Fs.make_dir_all("${PREFIX}/bin/hello")?
         let db = open_db()?
@@ -80,7 +80,7 @@ test "S16: a foreign symlink, a directory and etc files are refused the same way
         assert refused_paths(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
         assert untouched(mut db)?
     }
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "conf", "1.0", [("etc/conf.d/app.conf", "default")], none())?
         std.sys.Fs.make_dir_all("${PREFIX}/etc/conf.d")?
         std.sys.Fs.write("${PREFIX}/etc/conf.d/app.conf", std.bytes.of_str("edited by the user"))?
@@ -92,7 +92,7 @@ test "S16: a foreign symlink, a directory and etc files are refused the same way
 }
 
 test "S16: two formulae that ship the same path: the second is refused, the first keeps it" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         put_entry("b", "other", "1.0", [("bin/hello", "other hello")], none())?
         let db = open_db()?
@@ -107,7 +107,7 @@ test "S16: two formulae that ship the same path: the second is refused, the firs
 }
 
 test "a link left by an interrupted install, with exactly our text, is adopted by the retry" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         std.sys.Fs.make_dir_all("${PREFIX}/bin")?
         std.sys.Fs.symlink("../Cellar/hello/2.12.3/bin/hello", "${PREFIX}/bin/hello")?
@@ -119,7 +119,7 @@ test "a link left by an interrupted install, with exactly our text, is adopted b
 }
 
 test "install: a keg symlink that leads back to its own link path is left unlinked, and another keg can fill that directory" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let own: Vec<(str, str)> = [("share/glvnd/egl_vendor.d", "../../../../../share/glvnd/egl_vendor.d")]
         put_entry("a", "glvnd", "1.0", [("bin/glvnd", "x")], own)?
         put_entry("b", "mesa", "1.0", [("share/glvnd/egl_vendor.d/50_mesa.json", "{}")], none())?

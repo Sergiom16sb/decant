@@ -70,7 +70,7 @@ fn text_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.M
 fn bytes_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of()) }
 
 test "relocation: a keg gets relocated copies, the store entry keeps what was downloaded" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_marked_entry(PREFIX, "a", "tool", "1.0")?
         let db = open_db()?
         defer decant.db.State.close(move db)
@@ -91,7 +91,7 @@ test "relocation: a keg gets relocated copies, the store entry keeps what was do
 }
 
 test "relocation: a keg with a marker we cannot place is refused and leaves nothing behind" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let top = "${PREFIX}/store/${std.text.repeat("b", 64)}/odd/1.0"
         put_file(top, "bin/odd", std.bytes.of_str("#!/bin/sh\nexec @@HOMEBREW_LIBRARY@@/x\n"))?
         let db = open_db()?
@@ -104,7 +104,7 @@ test "relocation: a keg with a marker we cannot place is refused and leaves noth
 }
 
 test "relocation: a binary file that is not ELF keeps its length and gets the prefix, and an unknown marker refuses it" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let top = "${PREFIX}/store/${std.text.repeat("c", 64)}/blob/1.0"
         let bytes: Vec<u8> = [1u8, 0u8, 2u8]
         for b in std.bytes.of_str("@@HOMEBREW_PREFIX@@").view_of() { bytes.push(b) }
@@ -128,7 +128,7 @@ test "relocation: a binary file that is not ELF keeps its length and gets the pr
 }
 
 test "relocation: on a real disk the relocated file is a copy, the rest are hard links" {
-    provide { std.sys.SystemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.SystemFs, std.sys.Clock.Test } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-reloc")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()

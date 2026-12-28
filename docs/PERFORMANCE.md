@@ -61,3 +61,11 @@ Phases of the last cold `git` (ms): with fsync `download 1155, verify 27, extrac
 - **Half of the cold time of a large install is fsync** (`wget` 5 575 to 2 716 ms, `git` 6 251 to 2 825). Extract falls by 80 %, keg by 28 %. Without it decant is ahead of nanobrew (2.8 against 3.3 s on `git`).
 - **The keg phase is still 1.5 s without fsync.** What is in it (hard links, relocated copies, link creation, the state file) has not been profiled.
 - **Noise**: the same decant `git` cold took 4 580 ms in the previous run and 6 251 ms in this one. Differences under about 35 % between runs are not findings; the 2x of the fsync column is.
+
+## Step 1 of the concurrency plan: sync the files of a tree at the same time
+
+`decant.store.sync_tree` now lists the tree first, then runs the file syncs on the task pool (`std.tasks.par_map`), and only then the directory syncs. It still returns only when every sync is done, so the caller's rename comes after all of them as before. Two packages gain the `.Scheduler` capability, `decant.store` and `decant.app`; `std.tasks.Tasks` is now in the `needs` of everything above `sync_tree` (the CLI already gets a pool from `http.Client.Host`). Tests provide `std.tasks.Tasks.Deterministic`, which runs the forks inline, so the crash sweeps keep a fixed order of operations.
+
+Prototype on the dev box (btrfs on NVMe, 16 threads, 3 000 freshly written files, one process per measurement): serial fsync 1 983, 2 043 and 2 177 ms; `par_map` 306, 590 and 306 ms. A first version of this measurement was wrong (the second pass found the files already flushed) and was redone with one process per mode.
+
+Mutation checks: removing the file syncs fails 1 of the 5 crash sweeps; **removing the directory syncs fails none**. `[INFERENCE]` that blind spot was already there before this change (the sweeps do not model the loss of an unsynced directory entry); not re-run on `main`.

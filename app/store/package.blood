@@ -2,7 +2,7 @@ Package {
     name: "decant.store"
     version: "0.0.1"
     // The filesystem and nothing else: no network, no process, no environment (docs/SECURITY.md S09).
-    caps: [.Fs]
+    caps: [.Fs, .Scheduler]
     deps: [
         Dep { name: "decant.core", source: .Path { path: "../core" } }
         Dep { name: "tar", source: .Blood }

@@ -135,6 +135,16 @@ jobs:
       - name: Build decant
         working-directory: app/cli
         run: blood build -o "$RUNNER_TEMP/decant"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: base
+          persist-credentials: false
+      - name: Build decant from main, to compare against
+        working-directory: base/app/cli
+        run: |
+          (cd .. && blood pkg fetch)
+          blood build -o "$RUNNER_TEMP/decant-main"
       - name: Install zerobrew 0.4.2 and nanobrew 0.1.216 (SHA-256 checked)
         run: |
           mkdir -p "$HOME/.local/bin"
@@ -151,7 +161,7 @@ jobs:
           /home/linuxbrew/.linuxbrew/bin/brew --version | head -1
           "$HOME/.local/bin/zb" --version
       - name: Bench
-        run: .github/bench.sh "$RUNNER_TEMP/decant" 3 "tree jq wget git"
+        run: DECANT_BASE="$RUNNER_TEMP/decant-main" .github/bench.sh "$RUNNER_TEMP/decant" 3 "tree jq wget git"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

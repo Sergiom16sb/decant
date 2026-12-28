@@ -7,22 +7,53 @@ namespace decant.store
 
 /// fsync every regular file and every directory under `dir`, and `dir` itself. Symlinks are
 /// entries of their directory, so syncing the directory is what makes them durable.
-pub fn sync_tree(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+///
+/// Every file is synced before any directory, as before, but the syncs of one kind run at the same time
+/// on the task pool: a sync is a wait for the disk, and 3 000 of them one after the other were half of
+/// a large install (docs/PERFORMANCE.md). The guarantee is unchanged, because the function returns
+/// only when all of them are done and the caller renames afterwards.
+pub fn sync_tree(dir: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    let dirs: Vec<str> = []
+    collect(dir, mut files, mut dirs)?
+    first_fault(std.tasks.par_map(files, |p| sync_file(p)))?
+    first_fault(std.tasks.par_map(dirs, |p| dir_result(p)))?
+}
+
+/// The regular files and the directories (the root included) under `dir`, in listing order.
+fn collect(dir: str, mut files: Vec<str>, mut dirs: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for e in std.sys.Fs.list(dir)? {
         let p = "${dir}/${e.name}"
         match e.kind {
-            std.sys.FileKind.Dir => { sync_tree(p)? },
-            std.sys.FileKind.File => { sync_file(p)? },
+            std.sys.FileKind.Dir => { collect(p, mut files, mut dirs)? },
+            std.sys.FileKind.File => { files.push(p) },
             _ => {},
         }
     }
-    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    dirs.push(dir.clone())
 }
 
-fn sync_file(p: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(p, std.sys.OpenHow.Read)?
-    defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+/// The first failure in the order the paths were given, so the error does not depend on the schedule.
+fn first_fault(results: Vec<Result<(), std.sys.IoError>>) fails { std.sys.IoError } {
+    for r in results {
+        match r {
+            .Ok(_) => {},
+            .Err(e) => { fail e.clone() },
+        }
+    }
+}
+
+fn sync_file(p: str) -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(p, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        .Ok(())
+    } catch { e => .Err(e) }
+}
+
+fn dir_result(p: str) -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    try { .Ok(sync_dir(p)?) } catch { e => .Err(e) }
 }
 
 /// fsync one directory, so a rename or a create inside it is durable.

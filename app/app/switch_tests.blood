@@ -1,10 +1,10 @@
 namespace decant.app
 
-fn stage(mut db: decant.db.State, digest: str, name: str, version: str) -> Staged needs { std.sys.Fs } fails { InstallError, decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
+fn stage(mut db: decant.db.State, digest: str, name: str, version: str) -> Staged needs { std.sys.Fs, std.tasks.Tasks } fails { InstallError, decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
     stage_keg(mut db, PREFIX, dg(digest)?, nm(name)?, ver(version)?, decant.core.Reason.Direct, false, no_deps(), 5)?
 }
 
-fn switch(mut db: decant.db.State, name: str, version: str) -> Result<i64, InstallError> needs { std.sys.Fs } fails { decant.core.NameError, decant.core.VersionError } {
+fn switch(mut db: decant.db.State, name: str, version: str) -> Result<i64, InstallError> needs { std.sys.Fs, std.tasks.Tasks } fails { decant.core.NameError, decant.core.VersionError } {
     let n = nm(name)?
     let v = ver(version)?
     try { switch_to(mut db, PREFIX, n, v)?; .Ok(0) } catch { e => .Err(e) }
@@ -15,7 +15,7 @@ fn state_of(mut db: decant.db.State, name: str, version: str) -> decant.core.Keg
 }
 
 test "switch: a staged version replaces the linked one, and back again without the network" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "1.0", [("bin/hello", "v1"), ("share/doc/hello/old", "old")], none())?
         put_entry("b", "hello", "2.0", [("bin/hello", "v2"), ("share/doc/hello/new", "new")], none())?
         let db = open_db()?
@@ -40,7 +40,7 @@ test "switch: a staged version replaces the linked one, and back again without t
 }
 
 test "switch: rolling back rebuilds a keg whose Cellar directory is gone, from the store entry" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "1.0", [("bin/hello", "v1")], none())?
         put_entry("b", "hello", "2.0", [("bin/hello", "v2")], none())?
         let db = open_db()?
@@ -55,7 +55,7 @@ test "switch: rolling back rebuilds a keg whose Cellar directory is gone, from t
 }
 
 test "switch: a conflict with a file we do not own is found before anything changes" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "1.0", [("bin/hello", "v1")], none())?
         put_entry("b", "hello", "2.0", [("bin/hello", "v2"), ("bin/hello2", "v2")], none())?
         let db = open_db()?
@@ -72,7 +72,7 @@ test "switch: a conflict with a file we do not own is found before anything chan
 }
 
 test "install: another linked version is refused, the staged keg is not linked" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "1.0", [("bin/hello", "v1")], none())?
         put_entry("b", "hello", "2.0", [("bin/hello", "v2")], none())?
         let db = open_db()?
@@ -85,7 +85,7 @@ test "install: another linked version is refused, the staged keg is not linked" 
 }
 
 test "switch: to a version that was never installed is an error and changes nothing" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "1.0", [("bin/hello", "v1")], none())?
         let db = open_db()?
         defer db.close()

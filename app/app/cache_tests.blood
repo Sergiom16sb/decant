@@ -59,7 +59,7 @@ test "cache: an entry that cannot be read is a miss, not an error" {
 
 test "install through the cache: the second install of a different formula reuses the cached metadata" {
     let w = shop()?
-    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), RegistryCached(PREFIX.clone(), 600) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), RegistryCached(PREFIX.clone(), 600) } {
         let _ = try_install(["lib"])?
         let _ = uninstall_formulae(PREFIX, roots(["lib"])?, false)?
         let _ = try_install(["tool"])?

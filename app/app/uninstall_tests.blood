@@ -12,7 +12,7 @@ fn uninstall(mut db: decant.db.State, name: str, v: str, force: bool) -> Result<
 }
 
 test "uninstall: links, ledger, keg row and Cellar directory go; the store entry and other files stay" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         std.sys.Fs.make_dir_all("${PREFIX}/bin")?
         std.sys.Fs.write("${PREFIX}/bin/mine", std.bytes.of_str("mine"))?
@@ -32,7 +32,7 @@ test "uninstall: links, ledger, keg row and Cellar directory go; the store entry
 }
 
 test "uninstall: a link the user replaced by a file of their own is left alone" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         let db = open_db()?
         defer db.close()
@@ -45,7 +45,7 @@ test "uninstall: a link the user replaced by a file of their own is left alone" 
 }
 
 test "uninstall: refused while another keg depends on it, allowed with force" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "libx", "1.0", [("lib/libx.so.1", "lib")], none())?
         put_entry("b", "app", "1.0", [("bin/app", "app")], none())?
         let db = open_db()?
@@ -61,7 +61,7 @@ test "uninstall: refused while another keg depends on it, allowed with force" {
 }
 
 test "uninstall: a link the user pointed somewhere else is left alone" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         let db = open_db()?
         defer db.close()

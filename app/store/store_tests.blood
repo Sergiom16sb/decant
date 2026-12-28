@@ -35,7 +35,7 @@ test "S06: a blob is verified by its SHA-256, and a different digest gives no Ve
     }
 }
 
-fn ingest_of(es: Vec<Ent>, limits: Limits) -> Result<Published, StoreError> needs { std.sys.Fs } fails { std.sys.IoError, tar.Error, decant.core.DigestError, decant.core.NameError, decant.core.VersionError } {
+fn ingest_of(es: Vec<Ent>, limits: Limits) -> Result<Published, StoreError> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, tar.Error, decant.core.DigestError, decant.core.NameError, decant.core.VersionError } {
     let bytes = gz(es)?
     put_blob(bytes)?
     let d = digest_of(bytes)?
@@ -49,7 +49,7 @@ fn ingest_of(es: Vec<Ent>, limits: Limits) -> Result<Published, StoreError> need
 }
 
 test "ingest publishes the tree under store/<digest> and leaves no work directory" {
-    provide { std.sys.MemFs } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs } {
         let bytes = gz(hello())?
         put_blob(bytes)?
         let d = digest_of(bytes)?
@@ -65,7 +65,7 @@ test "ingest publishes the tree under store/<digest> and leaves no work director
 }
 
 test "S13: publishing a digest that is already there is not an error, and changes nothing" {
-    provide { std.sys.MemFs } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs } {
         let bytes = gz(hello())?
         put_blob(bytes)?
         let d = digest_of(bytes)?
@@ -94,7 +94,7 @@ test "S13: a rival that publishes between the check and the rename wins quietly"
 }
 
 test "a hostile bottle leaves no store entry and no work directory" {
-    provide { std.sys.MemFs } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs } {
         let bad: Vec<Ent> = [dir("hello"), dir("hello/2.12.3"), file("hello/2.12.3/../../x", "x")]
         let r = ingest_of(bad, small())?
         assert match r { .Err(StoreError.Extract { why }) => true, _ => false }
