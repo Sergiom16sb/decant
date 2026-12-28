@@ -112,7 +112,7 @@ Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that
 | P21 | Documented in K4-findings; nothing to do | Not an issue: the messages are clear |
 | P22 | Own checks (K5-findings F6, SECURITY S03 S04); candidate U10 | `Members.Extract` is stricter than what the ecosystem it is used for needs, with no option to relax single rules |
 | P23 | Already filed upstream: #6123 (RELR), #1476 (static musl target). Release binaries must be built on the oldest glibc to support, or static; until then decant needs glibc 2.38 or newer. Nothing to file | The 22.04 runners stay out of CI until that is solved |
-| P24 | Already upstream: #4417, closed 2026-12-27 by PR #7009 (in `dev`, not in 0.0.25). Not filed again; decant keeps a constant `= ?` query per link and revisits the batched lookup when a release has the fix | Whether the fix covers an index on a text column was not checked: only 0.0.25 was available |
+| P24 | Already upstream: #4417, closed 2026-12-27 by PR #7009 (in `dev`, not in 0.0.25). Not filed again, a comment with a text-column measurement was added on 2026-12-28; decant keeps a constant `= ?` query per link and revisits the batched lookup when a release has the fix | Whether the fix covers an index on a text column was not checked: only 0.0.25 was available |
 
 ### Rule that came out of this
 

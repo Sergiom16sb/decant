@@ -22,3 +22,7 @@ Not an issue: P1 (cold build at low load is 5 s; see PROBLEMS.md), P13 (`blood c
 ## Comment on #10317 (posted 2026-12-28)
 
 > A data point from a downstream user. decant, a Homebrew bottle client written in Blood, downloads from `ghcr.io` over `pkg/http` and verifies each bottle with `std.crypto` SHA-256 before extracting it. Two things would let it stop depending on the unaudited code: the `tls.openssl` and `crypto.openssl` backends in a release (they are in `dev` since #9798 and #10060), and `http.Client`'s fetch path going through the `http.Tls` swap point (#8025), which today covers `HttpStream` only. Happy to test either on a `dev` build and report the result on Linux x86_64 and arm64.
+
+## Comment on #4417 (posted 2026-12-28)
+
+Not a new issue (P24): a measurement on Blood 0.0.25 of `WHERE k IN (...)` on a `TEXT NOT NULL UNIQUE` column, asking to repeat it on `dev` where PR #7009 fixed the integer case. `k = ?` 8 us, `k IN (?)` 264 us, an `IN` of 500 keys 27 ms (3 000 rows); libsqlite3 3.54 uses the index in all three. The full reproducer is in the comment: https://github.com/anomalyco/blood/issues/4417#issuecomment-8164217360
