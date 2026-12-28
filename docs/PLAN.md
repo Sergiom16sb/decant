@@ -1,0 +1,21 @@
+# Plan
+
+Status: proposed. Each milestone has an acceptance that is a command we can run, and a kill criterion: the finding that stops or redirects the project. Estimates are not given; sizes are in lines of Blood and come from the upstream measurements in [REFERENCES](REFERENCES.md), so they are `[INFERENCE]`.
+
+| Milestone | Delivers | Acceptance | Kill or redirect if |
+|---|---|---|---|
+| **K0** spike | `docs/K0-findings.md`, throwaway code in `/tmp` | one real bottle downloaded over HTTPS, hash compared, extracted under `/tmp/dt`; hostile corpus results recorded | HTTPS cannot verify certificates or cannot stream a body -> ADR-0005 option B (`curl` transport) or stop. `pkg/tar` or gzip limits do not stop the corpus -> write our own validator first (K2 grows) |
+| **K1** pure core | `decant.core`: name and digest validators, `Version`, `Formula` decode, tag selection, pour check, resolver, plan | `blood test` with fixtures from zerobrew and the S01, S02, S14 tests | none expected |
+| **K2** store and extraction | atomic helpers, lock, extraction with limits, store publish | hostile corpus passes (S03 to S06, S13); two concurrent publishes of one digest succeed; a `std.sim.SimFs` crash sweep over the publish sequence ends in the old or the new state at every cut (ADR-0013) | gzip or tar limits cannot be enforced in streaming form |
+| **K3** state and linking | schema, migrations, cellar materialize (hard link or copy), linker with ledger, `opt` links | install of a fixture keg into `/tmp/dt` is idempotent; conflict refusal (S16); `doctor` finds an orphan after a forced crash; a crash sweep over the link transaction and the uninstall order ends in a consistent state; `pkg/verify` model of install, uninstall and rollback agrees with the implementation | none expected |
+| **K4** network and use cases | `Http` service live and fake, GHCR flow, metadata cache, `install`, `uninstall`, `upgrade`, `rollback`, `doctor`, CLI | install a real small formula with its dependencies into `/tmp/dt`; uninstall and rollback; all of S01 to S19 that apply have passing tests; mutations caught | a formula family needs relocation we do not have: list them and restrict to `:any_skip_relocation` bottles |
+| **K5** Linux relocation | text placeholders, in-place prefix swap, ELF RPATH and interpreter | at least one dynamically linked formula runs after install (`/tmp/dt/bin/<tool> --version`) | `pkg/binfmt` cannot express the RPATH rewrite -> own ELF code or restrict scope |
+| **K6** macOS adapter | `Platform.MacOs`: tags, `clonefile`, Mach-O relocation, ad-hoc signing | passes the same use-case tests on a Mac (own or a CI runner) | no Mac and no CI: stop at K5; the pure-bytes part (parse and patch with golden files) can still be tested on Linux |
+
+## Order of work inside a milestone
+
+Tests first for anything on the S-list. Then the smallest code. Then the gate (`blood check`, `blood test`, `blood lint`, `bandage`). Then the mutation check. Then the documents that cite the numbers. Then a commit proposal to the owner.
+
+## Out of the plan
+
+Casks, services, source builds, scripts, taps beyond homebrew-core, TUI, self-update, Windows. Adding any of them is a new ADR and a new row in [REFERENCES](REFERENCES.md) section 3.

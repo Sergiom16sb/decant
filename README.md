@@ -1,0 +1,46 @@
+# decant
+
+A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, verifies them, and can roll back.
+
+Status: **design phase, no code yet.** Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
+
+## Name
+
+`decant` is pouring wine out of its bottle into another vessel, leaving the sediment behind. Installing a bottle is the same act here: pour its contents into the prefix and leave behind what must not come along. Homebrew and Blood already share a wine vocabulary (`Cellar`, `bottle`, `tap` there; `store vintage` in `blood --version`), and decanting is also a laboratory step that separates plasma from sediment.
+
+The metaphor names the project and nothing else: code, commands and messages use Homebrew's own words (formula, bottle, keg, Cellar, tap). Two small unrelated GitHub projects share the name; no package in Homebrew, Arch or the Blood ecosystem list does. Alternatives and checks: [ADR-0001](docs/adr/0001-name-and-prefix.md).
+
+## Why this exists
+
+1. A real, bounded Blood program that exercises the parts a systems tool needs: HTTP and TLS, gzip and tar, SHA-256, SQLite, symlinks, file locking, and binary patching.
+2. Three mature clients already exist (zerobrew in Rust, nanobrew and malt in Zig). Their designs and their security fixes are the best specification available, so we read them closely and port the design, not the feature list. See [REFERENCES](docs/REFERENCES.md).
+3. Linux first. The platform-specific parts sit behind one interface so that a macOS adapter can be written later ([ARCHITECTURE](docs/ARCHITECTURE.md) section 4).
+
+It is **not** meant to replace Homebrew, and it is **not** safe to use for real installs: Blood's `pkg/tls` and `std.crypto` are unaudited in 0.0.25 (see [SECURITY](docs/SECURITY.md)).
+
+## Scope
+
+In: formulae with a bottle for the host platform, their dependencies, `install`, `uninstall`, `upgrade`, `rollback`, `list`, `info`, `doctor`.
+
+Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source builds, services, running `post_install` hooks, taps other than homebrew-core, TUI, `.deb` support, self-update.
+
+## Map
+
+| Document | What it answers |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | layers, on-disk layout, flows, data model, the `Platform` interface |
+| [docs/REFERENCES.md](docs/REFERENCES.md) | where each design element comes from (repo, file, line), what we take and what we refuse, licence duties |
+| [docs/SECURITY.md](docs/SECURITY.md) | threat model, the checklist drawn from the three clients, how Blood enforces each item, required tests |
+| [docs/BLOOD-FIT.md](docs/BLOOD-FIT.md) | what Blood 0.0.25 provides for each need, verified or not, and the spike that settles the unknowns |
+| [docs/PLAN.md](docs/PLAN.md) | milestones, acceptance, and kill criteria |
+| [docs/adr/](docs/adr/) | decision records |
+| [reference/](reference/) | read-only copies of upstream files we study (not built, not ours) |
+
+## Layout
+
+```
+app/         Blood package (empty until K0)
+docs/        the documents above
+lab/         spikes and evidence scripts (throwaway)
+reference/   upstream source copies with their licences; see reference/README.md
+```

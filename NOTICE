@@ -1,0 +1,10 @@
+decant is a design study in Blood of a Homebrew-compatible bottle client.
+
+No upstream source code has been translated into `app/` yet (it does not exist). The designs below inform the documents in `docs/`; copies of the files we read are in `reference/` with their own licences.
+
+- zerobrew, https://github.com/zerobrewhq/zerobrew, commit 52094783e2cc, Apache-2.0 or MIT. Includes a Homebrew notice (`reference/zerobrew/LICENSE-HOMEBREW`).
+- malt, https://github.com/indaco/malt, commit 73e5d7b957b6, MIT.
+- nanobrew, https://github.com/justrach/nanobrew, commit 3e46aad58547, Apache-2.0.
+- Homebrew (formats, API, documentation), BSD-2-Clause.
+
+When a file in `app/` translates upstream code it gets a header `// Derived from <repo>@<sha> <path> (<licence>), changed: <what>.` and an entry here.

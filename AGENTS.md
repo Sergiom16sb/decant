@@ -1,0 +1,34 @@
+# AGENTS.md: decant
+
+Product repo for decant, a Homebrew-compatible bottle client in Blood (Linux first). It lives in `~/Documents/github/Blood-Projects/`; the research repo is `~/Documents/github/Blood` (`../../Blood`). Blood coding rules: the installed toolchain's own documentation (`blood guide`, `~/.blood/toolchains/v0.0.25/share/skill/`); the compiler wins when a note disagrees with it. The method is evidence first: every claim in `docs/` is read, run, or marked `[INFERENCE]`.
+
+## Language
+
+Everything that goes into git is in English: docs, comments, commit messages, branch names. Talking to the owner stays in Spanish.
+
+## Working here
+
+- **No `git commit` or `git push` without the owner's approval.** No AI attribution anywhere. Commits are conventional (`type(scope): imperative sentence`), one work unit each, with its tests and docs. Branches are `type/description`. Merge with `--ff-only`.
+- Verification means output you saw. Anything else is `[INFERENCE]`.
+- A number, a status or a finding changes in the same commit as the document that cites it.
+- The gate (once `app/` exists): `blood check`, `blood test`, `blood lint` with 0 findings, then `~/Documents/github/Blood/.sandbox/bin/bandage` with no findings. Never run `blood check` and `blood test` in parallel. Mutation-check new tests by breaking the code on purpose.
+- `export PATH="$HOME/.blood/bin:$PATH"` for `blood`.
+
+## `reference/` is read-only
+
+`reference/` holds copies of files from zerobrew, malt and nanobrew at pinned commits (`docs/REFERENCES.md` lists them). Rules:
+
+- Never edit a file there; never build it; never run anything from it. To change a pin, re-copy and update `docs/REFERENCES.md` in the same commit.
+- Never paste upstream code into `app/` without the attribution header and the licence duty listed in `docs/REFERENCES.md` section 6. Prefer to re-derive from the design and the tests.
+- Keep every upstream `LICENSE` next to its files.
+
+## Security rules (mandatory)
+
+- Package names, tags, versions, digests and archive entry names are **untrusted input**. They are validated by the checks in `docs/SECURITY.md` before they reach a path join or a command.
+- No package script is executed. No `post_install`, no `postinst`, no shell. Subprocesses are argv arrays with absolute tool paths, never through a shell.
+- The core package's manifest never has `.Net` or `.Process` in `caps`. Network and process access live in separate adapter packages so that `blood check` enforces the boundary. Review every change to `caps` as a security change.
+- `pkg/tls` and `std.crypto` are unaudited in Blood 0.0.25: nothing built here is for real installs until that changes. Say so in the README of every release.
+- All tests that touch the filesystem use a short prefix under `/tmp` (see ADR-0001); none touch `/opt/decant` or the owner's home.
+- Third-party binaries are never run. Downloads go to `/tmp` or `.sandbox/`, with the SHA-256 checked against the value the metadata gives.
+- No `sudo`, no PATH changes, no global installs without the owner's explicit OK. Creating `/opt/decant` is the owner's one-time command, never ours.
+- No secrets, tokens or private data in the repo. The anonymous GHCR token is requested at run time and never stored.
