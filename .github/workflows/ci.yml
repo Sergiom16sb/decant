@@ -145,6 +145,7 @@ jobs:
           echo "8a924b8f4f754fafc5e8f6f514426d615c87705579be24cc25b531c78bead12f  $RUNNER_TEMP/nb.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/nb.tar.gz" -C "$HOME/.local/bin" nb
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq && sudo apt-get install -y -qq eatmydata
           sudo mkdir -p /opt/nanobrew && sudo chown -R "$USER" /opt/nanobrew
           "$HOME/.local/bin/nb" init || true
           /home/linuxbrew/.linuxbrew/bin/brew --version | head -1
