@@ -40,11 +40,40 @@ pub fn migrate(mut db: bsqlite.Database) needs { std.sys.Fs } fails { DbError } 
 
 /// Open the state file for writing, with foreign keys on, and bring the schema up to date. A file
 /// that is not a database, or is newer than this build, is an error and is left as it was.
-pub fn open_state(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { DbError } {
+pub fn open_state(path: str) -> State needs { std.sys.Fs } fails { DbError } {
     let db = bsqlite.Database.open_rw(path) catch { e => { fail sql_error(e) } }
     errdefer db.close()
     let _ = db.exec("PRAGMA foreign_keys = ON") catch { e => { fail sql_error(e) } }
     db.set_busy_timeout(std.time.seconds(5))
     migrate(mut db)?
-    db
+    State { db }
+}
+
+pub fn State.close(move s: State) needs { std.sys.Fs } {
+    let State { db } = move s
+    db.close()
+}
+
+fn rollback(mut s: State) needs { std.sys.Fs } {
+    if s.db.is_in_transaction() {
+        try { let _ = s.db.exec("ROLLBACK")? } catch { e => { let _ = dbg("rollback failed") } }
+    }
+}
+
+/// Run `body` between BEGIN and COMMIT. If `body` returns an error, or COMMIT fails, everything is
+/// rolled back and the error is returned. Transactions do not nest. `lift` turns the engine's own
+/// failures into the caller's error type.
+pub fn atomically<T, E>(mut s: State, lift: |DbError| -> E from { lift }, body: |mut State| -> Result<T, E> from { body }) -> Result<T, E> needs { std.sys.Fs } {
+    let begun: Option<E> = try { let _ = s.db.exec("BEGIN")?; .None } catch { e => .Some(lift(sql_error(e))) }
+    match begun { .Some(e) => { return .Err(e) }, .None => {} }
+    match body(mut s) {
+        .Err(e) => { rollback(mut s); .Err(e) },
+        .Ok(v) => {
+            let ended: Option<E> = try { let _ = s.db.exec("COMMIT")?; .None } catch { e => .Some(lift(sql_error(e))) }
+            match ended {
+                .Some(e) => { rollback(mut s); .Err(e) },
+                .None => .Ok(v),
+            }
+        },
+    }
 }

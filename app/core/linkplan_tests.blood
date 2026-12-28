@@ -1,0 +1,85 @@
+namespace decant.core
+
+fn ent(p: str, k: EntryKind) -> KegEntry { KegEntry { path: p.clone(), kind: k } }
+
+fn specs(es: Vec<KegEntry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in plan_links("hello", "2.12.3", es) { out.push("${s.path} -> ${s.target}") }
+    out
+}
+
+test "plan: files and symlinks under the link directories are linked, with depth-correct relative targets" {
+    let es: Vec<KegEntry> = [
+        ent("bin", EntryKind.Dir), ent("bin/hello", EntryKind.File),
+        ent("lib", EntryKind.Dir), ent("lib/libx.so", EntryKind.Symlink),
+        ent("lib/pkgconfig", EntryKind.Dir), ent("lib/pkgconfig/x.pc", EntryKind.File),
+        ent("share/doc/hello/README", EntryKind.File),
+    ]
+    assert specs(es) == [
+        "bin/hello -> ../Cellar/hello/2.12.3/bin/hello",
+        "lib/libx.so -> ../Cellar/hello/2.12.3/lib/libx.so",
+        "lib/pkgconfig/x.pc -> ../../Cellar/hello/2.12.3/lib/pkgconfig/x.pc",
+        "share/doc/hello/README -> ../../../Cellar/hello/2.12.3/share/doc/hello/README",
+        "opt/hello -> ../Cellar/hello/2.12.3",
+    ]
+}
+
+test "plan: libexec, hidden receipts, top-level files and share/info/dir are not linked" {
+    let es: Vec<KegEntry> = [
+        ent("libexec/tool", EntryKind.File), ent(".brew/hello.rb", EntryKind.File), ent("README", EntryKind.File),
+        ent("share/info/dir", EntryKind.File), ent("share/info/hello.info", EntryKind.File), ent("INSTALL_RECEIPT.json", EntryKind.File),
+    ]
+    assert specs(es) == ["share/info/hello.info -> ../../Cellar/hello/2.12.3/share/info/hello.info", "opt/hello -> ../Cellar/hello/2.12.3"]
+}
+
+test "plan: an empty keg still gets its opt link" {
+    let es: Vec<KegEntry> = []
+    assert specs(es) == ["opt/hello -> ../Cellar/hello/2.12.3"]
+}
+
+test "resolve_link: a target is resolved lexically against the link's directory" {
+    assert resolve_link("bin/hello", "../Cellar/hello/2.12.3/bin/hello") == .Some("Cellar/hello/2.12.3/bin/hello")
+    assert resolve_link("opt/hello", "../Cellar/hello/2.12.3") == .Some("Cellar/hello/2.12.3")
+    assert resolve_link("lib/a", "b") == .Some("lib/b")
+    assert resolve_link("lib/a", "./b") == .Some("lib/b")
+    assert resolve_link("lib/pkgconfig/a.pc", "../../bin/x") == .Some("bin/x")
+}
+
+test "resolve_link: absolute, empty and escaping targets resolve to nothing" {
+    assert resolve_link("bin/a", "/etc/passwd") == .None
+    assert resolve_link("bin/a", "") == .None
+    assert resolve_link("bin/a", "../../x") == .None
+    assert resolve_link("a", "../x") == .None
+}
+
+fn seg(n: u64) -> str { if n == 0 { "a" } else if n == 1 { "bb" } else if n == 2 { "c-d" } else { "e.f" } }
+
+test "the link text of every planned file resolves back to that file inside its keg" {
+    verify.property(seed: 7, trials: 200) { mut t =>
+        let depth = t.uint_span(1, 5)
+        let parts: Vec<str> = ["lib"]
+        for i in 0..depth { parts.push(seg(t.pick(4))) }
+        let rel = std.text.join(parts, "/")
+        let spec = LinkSpec { path: rel.clone(), target: keg_target("pkg", "1.0_2", rel) }
+        resolve_link(spec.path, spec.target) == .Some("Cellar/pkg/1.0_2/${rel}")
+    }
+}
+
+fn lk(target: str) -> LinkSpec { LinkSpec { path: "bin/hello", target: target.clone() } }
+const OURS: str = "../Cellar/hello/2.12.3/bin/hello"
+
+test "classify: missing is created, our exact symlink is adopted, everything else is a conflict" {
+    assert classify(lk(OURS), Existing.Missing, .None, 1) == LinkAction.Create
+    assert classify(lk(OURS), Existing.Missing, .Some(1), 1) == LinkAction.Create
+    assert classify(lk(OURS), Existing.Symlink { target: OURS }, .None, 1) == LinkAction.Adopt
+    assert classify(lk(OURS), Existing.Symlink { target: OURS }, .Some(1), 1) == LinkAction.Adopt
+    assert classify(lk(OURS), Existing.Symlink { target: "../Cellar/hello/1.0/bin/hello" }, .None, 1) == LinkAction.Conflict { kind: ConflictKind.Foreign }
+    assert classify(lk(OURS), Existing.Symlink { target: "/usr/bin/hello" }, .None, 1) == LinkAction.Conflict { kind: ConflictKind.Foreign }
+    assert classify(lk(OURS), Existing.Other, .None, 1) == LinkAction.Conflict { kind: ConflictKind.Foreign }
+    assert classify(lk(OURS), Existing.Other, .Some(1), 1) == LinkAction.Conflict { kind: ConflictKind.Foreign }
+}
+
+test "classify: a path another keg owns is refused even when the text matches" {
+    assert classify(lk(OURS), Existing.Missing, .Some(2), 1) == LinkAction.Conflict { kind: ConflictKind.OtherKeg }
+    assert classify(lk(OURS), Existing.Symlink { target: OURS }, .Some(2), 1) == LinkAction.Conflict { kind: ConflictKind.OtherKeg }
+}

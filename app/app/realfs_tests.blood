@@ -1,0 +1,31 @@
+namespace decant.app
+
+test "on a real filesystem: install twice, hard links to the store entry, uninstall" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-k3")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let d = dg("c")?
+        let entry = "${root}/store/${d.hex()}/hello/2.12.3"
+        std.sys.Fs.make_dir_all("${entry}/bin")?
+        std.sys.Fs.write("${entry}/bin/hello", std.bytes.of_str("#!/bin/sh\n"))?
+        std.sys.Fs.make_dir_all("${root}/db")?
+        let db = decant.db.open_state("${root}/db/state.db")?
+        defer db.close()
+        let n = nm("hello")?
+        let v = ver("2.12.3")?
+        let first = install_keg(mut db, root, d, n, v, decant.core.Reason.Direct, no_deps(), 1)?
+        let second = install_keg(mut db, root, d, n, v, decant.core.Reason.Direct, no_deps(), 2)?
+        assert first.new_row && first.new_files
+        assert !second.new_row && !second.new_files
+        assert std.sys.Fs.read_link("${root}/bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"
+        assert std.sys.Fs.read_text("${root}/bin/hello")? == "#!/bin/sh\n"
+        assert std.sys.Fs.stat("${root}/Cellar/hello/2.12.3/bin/hello")?.nlink == 2
+        assert decant.db.all_link_paths(mut db)?.len() == 2
+        let keg = keg_of(mut db, first.id, n, v)?
+        uninstall_keg(mut db, root, keg, false)?
+        assert !std.sys.Fs.exists("${root}/Cellar/hello")?
+        assert std.sys.Fs.exists("${entry}/bin/hello")?
+        assert decant.db.all_kegs(mut db)?.len() == 0
+    }
+}

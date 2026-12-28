@@ -1,5 +1,9 @@
 namespace decant.db
 
+/// The open state file. The only way to reach the engine from outside this package: nothing else
+/// needs to name `bsqlite`, so nothing else holds the capabilities it asks for (docs/PROBLEMS.md P14).
+pub linear struct State { priv db: bsqlite.Database }
+
 @derive(Eq, Show)
 pub enum DbError {
     /// The engine refused: syntax, a constraint (one linked keg per name, a duplicate link path), IO.

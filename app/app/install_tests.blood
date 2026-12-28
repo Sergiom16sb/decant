@@ -1,0 +1,119 @@
+namespace decant.app
+
+test "install: links, ledger and keg row agree, and the links reach the keg files" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        let db = open_db()?
+        defer db.close()
+        let r = install(mut db, "a", "hello", "2.12.3")?
+        assert match r { .Ok(s) => s.new_row && s.new_files, .Err(_) => false }
+        assert target_of("bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"
+        assert target_of("share/man/man1/hello.1")? == "../../../Cellar/hello/2.12.3/share/man/man1/hello.1"
+        assert target_of("opt/hello")? == "../Cellar/hello/2.12.3"
+        assert std.sys.Fs.read_text("${PREFIX}/bin/hello")? == "#!/bin/sh\necho hi\n"
+        assert !exists("libexec")?
+        let kegs = decant.db.all_kegs(mut db)?
+        assert kegs.len() == 1
+        assert kegs[0].state == decant.core.KegState.Linked
+        let rows = decant.db.links_of(mut db, kegs[0].id)?
+        assert rows.len() == 3
+        assert decant.db.all_link_paths(mut db)? == ["bin/hello", "share/man/man1/hello.1", "opt/hello"]
+    }
+}
+
+test "install: doing it again changes nothing and is not an error" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "2.12.3")?
+        let again = install(mut db, "a", "hello", "2.12.3")?
+        assert match again { .Ok(s) => !s.new_row && !s.new_files, .Err(_) => false }
+        assert decant.db.all_kegs(mut db)?.len() == 1
+        assert decant.db.all_link_paths(mut db)?.len() == 3
+        assert target_of("bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"
+    }
+}
+
+fn refused_paths(r: Result<Staged, InstallError>) -> Vec<str> {
+    match r { .Err(InstallError.Link { why: LinkError.Conflicts { paths } }) => paths.clone(), _ => ["<not a conflict>"] }
+}
+
+/// Nothing of `hello` is in the prefix: no keg row, no Cellar directory, no symlink, no opt link.
+fn untouched(mut db: decant.db.State) -> bool needs { std.sys.Fs } fails { std.sys.IoError, decant.db.DbError } {
+    if decant.db.all_kegs(mut db)?.len() != 0 { return false }
+    if decant.db.all_link_paths(mut db)?.len() != 0 { return false }
+    if exists("Cellar")? && lister("Cellar")?.len() != 0 { return false }
+    if exists("opt/hello")? { return false }
+    !exists("share")?
+}
+
+test "S16: a regular file in the way is not overwritten, and nothing else is changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        std.sys.Fs.make_dir_all("${PREFIX}/bin")?
+        std.sys.Fs.write("${PREFIX}/bin/hello", std.bytes.of_str("mine"))?
+        let db = open_db()?
+        defer db.close()
+        assert refused_paths(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
+        assert std.sys.Fs.read_text("${PREFIX}/bin/hello")? == "mine"
+        assert untouched(mut db)?
+    }
+}
+
+test "S16: a foreign symlink, a directory and etc files are refused the same way" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        std.sys.Fs.make_dir_all("${PREFIX}/bin")?
+        std.sys.Fs.symlink("/usr/bin/hello", "${PREFIX}/bin/hello")?
+        let db = open_db()?
+        defer db.close()
+        assert refused_paths(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
+        assert target_of("bin/hello")? == "/usr/bin/hello"
+        assert untouched(mut db)?
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        std.sys.Fs.make_dir_all("${PREFIX}/bin/hello")?
+        let db = open_db()?
+        defer db.close()
+        assert refused_paths(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
+        assert untouched(mut db)?
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "conf", "1.0", [("etc/conf.d/app.conf", "default")], none())?
+        std.sys.Fs.make_dir_all("${PREFIX}/etc/conf.d")?
+        std.sys.Fs.write("${PREFIX}/etc/conf.d/app.conf", std.bytes.of_str("edited by the user"))?
+        let db = open_db()?
+        defer db.close()
+        assert refused_paths(install(mut db, "a", "conf", "1.0")?) == ["etc/conf.d/app.conf"]
+        assert std.sys.Fs.read_text("${PREFIX}/etc/conf.d/app.conf")? == "edited by the user"
+    }
+}
+
+test "S16: two formulae that ship the same path: the second is refused, the first keeps it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        put_entry("b", "other", "1.0", [("bin/hello", "other hello")], none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "2.12.3")?
+        assert refused_paths(install(mut db, "b", "other", "1.0")?) == ["bin/hello"]
+        assert target_of("bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"
+        assert decant.db.all_kegs(mut db)?.len() == 1
+        assert !exists("Cellar/other")?
+        assert !exists("opt/other")?
+    }
+}
+
+test "a link left by an interrupted install, with exactly our text, is adopted by the retry" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        std.sys.Fs.make_dir_all("${PREFIX}/bin")?
+        std.sys.Fs.symlink("../Cellar/hello/2.12.3/bin/hello", "${PREFIX}/bin/hello")?
+        let db = open_db()?
+        defer db.close()
+        assert match install(mut db, "a", "hello", "2.12.3")? { .Ok(_) => true, .Err(_) => false }
+        assert decant.db.all_link_paths(mut db)?.len() == 3
+    }
+}

@@ -1,0 +1,109 @@
+namespace decant.core
+
+// Which symlinks a keg gets in the prefix, and what to do about what is already there. Pure: the
+// store package reads the filesystem and the ledger, passes what it saw, and acts on the answer.
+// docs/ARCHITECTURE.md 5.1 step 6; docs/SECURITY.md S16.
+
+/// Keg directories whose contents are linked into the prefix. `var` and everything else stay in
+/// the keg.
+pub fn link_dirs() -> Vec<str> { ["bin", "sbin", "lib", "include", "share", "etc"] }
+
+@derive(Eq, Show, Copy)
+pub enum EntryKind { File, Symlink, Dir }
+
+/// One thing found in a keg: `path` relative to the keg directory.
+@derive(Eq, Show)
+pub struct KegEntry { path: str, kind: EntryKind }
+
+/// A symlink to make: `path` relative to the prefix, `target` the link text, relative to the
+/// directory that holds the link.
+@derive(Eq, Show)
+pub struct LinkSpec { path: str, target: str }
+
+fn depth_of(path: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 47u8 { n = n + 1 } }
+    n
+}
+
+fn ups(n: u64) -> str { std.text.repeat("../", n) }
+
+/// The link text for the file at `rel` inside the keg `name`/`version`.
+pub fn keg_target(name: str, version: str, rel: str) -> str {
+    "${ups(depth_of(rel))}Cellar/${name}/${version}/${rel}"
+}
+
+fn first_segment(p: str) -> str {
+    for i in 0..p.len() { if p.byte(i) == 47u8 { return p[0..i].clone() } }
+    p.clone()
+}
+
+/// The `opt/<name>` link that names the linked version.
+pub fn opt_spec(name: str, version: str) -> LinkSpec {
+    LinkSpec { path: "opt/${name}", target: "../Cellar/${name}/${version}" }
+}
+
+/// Links for the files and symlinks of a keg that sit under a link directory, in the order given,
+/// then the `opt` link. `share/info/dir` is never linked (every package has one; Homebrew skips it).
+pub fn plan_links(name: str, version: str, entries: Vec<KegEntry>) -> Vec<LinkSpec> {
+    let dirs = link_dirs()
+    let out: Vec<LinkSpec> = []
+    for e in entries {
+        if e.kind == EntryKind.Dir { continue }
+        if e.path == "share/info/dir" { continue }
+        let top = first_segment(e.path)
+        if e.path == top { continue }
+        let wanted = false
+        for d in dirs { if d == top { wanted = true } }
+        if !wanted { continue }
+        out.push(LinkSpec { path: e.path.clone(), target: keg_target(name, version, e.path) })
+    }
+    out.push(opt_spec(name, version))
+    out
+}
+
+/// Where the link at `path` points, as a prefix-relative path, resolved without touching the
+/// filesystem. `None` when the text is absolute, empty, or climbs above the prefix.
+pub fn resolve_link(path: str, target: str) -> Option<str> {
+    if target.len() == 0 || target.byte(0) == 47u8 { return .None }
+    let all: Vec<str> = []
+    for s in path.split("/") { all.push(s.clone()) }
+    let stack: Vec<str> = []
+    for i in 0..all.len() - 1 { stack.push(all[i].clone()) }
+    for s in target.split("/") {
+        if s == "" || s == "." { continue }
+        if s == ".." {
+            if stack.len() == 0 { return .None }
+            stack.truncate(stack.len() - 1)
+        } else { stack.push(s.clone()) }
+    }
+    .Some(std.text.join(stack, "/"))
+}
+
+/// What `lstat` found at a link's path.
+@derive(Eq, Show)
+pub enum Existing { Missing, Symlink { target: str }, Other }
+
+@derive(Eq, Show, Copy)
+pub enum ConflictKind { Foreign, OtherKeg }
+
+@derive(Eq, Show, Copy)
+pub enum LinkAction { Create, Adopt, Conflict { kind: ConflictKind } }
+
+/// Decide for one link of keg `keg`. `owner` is the keg that has this path in the ledger.
+///
+/// - nothing there: create it
+/// - a symlink with exactly our text: ours already (a retry, or what a crash left): adopt it
+/// - anything else, or a path another keg owns: refuse. A file or link we did not make is never
+///   replaced, whatever it is (S16).
+pub fn classify(spec: LinkSpec, existing: Existing, owner: Option<i64>, keg: i64) -> LinkAction {
+    match owner {
+        .Some(o) => { if o != keg { return LinkAction.Conflict { kind: ConflictKind.OtherKeg } } },
+        .None => {},
+    }
+    match existing {
+        .Missing => LinkAction.Create,
+        .Symlink { target } => { if target == spec.target { LinkAction.Adopt } else { LinkAction.Conflict { kind: ConflictKind.Foreign } } },
+        .Other => LinkAction.Conflict { kind: ConflictKind.Foreign },
+    }
+}

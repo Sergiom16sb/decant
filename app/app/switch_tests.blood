@@ -1,0 +1,96 @@
+namespace decant.app
+
+fn stage(mut db: decant.db.State, digest: str, name: str, version: str) -> Staged needs { std.sys.Fs } fails { InstallError, decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
+    stage_keg(mut db, PREFIX, dg(digest)?, nm(name)?, ver(version)?, decant.core.Reason.Direct, no_deps(), 5)?
+}
+
+fn switch(mut db: decant.db.State, name: str, version: str) -> Result<i64, InstallError> needs { std.sys.Fs } fails { decant.core.NameError, decant.core.VersionError } {
+    let n = nm(name)?
+    let v = ver(version)?
+    try { switch_to(mut db, PREFIX, n, v)?; .Ok(0) } catch { e => .Err(e) }
+}
+
+fn state_of(mut db: decant.db.State, name: str, version: str) -> decant.core.KegState needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError, decant.core.VersionError, std.NotFound } {
+    keg_named(mut db, name, version)?.state
+}
+
+test "switch: a staged version replaces the linked one, and back again without the network" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "1.0", [("bin/hello", "v1"), ("share/doc/hello/old", "old")], none())?
+        put_entry("b", "hello", "2.0", [("bin/hello", "v2"), ("share/doc/hello/new", "new")], none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "1.0")?
+        let _ = stage(mut db, "b", "hello", "2.0")?
+        assert !exists("share/doc/hello/new")?
+        assert match switch(mut db, "hello", "2.0")? { .Ok(_) => true, .Err(_) => false }
+        assert target_of("bin/hello")? == "../Cellar/hello/2.0/bin/hello"
+        assert target_of("opt/hello")? == "../Cellar/hello/2.0"
+        assert !exists("share/doc/hello/old")?
+        assert exists("share/doc/hello/new")?
+        assert state_of(mut db, "hello", "1.0")? == decant.core.KegState.Unlinked
+        assert state_of(mut db, "hello", "2.0")? == decant.core.KegState.Linked
+        assert match switch(mut db, "hello", "1.0")? { .Ok(_) => true, .Err(_) => false }
+        assert target_of("bin/hello")? == "../Cellar/hello/1.0/bin/hello"
+        assert std.sys.Fs.read_text("${PREFIX}/bin/hello")? == "v1"
+        assert exists("share/doc/hello/old")?
+        assert !exists("share/doc/hello/new")?
+        assert decant.db.all_link_paths(mut db)?.len() == 3
+    }
+}
+
+test "switch: rolling back rebuilds a keg whose Cellar directory is gone, from the store entry" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "1.0", [("bin/hello", "v1")], none())?
+        put_entry("b", "hello", "2.0", [("bin/hello", "v2")], none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "1.0")?
+        let _ = stage(mut db, "b", "hello", "2.0")?
+        assert match switch(mut db, "hello", "2.0")? { .Ok(_) => true, .Err(_) => false }
+        std.sys.Fs.remove_tree("${PREFIX}/Cellar/hello/1.0")?
+        assert match switch(mut db, "hello", "1.0")? { .Ok(_) => true, .Err(_) => false }
+        assert std.sys.Fs.read_text("${PREFIX}/bin/hello")? == "v1"
+    }
+}
+
+test "switch: a conflict with a file we do not own is found before anything changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "1.0", [("bin/hello", "v1")], none())?
+        put_entry("b", "hello", "2.0", [("bin/hello", "v2"), ("bin/hello2", "v2")], none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "1.0")?
+        let _ = stage(mut db, "b", "hello", "2.0")?
+        std.sys.Fs.write("${PREFIX}/bin/hello2", std.bytes.of_str("mine"))?
+        assert match switch(mut db, "hello", "2.0")? { .Err(InstallError.Link { why: LinkError.Conflicts { paths } }) => paths.len() == 1, _ => false }
+        assert target_of("bin/hello")? == "../Cellar/hello/1.0/bin/hello"
+        assert state_of(mut db, "hello", "1.0")? == decant.core.KegState.Linked
+        assert state_of(mut db, "hello", "2.0")? == decant.core.KegState.Unlinked
+        assert std.sys.Fs.read_text("${PREFIX}/bin/hello2")? == "mine"
+    }
+}
+
+test "install: another linked version is refused, the staged keg is not linked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "1.0", [("bin/hello", "v1")], none())?
+        put_entry("b", "hello", "2.0", [("bin/hello", "v2")], none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "1.0")?
+        assert match install(mut db, "b", "hello", "2.0")? { .Err(InstallError.AnotherVersionLinked { version }) => version == "1.0", _ => false }
+        assert decant.db.all_kegs(mut db)?.len() == 1
+        assert !exists("Cellar/hello/2.0")?
+    }
+}
+
+test "switch: to a version that was never installed is an error and changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "1.0", [("bin/hello", "v1")], none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "1.0")?
+        assert match switch(mut db, "hello", "9.9")? { .Err(InstallError.NoSuchKeg { name, version }) => version == "9.9", _ => false }
+        assert target_of("bin/hello")? == "../Cellar/hello/1.0/bin/hello"
+    }
+}

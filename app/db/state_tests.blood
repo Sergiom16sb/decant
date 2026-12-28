@@ -78,7 +78,7 @@ test "a transaction that fails leaves no keg and no link" {
         let db = open_test()?
         defer db.close()
         let r: Result<i64, bsqlite.Error> = try {
-            .Ok(db.transaction(|mut d| {
+            .Ok(db.db.transaction(|mut d| {
                 let _ = d.exec_params("INSERT INTO kegs(name, version, store_sha256, reason, state, installed_at) VALUES ('a','1','x','direct','linked',1)", [])?
                 let _ = d.exec("INSERT INTO nope VALUES (1)")?
                 0
@@ -93,7 +93,7 @@ test "S11: a value that decant would never write is Corrupt, and quotes in a pat
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         let db = open_test()?
         defer db.close()
-        let _ = db.exec("INSERT INTO kegs(name, version, store_sha256, reason, state, installed_at) VALUES ('../x','1','x','direct','linked',1)")?
+        let _ = db.db.exec("INSERT INTO kegs(name, version, store_sha256, reason, state, installed_at) VALUES ('../x','1','x','direct','linked',1)")?
         let r: Result<i64, DbError> = try { .Ok(all_kegs(mut db)?.len().to_i64()) } catch { e => .Err(e) }
         assert failure_of(r) == .Some(DbError.Corrupt { what: "keg name" })
     }

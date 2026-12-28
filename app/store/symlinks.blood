@@ -1,0 +1,54 @@
+namespace decant.store
+
+// Filesystem primitives for linking. They look at the disk and change it; whether a change is
+// allowed is decided elsewhere (core.classify) and recorded elsewhere (the ledger in decant.db).
+
+/// What `lstat` finds at `path`: nothing, a symlink with its text, or something else.
+pub fn existing_at(path: str) -> decant.core.Existing needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(path)?) } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => .None,
+        std.sys.IoError { kind: std.sys.IoKind.NotDir, .. } => { return decant.core.Existing.Other },
+        _ => ?,
+    }
+    match st {
+        .None => decant.core.Existing.Missing,
+        .Some(s) => if s.kind == std.sys.FileKind.Symlink { decant.core.Existing.Symlink { target: std.sys.Fs.read_link(path)? } } else { decant.core.Existing.Other },
+    }
+}
+
+/// The directory part of a prefix-relative path (`""` for a bare name).
+pub fn parent_of(rel: str) -> str {
+    let at: u64 = 0
+    for i in 0..rel.len() { if rel.byte(i) == 47u8 { at = i } }
+    rel[0..at].clone()
+}
+
+/// Create the symlink `spec.path` under `prefix`, with its directories.
+pub fn make_symlink(prefix: str, spec: decant.core.LinkSpec) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${prefix}/${parent_of(spec.path)}")?
+    std.sys.Fs.symlink(spec.target, "${prefix}/${spec.path}")?
+}
+
+/// Remove the symlink at `rel` if it is one and has the text `target`. Returns whether it did.
+pub fn remove_if_ours(prefix: str, rel: str, target: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match existing_at("${prefix}/${rel}")? {
+        decant.core.Existing.Symlink { target: now } => {
+            if now != target { return false }
+            std.sys.Fs.remove("${prefix}/${rel}")?
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Remove now-empty directories above `rel`, never the top-level link directory itself.
+pub fn prune_empty(prefix: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = parent_of(rel)
+    loop {
+        if dir.len() == 0 || !dir.contains("/") { break }
+        let full = "${prefix}/${dir}"
+        if std.sys.Fs.list(full)?.len() > 0 { break }
+        std.sys.Fs.remove_tree(full)?
+        dir = parent_of(dir)
+    }
+}

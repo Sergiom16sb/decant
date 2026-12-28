@@ -25,70 +25,70 @@ fn kegs_from(rs: bsqlite.RowSet) -> Vec<decant.core.Keg> fails { DbError } {
 /// Record a keg and its runtime dependencies, in the caller's transaction if there is one. Returns
 /// the new id. A second linked keg of the same name, or the same (name, version) twice, is
 /// `Constraint`.
-pub fn add_keg(mut db: bsqlite.Database, name: decant.core.ValidName, version: decant.core.PkgVersion, store: decant.core.Digest64,
+pub fn add_keg(mut db: State, name: decant.core.ValidName, version: decant.core.PkgVersion, store: decant.core.Digest64,
                reason: decant.core.Reason, state: decant.core.KegState, installed_at: i64, deps: Vec<decant.core.ValidName>) -> i64 needs { std.sys.Fs } fails { DbError } {
-    let _ = run(mut db, "INSERT INTO kegs(name, version, store_sha256, reason, state, installed_at) VALUES (?, ?, ?, ?, ?, ?)",
+    let _ = run(mut db.db, "INSERT INTO kegs(name, version, store_sha256, reason, state, installed_at) VALUES (?, ?, ?, ?, ?, ?)",
         [text(name.token()), text(version.raw()), text(store.hex()), text(reason.text()), text(state.text()), int(installed_at)])?
-    let id = db.last_insert_rowid()
-    for d in deps { let _ = run(mut db, "INSERT OR IGNORE INTO deps(keg_id, dep_name) VALUES (?, ?)", [int(id), text(d.token())])? }
+    let id = db.db.last_insert_rowid()
+    for d in deps { let _ = run(mut db.db, "INSERT OR IGNORE INTO deps(keg_id, dep_name) VALUES (?, ?)", [int(id), text(d.token())])? }
     id
 }
 
-pub fn keg_by_id(mut db: bsqlite.Database, id: i64) -> Option<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
-    let rs = ask(mut db, "SELECT ${KEG_COLUMNS} FROM kegs WHERE id = ?", [int(id)])?
+pub fn keg_by_id(mut db: State, id: i64) -> Option<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
+    let rs = ask(mut db.db, "SELECT ${KEG_COLUMNS} FROM kegs WHERE id = ?", [int(id)])?
     if rs.len() == 0 { return .None }
     .Some(keg_of_row(rs, 0)?)
 }
 
 /// Every installed version of `name`, oldest id first.
-pub fn kegs_named(mut db: bsqlite.Database, name: decant.core.ValidName) -> Vec<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
-    kegs_from(ask(mut db, "SELECT ${KEG_COLUMNS} FROM kegs WHERE name = ? ORDER BY id", [text(name.token())])?)?
+pub fn kegs_named(mut db: State, name: decant.core.ValidName) -> Vec<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
+    kegs_from(ask(mut db.db, "SELECT ${KEG_COLUMNS} FROM kegs WHERE name = ? ORDER BY id", [text(name.token())])?)?
 }
 
-pub fn all_kegs(mut db: bsqlite.Database) -> Vec<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
-    kegs_from(ask(mut db, "SELECT ${KEG_COLUMNS} FROM kegs ORDER BY id", [])?)?
+pub fn all_kegs(mut db: State) -> Vec<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
+    kegs_from(ask(mut db.db, "SELECT ${KEG_COLUMNS} FROM kegs ORDER BY id", [])?)?
 }
 
-pub fn set_state(mut db: bsqlite.Database, id: i64, state: decant.core.KegState) needs { std.sys.Fs } fails { DbError } {
-    let n = run(mut db, "UPDATE kegs SET state = ? WHERE id = ?", [text(state.text()), int(id)])?
+pub fn set_state(mut db: State, id: i64, state: decant.core.KegState) needs { std.sys.Fs } fails { DbError } {
+    let n = run(mut db.db, "UPDATE kegs SET state = ? WHERE id = ?", [text(state.text()), int(id)])?
     if n != 1 { fail DbError.Corrupt { what: "no such keg" } }
 }
 
 /// Delete a keg; its links and deps rows go with it (foreign keys).
-pub fn remove_keg(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { DbError } {
-    let _ = run(mut db, "DELETE FROM kegs WHERE id = ?", [int(id)])?
+pub fn remove_keg(mut db: State, id: i64) needs { std.sys.Fs } fails { DbError } {
+    let _ = run(mut db.db, "DELETE FROM kegs WHERE id = ?", [int(id)])?
 }
 
 /// The installed kegs that list `name` as a runtime dependency.
-pub fn dependents_of(mut db: bsqlite.Database, name: decant.core.ValidName) -> Vec<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
-    kegs_from(ask(mut db, "SELECT k.id, k.name, k.version, k.store_sha256, k.reason, k.state FROM kegs k JOIN deps d ON d.keg_id = k.id WHERE d.dep_name = ? ORDER BY k.id", [text(name.token())])?)?
+pub fn dependents_of(mut db: State, name: decant.core.ValidName) -> Vec<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
+    kegs_from(ask(mut db.db, "SELECT k.id, k.name, k.version, k.store_sha256, k.reason, k.state FROM kegs k JOIN deps d ON d.keg_id = k.id WHERE d.dep_name = ? ORDER BY k.id", [text(name.token())])?)?
 }
 
-pub fn add_link(mut db: bsqlite.Database, keg_id: i64, path: str, target: str) needs { std.sys.Fs } fails { DbError } {
-    let _ = run(mut db, "INSERT INTO links(keg_id, link_path, target) VALUES (?, ?, ?)", [int(keg_id), text(path), text(target)])?
+pub fn add_link(mut db: State, keg_id: i64, path: str, target: str) needs { std.sys.Fs } fails { DbError } {
+    let _ = run(mut db.db, "INSERT INTO links(keg_id, link_path, target) VALUES (?, ?, ?)", [int(keg_id), text(path), text(target)])?
 }
 
-pub fn links_of(mut db: bsqlite.Database, keg_id: i64) -> Vec<decant.core.LinkRow> needs { std.sys.Fs } fails { DbError } {
-    let rs = ask(mut db, "SELECT link_path, target FROM links WHERE keg_id = ? ORDER BY id", [int(keg_id)])?
+pub fn links_of(mut db: State, keg_id: i64) -> Vec<decant.core.LinkRow> needs { std.sys.Fs } fails { DbError } {
+    let rs = ask(mut db.db, "SELECT link_path, target FROM links WHERE keg_id = ? ORDER BY id", [int(keg_id)])?
     let out: Vec<decant.core.LinkRow> = []
     for i in 0..rs.len() { out.push(decant.core.LinkRow { path: cell_text(rs, i, 0)?, target: cell_text(rs, i, 1)? }) }
     out
 }
 
 /// The keg that owns the link at `path` (relative to the prefix), if the ledger has one.
-pub fn link_owner(mut db: bsqlite.Database, path: str) -> Option<i64> needs { std.sys.Fs } fails { DbError } {
-    let rs = ask(mut db, "SELECT keg_id FROM links WHERE link_path = ?", [text(path)])?
+pub fn link_owner(mut db: State, path: str) -> Option<i64> needs { std.sys.Fs } fails { DbError } {
+    let rs = ask(mut db.db, "SELECT keg_id FROM links WHERE link_path = ?", [text(path)])?
     if rs.len() == 0 { return .None }
     .Some(cell_int(rs, 0, 0)?)
 }
 
-pub fn delete_links(mut db: bsqlite.Database, keg_id: i64) needs { std.sys.Fs } fails { DbError } {
-    let _ = run(mut db, "DELETE FROM links WHERE keg_id = ?", [int(keg_id)])?
+pub fn delete_links(mut db: State, keg_id: i64) needs { std.sys.Fs } fails { DbError } {
+    let _ = run(mut db.db, "DELETE FROM links WHERE keg_id = ?", [int(keg_id)])?
 }
 
 /// Every link path in the ledger, for `doctor`.
-pub fn all_link_paths(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } fails { DbError } {
-    let rs = ask(mut db, "SELECT link_path FROM links ORDER BY id", [])?
+pub fn all_link_paths(mut db: State) -> Vec<str> needs { std.sys.Fs } fails { DbError } {
+    let rs = ask(mut db.db, "SELECT link_path FROM links ORDER BY id", [])?
     let out: Vec<str> = []
     for i in 0..rs.len() { out.push(cell_text(rs, i, 0)?) }
     out

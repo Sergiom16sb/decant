@@ -1,0 +1,154 @@
+namespace decant.app
+
+// Install, uninstall and switch, built from the pieces below. Orders (docs/ARCHITECTURE.md 5):
+//   stage     materialize the keg from its store entry, record it unlinked
+//   link      symlinks and ledger in one transaction
+//   uninstall ledger and row first, files after
+//   switch    check the new links against the ledger first, then unlink the old keg, then link the new
+//             one; if linking the new one fails the old one is linked again.
+
+@derive(Eq, Show)
+pub enum InstallError {
+    Link { why: LinkError },
+    Cellar { why: decant.store.CellarError },
+    Db { why: decant.db.DbError },
+    Io { what: str },
+    /// Installed kegs that depend on the one to remove.
+    HasDependents { names: Vec<str> },
+    /// Another version of this formula is linked; use `switch_to`.
+    AnotherVersionLinked { version: str },
+    NoSuchKeg { name: str, version: str },
+}
+
+fn from_link(e: LinkError) -> InstallError { InstallError.Link { why: e.clone() } }
+fn db_fail(move e: decant.db.DbError) -> InstallError { InstallError.Db { why: e } }
+fn lift_install(e: decant.db.DbError) -> InstallError { InstallError.Db { why: e.clone() } }
+
+/// What `stage_keg` did.
+@derive(Eq, Show, Copy)
+pub struct Staged { id: i64, new_row: bool, new_files: bool }
+
+fn find_version(kegs: Vec<decant.core.Keg>, version: decant.core.PkgVersion) -> Option<decant.core.Keg> {
+    for k in kegs { if k.version == version { return .Some(k.clone()) } }
+    .None
+}
+
+fn add_row(mut d: decant.db.State, name: decant.core.ValidName, version: decant.core.PkgVersion, digest: decant.core.Digest64,
+           reason: decant.core.Reason, deps: Vec<decant.core.ValidName>, now: i64) -> i64 needs { std.sys.Fs } fails { InstallError } {
+    decant.db.add_keg(mut d, name, version, digest, reason, decant.core.KegState.Unlinked, now, deps) catch { e => { fail db_fail(e) } }
+}
+
+/// Make the keg exist in the Cellar and in the ledger, unlinked. Safe to repeat: an existing keg
+/// directory and an existing row are kept.
+pub fn stage_keg(mut db: decant.db.State, prefix: str, digest: decant.core.Digest64, name: decant.core.ValidName, version: decant.core.PkgVersion,
+                 reason: decant.core.Reason, deps: Vec<decant.core.ValidName>, now: i64) -> Staged needs { std.sys.Fs } fails { InstallError } {
+    let entry = decant.store.Store.at(prefix).entry(digest)
+    let dir = decant.store.keg_dir(prefix, name, version)
+    let had_files = try { std.sys.Fs.exists(dir)? } catch { e => { fail InstallError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+    decant.store.materialize(prefix, entry, name, version) catch { e => { fail InstallError.Cellar { why: e } } }
+    let known = decant.db.kegs_named(mut db, name) catch { e => { fail db_fail(e) } }
+    match find_version(known, version) {
+        .Some(k) => Staged { id: k.id, new_row: false, new_files: !had_files },
+        .None => {
+            let made: Result<i64, InstallError> = decant.db.atomically(mut db, lift_install, |mut d| {
+                try { .Ok(add_row(mut d, name.clone(), version.clone(), digest.clone(), reason, deps.clone(), now)?) } catch { e => .Err(e) }
+            })
+            match made {
+                .Ok(id) => Staged { id, new_row: true, new_files: !had_files },
+                .Err(e) => {
+                    if !had_files { remove_dir_quiet(prefix, name.token(), dir) }
+                    fail e
+                },
+            }
+        },
+    }
+}
+
+fn remove_dir_quiet(prefix: str, name: str, dir: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(dir)?; remove_empty_parent(prefix, name)? } catch { std.sys.IoError { .. } => { let _ = dbg("could not remove a keg directory") } }
+}
+
+fn keg_of(mut db: decant.db.State, id: i64, name: decant.core.ValidName, version: decant.core.PkgVersion) -> decant.core.Keg needs { std.sys.Fs } fails { InstallError } {
+    let found = decant.db.keg_by_id(mut db, id) catch { e => { fail db_fail(e) } }
+    match found { .Some(k) => k, .None => { fail InstallError.NoSuchKeg { name: name.token(), version: version.raw() } } }
+}
+
+/// Stage and link. If linking is refused the keg this call made is removed again and the prefix is
+/// as it was. Another linked version of the same formula is refused (`switch_to` is the way).
+pub fn install_keg(mut db: decant.db.State, prefix: str, digest: decant.core.Digest64, name: decant.core.ValidName, version: decant.core.PkgVersion,
+                   reason: decant.core.Reason, deps: Vec<decant.core.ValidName>, now: i64) -> Staged needs { std.sys.Fs } fails { InstallError } {
+    let known = decant.db.kegs_named(mut db, name) catch { e => { fail db_fail(e) } }
+    for k in known.clone() {
+        if k.state == decant.core.KegState.Linked && k.version != version { fail InstallError.AnotherVersionLinked { version: k.version.raw() } }
+    }
+    let staged = stage_keg(mut db, prefix, digest, name, version, reason, deps, now)?
+    let keg = keg_of(mut db, staged.id, name, version)?
+    link_keg(mut db, prefix, keg) catch { e => {
+        if staged.new_row { try { decant.db.remove_keg(mut db, staged.id)? } catch { x => { let _ = dbg("could not remove the keg row") } } }
+        if staged.new_files { remove_dir_quiet(prefix, name.token(), decant.store.keg_dir(prefix, name, version)) }
+        fail from_link(e)
+    } }
+    staged
+}
+
+fn names_of(kegs: Vec<decant.core.Keg>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in kegs { out.push("${k.name.token()} ${k.version.raw()}") }
+    out
+}
+
+/// Remove a keg: refuse while another installed keg depends on it (unless `force`), then ledger and
+/// row in one transaction, then the symlinks, then the Cellar directory. The store entry stays;
+/// only `cleanup` deletes those.
+pub fn uninstall_keg(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, force: bool) needs { std.sys.Fs } fails { InstallError } {
+    let users = decant.db.dependents_of(mut db, keg.name) catch { e => { fail db_fail(e) } }
+    let others: Vec<decant.core.Keg> = []
+    for u in users { if u.id != keg.id { others.push(u.clone()) } }
+    if others.len() > 0 && !force { fail InstallError.HasDependents { names: names_of(others) } }
+    let rows = decant.db.links_of(mut db, keg.id) catch { e => { fail db_fail(e) } }
+    let gone: Result<i64, InstallError> = decant.db.atomically(mut db, lift_install, |mut d| {
+        try { decant.db.remove_keg(mut d, keg.id) catch { e => { fail db_fail(e) } }; .Ok(0) } catch { e => .Err(e) }
+    })
+    match gone { .Ok(_) => {}, .Err(e) => { fail e } }
+    remove_rows(prefix, rows) catch { e => { fail from_link(e) } }
+    try {
+        std.sys.Fs.remove_tree(decant.store.keg_dir(prefix, keg.name, keg.version))?
+        remove_empty_parent(prefix, keg.name.token())?
+    } catch { e => { fail InstallError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+}
+
+fn remove_empty_parent(prefix: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "${prefix}/Cellar/${name}"
+    if std.sys.Fs.exists(dir)? && std.sys.Fs.list(dir)?.len() == 0 { std.sys.Fs.remove_tree(dir)? }
+}
+
+/// Make `version` the linked version of `name`. The new links are checked before anything changes;
+/// the old keg is unlinked, the new one linked, and if that fails the old one is linked again.
+/// A keg whose Cellar directory is gone is rebuilt from its store entry first (no network).
+pub fn switch_to(mut db: decant.db.State, prefix: str, name: decant.core.ValidName, version: decant.core.PkgVersion) needs { std.sys.Fs } fails { InstallError } {
+    let known = decant.db.kegs_named(mut db, name) catch { e => { fail db_fail(e) } }
+    let target = match find_version(known, version) { .Some(k) => k, .None => { fail InstallError.NoSuchKeg { name: name.token(), version: version.raw() } } }
+    if target.state == decant.core.KegState.Linked { return }
+    let entry = decant.store.Store.at(prefix).entry(target.store)
+    decant.store.materialize(prefix, entry, name, version) catch { e => { fail InstallError.Cellar { why: e } } }
+    let current: Option<decant.core.Keg> = .None
+    for k in known { if k.state == decant.core.KegState.Linked { current = .Some(k.clone()) } }
+    let ignore: Option<i64> = match current.clone() { .Some(c) => .Some(c.id), .None => .None }
+    let bad = link_conflicts(mut db, prefix, target, ignore) catch { e => { fail from_link(e) } }
+    if bad.len() > 0 { fail InstallError.Link { why: LinkError.Conflicts { paths: bad } } }
+    match current.clone() {
+        .Some(c) => { let _ = unlink_keg(mut db, prefix, c) catch { e => { fail from_link(e) } } },
+        .None => {},
+    }
+    let outcome: Result<Linked, LinkError> = try { .Ok(link_keg(mut db, prefix, target)?) } catch { e => .Err(e) }
+    match outcome {
+        .Ok(_) => {},
+        .Err(e) => {
+            match current {
+                .Some(c) => { try { let _ = link_keg(mut db, prefix, c)? } catch { x => { let _ = dbg("could not relink the previous keg") } } },
+                .None => {},
+            }
+            fail from_link(e)
+        },
+    }
+}

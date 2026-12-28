@@ -1,0 +1,74 @@
+namespace decant.app
+
+fn keg_named(mut db: decant.db.State, name: str, v: str) -> decant.core.Keg needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError, decant.core.VersionError, std.NotFound } {
+    let all = decant.db.kegs_named(mut db, nm(name)?)?
+    for k in all { if k.version == ver(v)? { return k.clone() } }
+    fail std.NotFound {}
+}
+
+fn uninstall(mut db: decant.db.State, name: str, v: str, force: bool) -> Result<i64, InstallError> needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError, decant.core.VersionError, std.NotFound } {
+    let k = keg_named(mut db, name, v)?
+    try { uninstall_keg(mut db, PREFIX, k, force)?; .Ok(0) } catch { e => .Err(e) }
+}
+
+test "uninstall: links, ledger, keg row and Cellar directory go; the store entry and other files stay" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        std.sys.Fs.make_dir_all("${PREFIX}/bin")?
+        std.sys.Fs.write("${PREFIX}/bin/mine", std.bytes.of_str("mine"))?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "2.12.3")?
+        assert match uninstall(mut db, "hello", "2.12.3", false)? { .Ok(_) => true, .Err(_) => false }
+        assert decant.db.all_kegs(mut db)?.len() == 0
+        assert decant.db.all_link_paths(mut db)?.len() == 0
+        assert !exists("bin/hello")?
+        assert !exists("opt/hello")?
+        assert lister("share")? == []
+        assert !exists("Cellar/hello")?
+        assert lister("bin")? == ["mine"]
+        assert std.sys.Fs.exists("${PREFIX}/store/${std.text.repeat("a", 64)}/hello/2.12.3/bin/hello")?
+    }
+}
+
+test "uninstall: a link the user replaced by a file of their own is left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "2.12.3")?
+        std.sys.Fs.remove("${PREFIX}/bin/hello")?
+        std.sys.Fs.write("${PREFIX}/bin/hello", std.bytes.of_str("mine now"))?
+        assert match uninstall(mut db, "hello", "2.12.3", false)? { .Ok(_) => true, .Err(_) => false }
+        assert std.sys.Fs.read_text("${PREFIX}/bin/hello")? == "mine now"
+    }
+}
+
+test "uninstall: refused while another keg depends on it, allowed with force" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "libx", "1.0", [("lib/libx.so.1", "lib")], none())?
+        put_entry("b", "app", "1.0", [("bin/app", "app")], none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "libx", "1.0")?
+        let _ = install_keg(mut db, PREFIX, dg("b")?, nm("app")?, ver("1.0")?, decant.core.Reason.Direct, [nm("libx")?], 2)?
+        assert match uninstall(mut db, "libx", "1.0", false)? { .Err(InstallError.HasDependents { names }) => names.len() == 1, _ => false }
+        assert exists("lib/libx.so.1")?
+        assert decant.db.all_kegs(mut db)?.len() == 2
+        assert match uninstall(mut db, "libx", "1.0", true)? { .Ok(_) => true, .Err(_) => false }
+        assert !exists("lib/libx.so.1")?
+    }
+}
+
+test "uninstall: a link the user pointed somewhere else is left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_entry("a", "hello", "2.12.3", hello_files(), none())?
+        let db = open_db()?
+        defer db.close()
+        let _ = install(mut db, "a", "hello", "2.12.3")?
+        std.sys.Fs.remove("${PREFIX}/bin/hello")?
+        std.sys.Fs.symlink("/usr/bin/true", "${PREFIX}/bin/hello")?
+        assert match uninstall(mut db, "hello", "2.12.3", false)? { .Ok(_) => true, .Err(_) => false }
+        assert target_of("bin/hello")? == "/usr/bin/true"
+    }
+}

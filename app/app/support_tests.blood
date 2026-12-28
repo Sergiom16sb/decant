@@ -1,0 +1,58 @@
+namespace decant.app
+
+// A small world on a filesystem: a prefix `/dt`, store entries written by hand (the extractor is
+// tested in decant.store), a state database. Names are fixed so tests read as scenarios.
+
+const PREFIX: str = "/dt"
+const DB: str = "/dt/db/state.db"
+
+fn nm(s: str) -> decant.core.ValidName fails { decant.core.NameError } { decant.core.ValidName.parse(s)? }
+fn ver(s: str) -> decant.core.PkgVersion fails { decant.core.VersionError } { decant.core.PkgVersion.parse(s)? }
+fn dg(c: str) -> decant.core.Digest64 fails { decant.core.DigestError } { decant.core.Digest64.parse(std.text.repeat(c, 64))? }
+
+/// Write `<prefix>/store/<digest>/<name>/<version>/<path>` for each (path, content), and each
+/// (path, target) as a symlink.
+fn put_entry(digest: str, name: str, version: str, files: Vec<(str, str)>, links: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError, decant.core.DigestError } {
+    let root = "${PREFIX}/store/${decant.core.Digest64.parse(std.text.repeat(digest, 64))?.hex()}/${name}/${version}"
+    std.sys.Fs.make_dir_all(root)?
+    for f in files {
+        let p = "${root}/${f.0}"
+        std.sys.Fs.make_dir_all(decant.store.parent_of(p))?
+        std.sys.Fs.write(p, std.bytes.of_str(f.1))?
+    }
+    for l in links {
+        let p = "${root}/${l.0}"
+        std.sys.Fs.make_dir_all(decant.store.parent_of(p))?
+        std.sys.Fs.symlink(l.1, p)?
+    }
+}
+
+fn hello_files() -> Vec<(str, str)> { [("bin/hello", "#!/bin/sh\necho hi\n"), ("share/man/man1/hello.1", "man"), ("libexec/private", "x")] }
+fn none() -> Vec<(str, str)> { [] }
+
+fn open_db() -> decant.db.State needs { std.sys.Fs } fails { decant.db.DbError } {
+    std.sys.Fs.make_dir_all("${PREFIX}/db") catch { e => { fail decant.db.DbError.Sql { what: "mkdir" } } }
+    decant.db.open_state(DB)?
+}
+
+fn no_deps() -> Vec<decant.core.ValidName> { [] }
+
+/// Install `name`/`version` from the entry written with `digest` as a direct install. Returns the
+/// outcome as a value.
+fn install(mut db: decant.db.State, digest: str, name: str, version: str) -> Result<Staged, InstallError> needs { std.sys.Fs } fails { decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
+    let d = dg(digest)?
+    let n = nm(name)?
+    let v = ver(version)?
+    try { .Ok(install_keg(mut db, PREFIX, d, n, v, decant.core.Reason.Direct, no_deps(), 1)?) } catch { e => .Err(e) }
+}
+
+fn target_of(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read_link("${PREFIX}/${rel}")? }
+fn exists(rel: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match decant.store.existing_at("${PREFIX}/${rel}")? { decant.core.Existing.Missing => false, _ => true }
+}
+fn lister(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("${PREFIX}/${dir}")? { out.push(e.name.clone()) }
+    out.sort()
+    out
+}

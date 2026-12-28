@@ -6,7 +6,7 @@ fn dg(c: str) -> decant.core.Digest64 fails { decant.core.DigestError } { decant
 
 const DBPATH: str = "/d/state.db"
 
-fn open_test() -> bsqlite.Database needs { std.sys.Fs } fails { DbError } {
+fn open_test() -> State needs { std.sys.Fs } fails { DbError } {
     std.sys.Fs.make_dir_all("/d") catch { e => { fail DbError.Sql { what: "mkdir" } } }
     open_state(DBPATH)?
 }
@@ -14,7 +14,7 @@ fn open_test() -> bsqlite.Database needs { std.sys.Fs } fails { DbError } {
 fn failure_of(r: Result<i64, DbError>) -> Option<DbError> { match r { .Ok(_) => .None, .Err(e) => .Some(e.clone()) } }
 
 /// `add_keg` with the usual test values, as a value so a refusal can be compared.
-fn try_keg(mut db: bsqlite.Database, name: str, v: str, state: decant.core.KegState) -> Result<i64, DbError> needs { std.sys.Fs } fails { decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
+fn try_keg(mut db: State, name: str, v: str, state: decant.core.KegState) -> Result<i64, DbError> needs { std.sys.Fs } fails { decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
     let deps: Vec<decant.core.ValidName> = []
     let n = nm(name)?
     let vv = ver(v)?
@@ -26,14 +26,14 @@ fn try_keg(mut db: bsqlite.Database, name: str, v: str, state: decant.core.KegSt
 fn open_version() -> i64 needs { std.sys.Fs } fails { DbError } {
     let db = open_test()?
     defer db.close()
-    stored_version(mut db)?
+    stored_version(mut db.db)?
 }
 
 /// Open, overwrite the stored schema version, close.
 fn force_version(n: str) needs { std.sys.Fs } fails { DbError } {
     let db = open_test()?
     defer db.close()
-    let _ = db.exec_params("UPDATE meta SET value = ? WHERE key = 'schema_version'", [text(n)]) catch { e => { fail sql_error(e) } }
+    let _ = db.db.exec_params("UPDATE meta SET value = ? WHERE key = 'schema_version'", [text(n)]) catch { e => { fail sql_error(e) } }
 }
 
 /// Try to open the state file, closing it if it opened.
