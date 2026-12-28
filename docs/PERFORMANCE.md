@@ -99,3 +99,23 @@ Two mistakes on the way, kept here because the first set of numbers looked like 
 An earlier run with `par_map` (not 64 tasks) gave `git` 4 929 against 4 534 on `main`. The same binary's `git` took 4 580 and 6 251 ms on two other runs: the noise between runs is as large as the effect, so **the install-level gain of this step is not established**. What is established: the sync part alone is 2.4 to 2.7 times faster on both runners with 64 tasks, the guarantee is unchanged (all syncs finish before the rename; removing the file syncs still fails a crash sweep), and nothing got slower beyond noise.
 
 Next for the measurement: more runs (7) with the two binaries alternated inside the job, so that a drifting runner hits both.
+
+## Steps 1 and 2 together (run 52365027713: 7 alternated rounds, median with min and max)
+
+Every round runs every tool once from a rotating start, so a runner that drifts affects all of them alike. Homebrew: 3 rounds. `decant` is the head of `perf/parallel-install` (parallel sync and four bottles fetched at a time), `sync only` is the branch at the commit with step 1 alone, `main` is main. Milliseconds.
+
+| formula | decant | sync only | main | fsync off | zerobrew | nanobrew | brew |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| tree cold | 182 (157-851) | 159 (154-196) | 166 (156-180) | 144 | 548 (500-1067) | 275 (254-343) | 3 127 |
+| jq cold | 208 (188-368) | 319 (282-402) | 344 (309-519) | 183 | 547 (523-562) | 334 (321-391) | 4 728 |
+| wget cold | 2 359 (2 219-2 600) | 3 172 (3 061-3 672) | 3 665 (3 389-4 548) | 2 054 | 7 020 (6 629-8 023) | 3 389 (3 227-3 562) | 39 799 |
+| git cold | 2 914 (2 725-3 271) | 3 843 (3 320-5 077) | 3 937 (3 736-5 327) | 2 380 | 8 005 (7 727-8 147) | 3 411 (3 085-3 788) | 75 665 |
+| wget warm | 1 750 (1 542-2 591) | | | | | | 37 614 |
+| git warm | 2 287 (1 974-2 417) | | | | | | 71 954 |
+
+- **`git` and `wget`**: the ranges of the head and of `main` do not overlap. Against `main` the head is 26 % (`git`) and 36 % (`wget`) faster; step 1 alone is 2 % and 13 %. `jq` 40 % faster. `tree` is a tie (one bottle, nothing to overlap).
+- **Against nanobrew**: decant is now ahead on `jq` (208 against 334), `wget` (2 359 against 3 389) and `git` (2 914 against 3 411), with the ranges apart; `tree` is a tie at this scale (182 against 275, the 851 ms outlier included in the range). Against zerobrew it is 2.7 to 3.3 times faster on the large ones. Against Homebrew 14 to 26 times cold, 21 to 31 times warm (`wget` 37 614 / 1 750, `git` 71 954 / 2 287).
+- **The `fsync off` column is no longer a ceiling worth chasing**: the head is within 15 to 22 % of it on `wget` and `git` (2 359 against 2 054, 2 914 against 2 380).
+- **Where the time goes now** (last cold `git`): plan 44, fetch 933 wall (download 981, verify 35, extract 1 024 added up over four tasks), keg 1 724. **The keg stage is the largest part and still runs on one thread**: the next step.
+- **Something to check**: `git` no-op took a median of 49 ms (6 to 94) on the head and 6 ms on `main` and `sync only`, while the other formulae are unchanged (3 to 6 ms). `[INFERENCE]` writeback of the install that just finished competing with the no-op; not investigated.
+- **What these numbers are not**: four formulae, a 2-vCPU runner, a data-centre network, and decant skips `post_install` steps that Homebrew and zerobrew run. malt is not here because it only runs on macOS; its row waits for the macOS adapter (K6).
