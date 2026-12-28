@@ -47,6 +47,15 @@ fn put_file(root: str, rel: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { st
     std.sys.Fs.write(p, bytes)?
 }
 
+/// The same, with the executable bits set.
+fn put_exec(root: str, rel: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = "${root}/${rel}"
+    std.sys.Fs.make_dir_all(decant.store.parent_of(p))?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), std.sys.OpenHow.CreateNew, 493)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, 0, bytes.view_of())?
+}
+
 /// `store/<digest>/<name>/<version>` with an ELF program, a pkg-config file, a script and a plain file.
 fn put_marked_entry(root: str, digest: str, name: str, version: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let top = "${root}/store/${std.text.repeat(digest, 64)}/${name}/${version}"
@@ -124,7 +133,7 @@ test "relocation: on a real disk the relocated file is a copy, the rest are hard
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
         let top = "${root}/store/${std.text.repeat("d", 64)}/tool/1.0"
-        put_file(top, "bin/tool-config", std.bytes.of_str("#!/bin/sh\necho @@HOMEBREW_PREFIX@@\n"))?
+        put_exec(top, "bin/tool-config", std.bytes.of_str("#!/bin/sh\necho @@HOMEBREW_PREFIX@@\n"))?
         put_file(top, "share/doc/README", std.bytes.of_str("plain\n"))?
         let d = dg("d")?
         let made = decant.store.materialize(root.clone(), "${root}/store/${d.hex()}", nm("tool")?, ver("1.0")?)?
@@ -132,6 +141,7 @@ test "relocation: on a real disk the relocated file is a copy, the rest are hard
         assert std.sys.Fs.read_text("${root}/Cellar/tool/1.0/bin/tool-config")? == "#!/bin/sh\necho ${root}\n"
         assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/share/doc/README")?.nlink == 2
         assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/bin/tool-config")?.nlink == 1
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/bin/tool-config")?.mode & 0o111 != 0
         assert std.sys.Fs.read_text("${top}/bin/tool-config")? == "#!/bin/sh\necho @@HOMEBREW_PREFIX@@\n"
     }
 }
