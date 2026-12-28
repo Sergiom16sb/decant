@@ -15,6 +15,10 @@ Everything that goes into git is in English: docs, comments, commit messages, br
 - The gate (once `app/` exists): `blood check`, `blood test`, `blood lint` with 0 findings, then `~/Documents/github/Blood/.sandbox/bin/bandage` with no findings. Never run `blood check` and `blood test` in parallel. Mutation-check new tests by breaking the code on purpose.
 - `export PATH="$HOME/.blood/bin:$PATH"` for `blood`.
 
+## Code index (optional)
+
+`graphify` 0.9.137 is installed in its own venv, off the PATH: `~/.local/share/graphify/venv/bin/graphify` (wheel SHA-256 and the frozen dependency list are in `~/.local/share/graphify/`). It reads the `.blood` files with its Blood extractor, locally, with no model call. `graphify update .` (about a second) writes `graphify-out/` (git-ignored); `.graphifyignore` leaves out `reference/` and `docs/`. Use `graphify def NAME`, `callers NAME`, `outline FILE` for lookups; `chain` misses call paths that go through full namespace calls or closures (measured once), so confirm with `rg`. Do not install its hooks or skill without the owner's OK.
+
 ## `reference/` is read-only
 
 `reference/` holds copies of files from zerobrew, malt and nanobrew at pinned commits (`docs/REFERENCES.md` lists them). Rules:
