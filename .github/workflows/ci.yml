@@ -195,7 +195,11 @@ jobs:
       - name: Run
         run: |
           nproc; df -T "$HOME" | tail -1
-          for m in serial par bounded:2 bounded:4 bounded:8 bounded:16 bounded:64 bounded:128; do
-            "$RUNNER_TEMP/fsbench" "$HOME/fsb/d" "$m" 3000
-            sync; sleep 1
+          for size in 9 40000; do
+            for m in serial par bounded:8 bounded:64; do
+              "$RUNNER_TEMP/fsbench" "$HOME/fsb/d" "$m" 3000 "$size"
+              sync; sleep 1
+            done
           done
+          # raw throughput of the disk: 120 MB written and flushed once
+          dd if=/dev/zero of="$HOME/fsb/big" bs=1M count=120 conv=fsync 2>&1 | tail -1

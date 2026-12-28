@@ -1,7 +1,7 @@
 namespace fsbench
 
 // How fast can N freshly written small files be made durable? One mode per process, so that the
-// disk cache of one mode does not help the next. usage: fsbench DIR MODE [N]  (MODE: serial, par, bounded:K)
+// disk cache of one mode does not help the next. usage: fsbench DIR MODE [N [BYTES]]  (MODE: serial, par, bounded:K)
 
 fn sync_path(p: str) -> u64 needs { std.sys.Fs } {
     let r = try {
@@ -25,13 +25,16 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, st
     let root = args[0].clone()
     let mode = args[1].clone()
     let n: u64 = 3000
+    let size: u64 = 9
     if args.len() > 2 { n = std.text.parse_u64(args[2].clone()) ?? 3000 }
+    if args.len() > 3 { size = std.text.parse_u64(args[3].clone()) ?? 9 }
+    let blob = std.bytes.of_str(std.text.repeat("x", size))
     let _ = std.sys.Fs.remove_tree(root.clone()) catch { e => {} }
     std.sys.Fs.make_dir_all(root.clone()) catch { e => { say("cannot make ${root}"); return 2 } }
     let files: Vec<str> = []
     for i in 0..n {
         let p = "${root}/f${i}"
-        std.sys.Fs.write(p.clone(), std.bytes.of_str("file ${i}")) catch { e => { say("write failed"); return 2 } }
+        std.sys.Fs.write(p.clone(), blob.clone()) catch { e => { say("write failed"); return 2 } }
         files.push(p)
     }
     let t0 = std.sys.Clock.now()
@@ -46,7 +49,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, st
         for r in std.tasks.for_n_bounded(n, k, |i| sync_path(paths[i])) { bad = bad + r }
     }
     let t1 = std.sys.Clock.now()
-    say("${mode} n=${n} width=${std.tasks.Tasks.width()} carriers=${std.tasks.Tasks.carrier_limit()}: ${(t1 - t0) / 1000000} ms (failed ${bad})")
+    say("${mode} n=${n} size=${size} width=${std.tasks.Tasks.width()} carriers=${std.tasks.Tasks.carrier_limit()}: ${(t1 - t0) / 1000000} ms (failed ${bad})")
     let _ = std.sys.Fs.remove_tree(root) catch { e => {} }
     0
 }
