@@ -4,7 +4,7 @@
 #   warm  nothing installed; downloads (Homebrew) or the unpacked store (decant) kept
 #   dns   decant under eatmydata (fsync made a no-op): the cost of its durability, an upper bound
 #   noop  the formula is installed already and the command is run again
-# The median of RUNS runs is reported, in milliseconds. A tool that is missing or fails prints n/a.
+# The median of RUNS runs is reported with the range (min-max), in milliseconds; rounds are alternated between the tools. A tool that is missing or fails prints n/a.
 # Post-install steps are skipped where the tool lets us (decant never runs them).
 # usage: bench.sh PATH_TO_DECANT RUNS "formula formula ..."
 set -uo pipefail
@@ -53,31 +53,45 @@ nb_reset_cold() { rm -rf /opt/nanobrew/* /opt/nanobrew/.[!.]* 2>/dev/null; cp -a
 nb_have() { command -v nb >/dev/null; }
 
 nb_have && { rm -rf "$OUT/nb-empty"; cp -a /opt/nanobrew "$OUT/nb-empty"; }
-declare -A R
-row() { # tool formula mode -> median
-  local tool=$1 f=$2 mode=$3 times=() t i
-  for i in $(seq 1 "$RUNS"); do
-    case $mode in
-      cold) "${tool}_reset_cold" $f ;;
-      warm) "${tool}_reset_warm" $f ;;
-      noop) ;;
-    esac
-    if t=$(ms_of "${tool}_install" $f); then times+=("$t"); else echo "  $tool $f $mode run $i failed: $(tail -2 "$OUT/last.log" | tr '\n' ' ' | cut -c1-200)" >&2; fi
-    [ "$mode" = cold ] && declare -F "${tool}_after_cold" >/dev/null && "${tool}_after_cold"
-    case $tool in decant|dns|base) grep 'time:' "$OUT/last.log" > "$OUT/$tool-$f-$mode.phases" 2>/dev/null;; esac
-  done
-  R["$tool|$f|$mode"]=$(printf '%s\n' "${times[@]:-}" | grep -v '^$' | median)
+declare -A TIMES R
+# median (min-max) of the lines on stdin
+stat() { sort -n | awk '{a[NR]=$1} END { if (NR == 0) print "n/a"; else printf "%d (%d-%d)", a[int((NR + 1) / 2)], a[1], a[NR] }'; }
+
+measure() { # tool formula mode: one timed install, recorded under tool|formula|mode
+  local tool=$1 f=$2 mode=$3 t
+  if t=$(ms_of "${tool}_install" $f); then TIMES["$tool|$f|$mode"]+="$t"$'\n'
+  else echo "  $tool $f $mode failed: $(tail -2 "$OUT/last.log" | tr '\n' ' ' | cut -c1-200)" >&2; fi
+  case $tool in decant|dns|base) grep 'time:' "$OUT/last.log" > "$OUT/$tool-$f-$mode.phases" 2>/dev/null;; esac
 }
 
+# Rounds are alternated: every round runs every tool once, starting from a different tool, so a runner that
+# slows down or speeds up during the job affects all of them alike. Homebrew is 10 times slower and runs
+# BREW_RUNS rounds only.
+TOOLS=(); for t in decant base dns brew zb nb; do "${t}_have" && TOOLS+=("$t"); done
+BREW_RUNS=${BREW_RUNS:-3}
+rotated() { local n=${#TOOLS[@]} k=$(( ($1 - 1) % ${#TOOLS[@]} )) j; for ((j = 0; j < n; j++)); do echo "${TOOLS[$(( (j + k) % n ))]}"; done; }
+
 for f in $FORMULAE; do
-  for tool in decant base dns brew zb nb; do
-    "${tool}_have" || continue
-    echo "== $tool $f" >&2
-    row "$tool" "$f" cold
-    [ "$tool" = decant ] || [ "$tool" = brew ] && row "$tool" "$f" warm
-    row "$tool" "$f" noop
+  echo "== $f: cold and no-op, $RUNS rounds" >&2
+  for i in $(seq 1 "$RUNS"); do
+    for tool in $(rotated "$i"); do
+      [ "$tool" = brew ] && [ "$i" -gt "$BREW_RUNS" ] && continue
+      "${tool}_reset_cold" $f
+      measure "$tool" "$f" cold
+      declare -F "${tool}_after_cold" >/dev/null && "${tool}_after_cold"
+      measure "$tool" "$f" noop
+    done
+  done
+  echo "== $f: warm" >&2
+  for i in $(seq 1 "$RUNS"); do
+    for tool in decant brew; do
+      [ "$tool" = brew ] && [ "$i" -gt "$BREW_RUNS" ] && continue
+      "${tool}_reset_warm" $f
+      measure "$tool" "$f" warm
+    done
   done
 done
+for k in "${!TIMES[@]}"; do R[$k]=$(printf '%s' "${TIMES[$k]}" | grep -v '^$' | stat); done
 
 # ---- latency of the small things ------------------------------------------------------------------------
 lat() { local ts=() i; for i in $(seq 1 15); do ts+=("$(ms_of "$@")"); done; printf '%s\n' "${ts[@]}" | median; }
@@ -89,7 +103,7 @@ brew_have && L_brew_version=$(lat "$BREW" --version) && L_brew_list=$(lat "$BREW
 
 # ---- report ---------------------------------------------------------------------------------------------
 {
-  echo "### Install, median of $RUNS runs, ms (lower is better)"
+  echo "### Install, median (min-max) of $RUNS alternated rounds, ms (lower is better; Homebrew: $BREW_RUNS rounds)"
   echo
   echo "| formula | mode | decant | decant on main | decant, fsync off (eatmydata) | brew | zerobrew | nanobrew |"
   echo "|---|---|---:|---:|---:|---:|---:|---:|"
