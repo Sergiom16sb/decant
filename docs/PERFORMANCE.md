@@ -119,3 +119,20 @@ Every round runs every tool once from a rotating start, so a runner that drifts 
 - **Where the time goes now** (last cold `git`): plan 44, fetch 933 wall (download 981, verify 35, extract 1 024 added up over four tasks), keg 1 724. **The keg stage is the largest part and still runs on one thread**: the next step.
 - **Something to check**: `git` no-op took a median of 49 ms (6 to 94) on the head and 6 ms on `main` and `sync only`, while the other formulae are unchanged (3 to 6 ms). `[INFERENCE]` writeback of the install that just finished competing with the no-op; not investigated.
 - **What these numbers are not**: four formulae, a 2-vCPU runner, a data-centre network, and decant skips `post_install` steps that Homebrew and zerobrew run. malt is not here because it only runs on macOS; its row waits for the macOS adapter (K6).
+
+## Step 3: what the keg stage is made of, and two small fixes
+
+**Where the keg stage goes** (warm store, `git` and its 20 dependencies, dev box, instrumented build, 3 runs: 590 to 650 ms): `materialize` 390 ms (2 917 hard links, 5 964 symlinks, 156 directories, 40 relocated copies), linking 220 ms (reading the plan 13, `precheck` 85, `apply` 125, for 8 687 links). `strace -c` of a cold install counts 96 800 `stat` calls (61 500 of them failing), 20 600 `symlinkat`, 17 400 `flock` and 17 500 `fcntl` (SQLite locks), 11 900 `readlink`.
+
+Two things were fixed, both measured on the dev box before and after, with the two binaries interleaved:
+
+- **The marker scan.** `file_has_any` copied every byte of every 64 KB chunk into a vector and compared one byte at a time: 285 MB/s, 398 ms for the 114 MB of the store entries of a `git` install. It now searches the chunk with `std.bytes.find` and copies only the bytes at a chunk seam: 45 ms. Tests: a marker cut by the seam at every offset, for both markers (two mutations of the seam arithmetic fail them).
+- **One `make_dir_all` per link.** `apply_links` asked the disk about the parent directory of every link; it now remembers the directories it made (`make_symlink_in`). `stat` calls in the warm install fell from 96 700 to 44 800.
+
+Warm keg stage of `git` on the dev box: 740 ms before, 640 ms after (6 runs each, ranges 713 to 795 and 636 to 648).
+
+**Tried and dropped.** Looking up the owner of all links of a keg with one `IN (...)` query instead of one query per link: it cut `fcntl` and `flock` from 17 000 to 150, and the keg stage got **slower** (900 ms against 740, and 1 900 ms with a one-parameter `IN`). `[INFERENCE]` `bsqlite` keeps prepared statements by their text, so a constant `WHERE link_path = ?` is prepared once and a statement built per call is prepared every time (a 500-parameter one took 100 ms in a scratch test). The syscall counts were not the cost.
+
+**On the CI runner** (run 52377877474, 7 alternated rounds; this branch against `main`, which has steps 1 and 2): keg stage of `wget` 1 413 ms against 1 506, of `git` 1 559 against 1 687; total `wget` 2 668 (2 591-2 700) against 2 877 (2 486-3 091), `git` 3 377 (2 817-5 069) against 2 993 (2 890-3 364). **Inside the noise: step 3 is worth 6 to 8 % of the keg stage, about 3 % of an install.** The same run, for the comparison: nanobrew 4 069 and 4 397 on `wget` and `git`, zerobrew 7 089 and 8 282, Homebrew 39 066 and 74 383; decant stays ahead of both.
+
+What is left in the keg stage is spread out (hard links, symlinks, the ledger), with no hotspot like the scan was. The next lever is doing it in parallel: `clone_tree` per directory, and the symlinks of a link plan, with the ledger still written by one task. On a 2-CPU runner that is at most 2 times on a stage of 1.4 s.
