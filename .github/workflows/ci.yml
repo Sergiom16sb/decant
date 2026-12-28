@@ -203,3 +203,37 @@ jobs:
           done
           # raw throughput of the disk: 120 MB written and flushed once
           dd if=/dev/zero of="$HOME/fsb/big" bs=1M count=120 conv=fsync 2>&1 | tail -1
+
+  trace:
+    # Only when the commit message contains [trace]: which system calls does a cold `git` install spend its
+    # time in, on the runner? Used to find out what the fsync cost is made of.
+    if: contains(github.event.head_commit.message, '[trace]')
+    name: trace (x86_64)
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+      - name: Fetch dependencies and build decant
+        run: |
+          (cd app && blood pkg fetch)
+          (cd app/cli && blood build -o "$RUNNER_TEMP/decant")
+      - name: strace
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq strace
+          rm -rf /tmp/dt
+          # warm the formula cache and DNS once, then trace a second cold-store install
+          "$RUNNER_TEMP/decant" --prefix /tmp/dt install tree >/dev/null 2>&1
+          rm -rf /tmp/dt/store /tmp/dt/Cellar
+          strace -f -c -S time -o /tmp/strace.txt "$RUNNER_TEMP/decant" --prefix /tmp/dt install git 2>&1 | tail -3
+          head -25 /tmp/strace.txt
+          echo "--- sync calls"
+          rm -rf /tmp/dt
+          strace -f -T -e trace=fsync,fdatasync,sync_file_range,syncfs,sync -o /tmp/sync.txt "$RUNNER_TEMP/decant" --prefix /tmp/dt install git >/dev/null 2>&1
+          wc -l < /tmp/sync.txt
+          awk -F'<' '/<[0-9.]+>$/ { gsub(">","",$NF); s += $NF; n++; if ($NF > m) m = $NF } END { printf "calls %d, total %.3f s, mean %.3f ms, max %.3f ms\n", n, s, 1000*s/n, 1000*m }' /tmp/sync.txt
+          grep -c "fsync(" /tmp/sync.txt; df -T /tmp | tail -1
