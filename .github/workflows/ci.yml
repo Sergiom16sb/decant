@@ -114,3 +114,46 @@ jobs:
         run: blood build -o "$RUNNER_TEMP/decant"
       - name: Sample
         run: .github/sample.sh "$RUNNER_TEMP/decant" 100 20261228
+
+  bench:
+    # Only when the commit message contains [bench]. One runner, so the numbers compare with each other
+    # and with nothing else: a shared 4-core machine has noisy neighbours and a fast network.
+    if: contains(github.event.head_commit.message, '[bench]')
+    name: bench (x86_64)
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: Install zerobrew 0.4.2 and nanobrew 0.1.216 (SHA-256 checked)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$HOME/.local/bin/zb" https://github.com/zerobrewhq/zerobrew/releases/download/v0.4.2/zb-linux-x64
+          echo "a70770ec75e124b43b91e90828d1e60c03a6361c47f5a35ed2ad3eb1051fb014  $HOME/.local/bin/zb" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/zb"
+          curl -fsSL -o "$RUNNER_TEMP/nb.tar.gz" https://github.com/justrach/nanobrew/releases/download/v0.1.216/nb-x86_64-linux.tar.gz
+          echo "8a924b8f4f754fafc5e8f6f514426d615c87705579be24cc25b531c78bead12f  $RUNNER_TEMP/nb.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nb.tar.gz" -C "$HOME/.local/bin" nb
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sudo mkdir -p /opt/nanobrew && sudo chown -R "$USER" /opt/nanobrew
+          "$HOME/.local/bin/nb" init || true
+          /home/linuxbrew/.linuxbrew/bin/brew --version | head -1
+          "$HOME/.local/bin/zb" --version
+      - name: Bench
+        run: .github/bench.sh "$RUNNER_TEMP/decant" 3 "tree jq wget git"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench
+          path: /tmp/bench
+          retention-days: 30

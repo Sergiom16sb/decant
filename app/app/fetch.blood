@@ -12,21 +12,36 @@ pub enum FetchError {
 
 fn fio(e: std.sys.IoError) -> FetchError { FetchError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } }
 
+/// Where the time of an install went, in nanoseconds of the monotonic clock. `download` includes the
+/// request, `extract` the archive checks and the write into the store; `keg` is materialising, linking and
+/// the state file.
+@derive(Eq, Show, Copy)
+pub struct Phases { plan: u64, download: u64, verify: u64, extract: u64, keg: u64 }
+
+pub fn Phases.zero() -> Phases { Phases { plan: 0, download: 0, verify: 0, extract: 0, keg: 0 } }
+
 /// Make sure `store/<digest>` exists for `step` and return the digest.
-pub fn fetch_step(prefix: str, step: decant.core.Step) -> decant.core.Digest64 needs { decant.core.Registry, std.sys.Fs } fails { FetchError } {
+pub fn fetch_step(prefix: str, step: decant.core.Step, mut ph: Phases) -> decant.core.Digest64 needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { FetchError } {
     let store = decant.store.Store.at(prefix)
     let digest = step.file.sha256.clone()
     if try { store.has(digest)? } catch { e => { fail fio(e) } } { return digest }
     let tmp = try { store.new_tmp()? } catch { e => { fail fio(e) } }
-    let out = try { download_and_publish(store, tmp, step, digest)? } catch { e => { decant.store.remove_quiet(tmp); fail e } }
+    let out = try { download_and_publish(store, tmp, step, digest, mut ph)? } catch { e => { decant.store.remove_quiet(tmp); fail e } }
     decant.store.remove_quiet(tmp)
     out
 }
 
-fn download_and_publish(store: decant.store.Store, tmp: str, step: decant.core.Step, digest: decant.core.Digest64) -> decant.core.Digest64 needs { decant.core.Registry, std.sys.Fs } fails { FetchError } {
+fn download_and_publish(store: decant.store.Store, tmp: str, step: decant.core.Step, digest: decant.core.Digest64, mut ph: Phases) -> decant.core.Digest64 needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { FetchError } {
     let blob = "${tmp}/blob"
+    let t0 = std.sys.Clock.now()
     let _ = try { decant.core.Registry.download(step.formula, step.file, blob)? } catch { e => { fail FetchError.Net { why: e } } }
+    let t1 = std.sys.Clock.now()
     let verified = try { decant.store.verify_blob(blob, digest)? } catch { e => { fail FetchError.Store { why: e } } }
+    let t2 = std.sys.Clock.now()
     let _ = try { decant.store.ingest(store, verified, step.formula.name, step.formula.version, decant.store.Limits.standard())? } catch { e => { fail FetchError.Store { why: e } } }
+    let t3 = std.sys.Clock.now()
+    ph.download = ph.download + (t1 - t0)
+    ph.verify = ph.verify + (t2 - t1)
+    ph.extract = ph.extract + (t3 - t2)
     digest.clone()
 }
