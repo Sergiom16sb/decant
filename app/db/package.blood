@@ -1,0 +1,11 @@
+Package {
+    name: "decant.db"
+    version: "0.0.1"
+    // bsqlite asks for these three; `blood pkg add` refused anything narrower. `.Stdio` in a database
+    // engine is wider than decant needs (docs/PROBLEMS.md P14).
+    caps: [.Fs, .Clock, .Stdio]
+    deps: [
+        Dep { name: "decant.core", source: .Path { path: "../core" } }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

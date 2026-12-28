@@ -19,6 +19,8 @@ Status: `open` (no workaround), `worked around`, `upstream` (reported or reporta
 | P11 | K0 | `pkg/http` requires the `.Process` capability | the one package that holds `.Net` also holds `.Process`; the "no network package can spawn" argument is weaker (ADR-0003) | open |
 | P12 | K0 | TLS rejection could only be shown against a local self-signed server, not against public bad-certificate hosts | S07 evidence is thinner than wanted | open |
 | P13 | all | The Blood cache is large and lives in `~/.cache/blood` | 8.8 GB on this machine: `v1` 7.3 GB, `objs` 1.3 GB (5 707 object files), `k2-std` 248 MB | open |
+| P14 | K3 | `bsqlite` (the SQLite engine in Blood) needs `.Fs`, `.Clock` and `.Stdio`; `blood pkg add` refuses a narrower `caps`, and asks for authority approval (`--caps Clock,Fs,Stdio`) | `decant.db` holds `.Stdio`, wider than a state database needs | open |
+| P15 | K3 | `blood pkg add`, `pkg lock` and the first `check` after a new dependency are slow: `pkg add bsqlite` 87 s wall for 2 s of CPU, `pkg lock` plus `check` 102 s, the first `check` with bsqlite 34 s of CPU (the engine compiles with the package) | a new dependency costs minutes of waiting, see P1 | open |
 
 ## P1: build time depends on the disk
 

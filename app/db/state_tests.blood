@@ -1,0 +1,108 @@
+namespace decant.db
+
+test "a new state file gets schema version 1, and opening it again changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let v1 = open_version()?
+        let v2 = open_version()?
+        assert v1 == SCHEMA_VERSION
+        assert v2 == SCHEMA_VERSION
+    }
+}
+
+test "S11: a file that is not a database, or is newer than this build, is refused and left as it was" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/d")?
+        let junk = std.bytes.of_str("this is not an sqlite file at all, it is long enough to look like a header....")
+        std.sys.Fs.write(DBPATH, junk)?
+        assert match open_outcome(DBPATH) { .Err(_) => true, .Ok(_) => false }
+        assert std.sys.Fs.read(DBPATH)? == junk
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        force_version("99")?
+        let before = std.sys.Fs.read(DBPATH)?
+        let refused = open_outcome(DBPATH)
+        assert failure_of(refused) == .Some(DbError.TooNew { found: 99, supported: SCHEMA_VERSION })
+        assert std.sys.Fs.read(DBPATH)? == before
+    }
+}
+
+test "a keg round-trips with its dependencies, and dependents are found" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let id = add_keg(mut db, nm("wget")?, ver("1.25.0_1")?, dg("b")?, decant.core.Reason.Direct, decant.core.KegState.Linked, 100, [nm("openssl@3")?, nm("libidn2")?])?
+        let k = keg_by_id(mut db, id)?
+        assert k == .Some(decant.core.Keg { id, name: nm("wget")?, version: ver("1.25.0_1")?, store: dg("b")?, reason: decant.core.Reason.Direct, state: decant.core.KegState.Linked })
+        assert dependents_of(mut db, nm("openssl@3")?)?.len() == 1
+        assert dependents_of(mut db, nm("zlib")?)?.len() == 0
+        assert kegs_named(mut db, nm("wget")?)?.len() == 1
+        assert all_kegs(mut db)?.len() == 1
+    }
+}
+
+test "at most one linked keg per name; an unlinked one beside it is fine" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        assert failure_of(try_keg(mut db, "a", "1", decant.core.KegState.Linked)?) == .None
+        assert failure_of(try_keg(mut db, "a", "2", decant.core.KegState.Linked)?) == .Some(DbError.Constraint)
+        assert failure_of(try_keg(mut db, "a", "2", decant.core.KegState.Unlinked)?) == .None
+        assert failure_of(try_keg(mut db, "a", "2", decant.core.KegState.Unlinked)?) == .Some(DbError.Constraint)
+        assert failure_of(try_keg(mut db, "b", "1", decant.core.KegState.Linked)?) == .None
+    }
+}
+
+test "the ledger: owner lookup, one owner per path, cascade on remove, foreign key enforced" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let a = add_keg(mut db, nm("a")?, ver("1")?, dg("a")?, decant.core.Reason.Direct, decant.core.KegState.Linked, 1, [])?
+        let b = add_keg(mut db, nm("b")?, ver("1")?, dg("b")?, decant.core.Reason.Direct, decant.core.KegState.Linked, 1, [])?
+        add_link(mut db, a, "bin/a", "../Cellar/a/1/bin/a")?
+        assert link_owner(mut db, "bin/a")? == .Some(a)
+        assert link_owner(mut db, "bin/none")? == .None
+        let dup: Result<i64, DbError> = try { add_link(mut db, b, "bin/a", "x")?; .Ok(1) } catch { e => .Err(e) }
+        assert failure_of(dup) == .Some(DbError.Constraint)
+        let orphan: Result<i64, DbError> = try { add_link(mut db, 999, "bin/z", "x")?; .Ok(1) } catch { e => .Err(e) }
+        assert failure_of(orphan) == .Some(DbError.Constraint)
+        assert links_of(mut db, a)? == [decant.core.LinkRow { path: "bin/a", target: "../Cellar/a/1/bin/a" }]
+        remove_keg(mut db, a)?
+        assert links_of(mut db, a)?.len() == 0
+        assert link_owner(mut db, "bin/a")? == .None
+        assert all_link_paths(mut db)?.len() == 0
+    }
+}
+
+test "a transaction that fails leaves no keg and no link" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let r: Result<i64, bsqlite.Error> = try {
+            .Ok(db.transaction(|mut d| {
+                let _ = d.exec_params("INSERT INTO kegs(name, version, store_sha256, reason, state, installed_at) VALUES ('a','1','x','direct','linked',1)", [])?
+                let _ = d.exec("INSERT INTO nope VALUES (1)")?
+                0
+            })?)
+        } catch { e => .Err(e) }
+        assert match r { .Err(_) => true, .Ok(_) => false }
+        assert all_kegs(mut db)?.len() == 0
+    }
+}
+
+test "S11: a value that decant would never write is Corrupt, and quotes in a path are only data" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let _ = db.exec("INSERT INTO kegs(name, version, store_sha256, reason, state, installed_at) VALUES ('../x','1','x','direct','linked',1)")?
+        let r: Result<i64, DbError> = try { .Ok(all_kegs(mut db)?.len().to_i64()) } catch { e => .Err(e) }
+        assert failure_of(r) == .Some(DbError.Corrupt { what: "keg name" })
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let k = add_keg(mut db, nm("a")?, ver("1")?, dg("a")?, decant.core.Reason.Direct, decant.core.KegState.Linked, 1, [])?
+        add_link(mut db, k, "bin/a'; DROP TABLE kegs; --", "t")?
+        assert link_owner(mut db, "bin/a'; DROP TABLE kegs; --")? == .Some(k)
+        assert all_kegs(mut db)?.len() == 1
+    }
+}

@@ -1,0 +1,50 @@
+namespace decant.db
+
+// The schema and its migrations (docs/ARCHITECTURE.md section 6, ADR-0007). Each migration is a list
+// of single statements run in one transaction together with the version bump, so a crash leaves
+// the old version or the new one. A file with a higher version is refused, never touched.
+
+pub const SCHEMA_VERSION: i64 = 1
+
+fn migration_1() -> Vec<str> {
+    [
+        "CREATE TABLE kegs(id INTEGER PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL, store_sha256 TEXT NOT NULL, reason TEXT NOT NULL CHECK(reason IN ('direct','dependency')), state TEXT NOT NULL CHECK(state IN ('linked','unlinked')), installed_at INTEGER NOT NULL, UNIQUE(name, version))",
+        "CREATE UNIQUE INDEX one_linked ON kegs(name) WHERE state = 'linked'",
+        "CREATE TABLE deps(keg_id INTEGER NOT NULL REFERENCES kegs(id) ON DELETE CASCADE, dep_name TEXT NOT NULL, PRIMARY KEY(keg_id, dep_name))",
+        "CREATE TABLE links(id INTEGER PRIMARY KEY, keg_id INTEGER NOT NULL REFERENCES kegs(id) ON DELETE CASCADE, link_path TEXT NOT NULL UNIQUE, target TEXT NOT NULL)",
+    ]
+}
+
+fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Text(std.bytes.of_str(s)) }
+
+fn stored_version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { DbError } {
+    let rs = db.query("SELECT value FROM meta WHERE key = 'schema_version'") catch { e => { fail sql_error(e) } }
+    if rs.len() == 0 { return 0 }
+    let raw = cell_text(rs, 0, 0)?
+    std.num.parse_i64(raw) catch { e => { fail DbError.Corrupt { what: "schema_version is not a number" } } }
+}
+
+/// Create or upgrade the schema. Safe to call on every start.
+pub fn migrate(mut db: bsqlite.Database) needs { std.sys.Fs } fails { DbError } {
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)") catch { e => { fail sql_error(e) } }
+    let have = stored_version(mut db)?
+    if have > SCHEMA_VERSION { fail DbError.TooNew { found: have, supported: SCHEMA_VERSION } }
+    if have < 1 {
+        db.transaction(|mut d| {
+            for stmt in migration_1() { let _ = d.exec(stmt)? }
+            let _ = d.exec_params("DELETE FROM meta WHERE key = 'schema_version'", [])?
+            let _ = d.exec_params("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", [text("1")])?
+        }) catch { e => { fail sql_error(e) } }
+    }
+}
+
+/// Open the state file for writing, with foreign keys on, and bring the schema up to date. A file
+/// that is not a database, or is newer than this build, is an error and is left as it was.
+pub fn open_state(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { DbError } {
+    let db = bsqlite.Database.open_rw(path) catch { e => { fail sql_error(e) } }
+    errdefer db.close()
+    let _ = db.exec("PRAGMA foreign_keys = ON") catch { e => { fail sql_error(e) } }
+    db.set_busy_timeout(std.time.seconds(5))
+    migrate(mut db)?
+    db
+}

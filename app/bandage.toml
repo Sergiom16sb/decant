@@ -7,15 +7,15 @@
 # entry = ["app.plugins.*"]
 
 # Packages with users outside the workspace: their public items are never `unused-export`.
-# decant.core is consumed by decant.app from K4 on; until then only its tests call most of it.
-public_packages = ["decant.core"]
+# decant.core and decant.db are consumed by decant.store and decant.app (K4); until then only their tests call most of them.
+public_packages = ["decant.core", "decant.db"]
 
 # Dependencies to keep though nothing here uses them.
 # ignore_dependencies = ["tls"]
 
 # Namespaces from the top down. Each may use only the ones after it.
-# The store may use the core, never the other way round (docs/ARCHITECTURE.md section 2).
-layers = ["decant.store", "decant.core"]
+# store may use db and core, db may use core, never the other way round (docs/ARCHITECTURE.md section 2).
+layers = ["decant.store", "decant.db", "decant.core"]
 
 # "error" fails the run, "warn" is only reported, "off" is not looked for.
 [rules]

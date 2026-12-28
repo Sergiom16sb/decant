@@ -1,0 +1,31 @@
+namespace decant.core
+
+// The installed state as the rest of decant sees it. Plain data: the database package fills these
+// in from rows (validating every field again, docs/SECURITY.md S11) and the store package acts on
+// them.
+
+@derive(Eq, Show, Copy)
+pub enum Reason { Direct, Dependency }
+
+@derive(Eq, Show, Copy)
+pub enum KegState { Linked, Unlinked }
+
+/// One installed version of a formula. `store` is the digest of the store entry it was built from.
+@derive(Eq, Show)
+pub struct Keg {
+    id: i64,
+    name: ValidName,
+    version: PkgVersion,
+    store: Digest64,
+    reason: Reason,
+    state: KegState,
+}
+
+pub fn Reason.text(r: Reason) -> str { match r { .Direct => "direct", .Dependency => "dependency" } }
+pub fn Reason.parse(s: str) -> Option<Reason> { if s == "direct" { .Some(Reason.Direct) } else if s == "dependency" { .Some(Reason.Dependency) } else { .None } }
+pub fn KegState.text(s: KegState) -> str { match s { .Linked => "linked", .Unlinked => "unlinked" } }
+pub fn KegState.parse(s: str) -> Option<KegState> { if s == "linked" { .Some(KegState.Linked) } else if s == "unlinked" { .Some(KegState.Unlinked) } else { .None } }
+
+/// A symlink the ledger says decant made: `path` relative to the prefix, `target` the link text.
+@derive(Eq, Show)
+pub struct LinkRow { path: str, target: str }

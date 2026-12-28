@@ -1,0 +1,19 @@
+namespace decant.db
+
+@derive(Eq, Show)
+pub enum DbError {
+    /// The engine refused: syntax, a constraint (one linked keg per name, a duplicate link path), IO.
+    Sql { what: str },
+    Constraint,
+    /// The file is newer than this decant: refuse to touch it (ADR-0007).
+    TooNew { found: i64, supported: i64 },
+    /// A row holds a value decant would never have written. Nothing is repaired silently.
+    Corrupt { what: str },
+}
+
+fn sql_error(e: bsqlite.Error) -> DbError {
+    match e {
+        bsqlite.Error.Constraint => DbError.Constraint,
+        _ => DbError.Sql { what: bsqlite.error_text(e) },
+    }
+}
