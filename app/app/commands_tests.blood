@@ -303,12 +303,6 @@ test "install: a staged keg left by an interrupted install is linked by the next
     }
 }
 
-fn install_at(root: str, names: Vec<str>) -> Result<InstallReport, UseError> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { decant.core.NameError, decant.core.PrefixError } {
-    let h = host()?
-    let r = roots(names)?
-    try { .Ok(install_formulae(root, h, r)?) } catch { e => .Err(e) }
-}
-
 fn install_held(root: str, h: decant.core.Host, r: Vec<decant.core.ValidName>) -> Option<Result<InstallReport, UseError>> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let held = decant.store.try_lock(root)?
     match held {
