@@ -239,3 +239,33 @@ jobs:
           wc -l < /tmp/sync.txt
           awk -F'<' '/<[0-9.]+>$/ { gsub(">","",$NF); s += $NF; n++; if ($NF > m) m = $NF } END { printf "calls %d, total %.3f s, mean %.3f ms, max %.3f ms\n", n, s, 1000*s/n, 1000*m }' /tmp/sync.txt
           grep -c "fsync(" /tmp/sync.txt; df -T /tmp | tail -1
+
+  mac:
+    # Only when the commit message contains [mac]: a macOS runner counts ten minutes for each minute on a
+    # private repository, so this is not run on every push. K6 (docs/PLAN.md): what builds and what passes
+    # on Apple silicon, with the same tests as Linux.
+    if: contains(github.event.head_commit.message, '[mac]')
+    name: mac (arm64)
+    needs: gate
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The machine
+        run: |
+          sw_vers
+          uname -m
+          df -h /tmp | tail -1
+      - name: Install Blood (SHA-256 checked)
+        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 -
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: check
+        working-directory: app
+        run: blood check
+      - name: test
+        working-directory: app
+        run: blood test
