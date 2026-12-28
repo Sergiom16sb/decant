@@ -1,0 +1,186 @@
+namespace decant.core
+
+// A formula as decant needs it, built from the public API JSON (formulae.brew.sh). Every field is
+// untrusted network input: it is decoded into validated types here and nowhere else, so nothing
+// downstream sees a raw string that can reach a path or a URL (docs/SECURITY.md S01, S02, S08).
+// Only what a bottle client needs is read; build dependencies, casks, `requirements` and
+// `uses_from_macos` are ignored on purpose (docs/adr/0002).
+
+pub const MAX_JSON_DEPTH: u64 = 32
+pub const MAX_DEPS: u64 = 256
+pub const MAX_BOTTLE_FILES: u64 = 64
+pub const BLOB_ROOT: str = "https://ghcr.io/v2/homebrew/core/"
+
+@derive(Eq, Show)
+pub enum FormulaError {
+    BadJson,
+    Missing { field: str },
+    WrongType { field: str },
+    BadValue { field: str },
+    TooMany { field: str },
+    UrlMismatch { tag: str },
+}
+
+@derive(Eq, Show)
+pub struct Formula {
+    name: ValidName,
+    version: PkgVersion,
+    deps: Vec<ValidName>,
+    linux_deps: Vec<(BottleTag, Vec<ValidName>)>,
+    keg_only: bool,
+    post_install_defined: bool,
+    image: str,
+    files: Vec<BottleFile>,
+}
+
+fn opt_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let x = v.get(key) catch { std.NotFound { .. } => { return .None } }
+    .Some(x)
+}
+
+fn need(v: std.json.Value, key: str) -> Result<std.json.Value, FormulaError> {
+    let x = v.get(key) catch { e => { return .Err(FormulaError.Missing { field: key.clone() }) } }
+    .Ok(x)
+}
+
+fn need_str(v: std.json.Value, key: str) -> Result<str, FormulaError> {
+    let x = need(v, key)?
+    match x.as_str() { .Some(s) => .Ok(s), .None => .Err(FormulaError.WrongType { field: key.clone() }) }
+}
+
+fn opt_bool(v: std.json.Value, key: str) -> Result<bool, FormulaError> {
+    let x = v.get(key) catch { std.NotFound { .. } => { return .Ok(false) } }
+    if x.is_null() { return .Ok(false) }
+    match x.as_bool() { .Some(b) => .Ok(b), .None => .Err(FormulaError.WrongType { field: key.clone() }) }
+}
+
+fn opt_u64(v: std.json.Value, key: str) -> Result<u64, FormulaError> {
+    let x = v.get(key) catch { std.NotFound { .. } => { return .Ok(0) } }
+    if x.is_null() { return .Ok(0) }
+    match x.as_u64() { .Some(n) => .Ok(n), .None => .Err(FormulaError.WrongType { field: key.clone() }) }
+}
+
+fn names_of(list: std.json.Value, field: str) -> Result<Vec<ValidName>, FormulaError> {
+    if !list.is_array() { return .Err(FormulaError.WrongType { field: field.clone() }) }
+    if list.len() > MAX_DEPS { return .Err(FormulaError.TooMany { field: field.clone() }) }
+    let out: Vec<ValidName> = []
+    for i in 0..list.len() {
+        let item = list.at(i) catch { e => { return .Err(FormulaError.BadValue { field: field.clone() }) } }
+        let s = match item.as_str() { .Some(s) => s, .None => { return .Err(FormulaError.WrongType { field: field.clone() }) } }
+        match ValidName.parse(s) { .Ok(n) => out.push(n), .Err(e) => { return .Err(FormulaError.BadValue { field: field.clone() }) } }
+    }
+    .Ok(out)
+}
+
+/// The image name inside a GHCR blob URL, if the URL is exactly
+/// `https://ghcr.io/v2/homebrew/core/<image>/blobs/sha256:<digest>` for this digest.
+fn image_of(url: str, digest: Digest64) -> Option<str> {
+    let tail = "/blobs/sha256:${digest.hex()}"
+    if !url.starts_with(BLOB_ROOT) || !url.ends_with(tail) { return .None }
+    let end = url.len() - tail.len()
+    if end <= BLOB_ROOT.len() { return .None }
+    let image = url[BLOB_ROOT.len()..end].clone()
+    // The same charset as a formula name plus the slash GHCR uses where Homebrew has `@`.
+    for i in 0..image.len() {
+        let b = image.byte(i)
+        let ok = name_char_ok(b) || b == 47u8
+        if !ok { return .None }
+    }
+    for i in 0..image.len() - 1 { if image.byte(i) == 46u8 && image.byte(i + 1) == 46u8 { return .None } }
+    for i in 0..image.len() - 1 { if image.byte(i) == 47u8 && image.byte(i + 1) == 47u8 { return .None } }
+    if image.byte(0) == 47u8 || image.byte(image.len() - 1) == 47u8 || image.byte(0) == 45u8 { return .None }
+    .Some(image)
+}
+
+/// The URL of a bottle blob, built from validated parts only.
+pub fn Formula.blob_url(f: Formula, file: BottleFile) -> str { "${BLOB_ROOT}${f.image}/blobs/sha256:${file.sha256.hex()}" }
+
+fn decode_name(root: std.json.Value) -> Result<ValidName, FormulaError> {
+    let raw = need_str(root, "name")?
+    match ValidName.parse(raw) { .Ok(n) => .Ok(n), .Err(e) => .Err(FormulaError.BadValue { field: "name" }) }
+}
+
+fn decode_version(root: std.json.Value) -> Result<PkgVersion, FormulaError> {
+    let stable = need_str(need(root, "versions")?, "stable")?
+    let revision = opt_u64(root, "revision")?
+    match PkgVersion.with_revision(stable, revision) { .Ok(v) => .Ok(v), .Err(e) => .Err(FormulaError.BadValue { field: "versions.stable" }) }
+}
+
+/// One entry of `bottle.stable.files`, and the image name its URL points at.
+fn decode_entry(tag_name: str, entry: std.json.Value) -> Result<(BottleFile, str), FormulaError> {
+    let tag = match BottleTag.parse(tag_name) { .Ok(t) => t, .Err(e) => { return .Err(FormulaError.BadValue { field: "bottle.stable.files" }) } }
+    let sha = match Digest64.parse(need_str(entry, "sha256")?) { .Ok(d) => d, .Err(e) => { return .Err(FormulaError.BadValue { field: "sha256" }) } }
+    let cellar_text = match opt_field(entry, "cellar") {
+        .Some(c) => match c.as_str() { .Some(s) => s, .None => { return .Err(FormulaError.WrongType { field: "cellar" }) } },
+        .None => ":any_skip_relocation",
+    }
+    let cellar = match Cellar.parse(cellar_text) { .Ok(c) => c, .Err(e) => { return .Err(FormulaError.BadValue { field: "cellar" }) } }
+    let image = match image_of(need_str(entry, "url")?, sha) { .Some(x) => x, .None => { return .Err(FormulaError.UrlMismatch { tag: tag_name.clone() }) } }
+    .Ok((BottleFile { tag, sha256: sha, cellar }, image))
+}
+
+/// All files of `bottle.stable`, which must share one image. An absent bottle gives no files.
+fn decode_files(root: std.json.Value) -> Result<(str, Vec<BottleFile>), FormulaError> {
+    let files: Vec<BottleFile> = []
+    let image = ""
+    let stable = match bottle_stable(root) { .Some(b) => b, .None => { return .Ok((image, files)) } }
+    match need(stable, "files")? {
+        std.json.Value.Object { keys, values } => {
+            if keys.len() > MAX_BOTTLE_FILES { return .Err(FormulaError.TooMany { field: "bottle.stable.files" }) }
+            for i in 0..keys.len() {
+                let got = decode_entry(keys[i].clone(), values[i].clone())?
+                if image.len() == 0 { image = got.1.clone() }
+                if image != got.1 { return .Err(FormulaError.UrlMismatch { tag: keys[i].clone() }) }
+                files.push(got.0)
+            }
+        },
+        _ => { return .Err(FormulaError.WrongType { field: "bottle.stable.files" }) },
+    }
+    .Ok((image, files))
+}
+
+pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
+    let root = std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), MAX_JSON_DEPTH) catch { std.json.Bad { .. } => { return .Err(FormulaError.BadJson) } }
+    if !root.is_object() { return .Err(FormulaError.WrongType { field: "root" }) }
+    let name = decode_name(root)?
+    let version = decode_version(root)?
+    let deps: Vec<ValidName> = match opt_field(root, "dependencies") { .Some(l) => names_of(l, "dependencies")?, .None => [] }
+    let keg_only = opt_bool(root, "keg_only")?
+    let post_install_defined = opt_bool(root, "post_install_defined")?
+    let linux_deps = linux_variations(root)?
+    let got = decode_files(root)?
+    .Ok(Formula { name, version, deps, linux_deps, keg_only, post_install_defined, image: got.0, files: got.1 })
+}
+
+fn bottle_stable(root: std.json.Value) -> Option<std.json.Value> {
+    let b = root.get("bottle") catch { std.NotFound { .. } => { return .None } }
+    if b.is_null() { return .None }
+    let s = b.get("stable") catch { std.NotFound { .. } => { return .None } }
+    if s.is_null() { return .None }
+    .Some(s)
+}
+
+/// `variations.<tag>.dependencies` replaces `dependencies` on that platform (REFERENCES R01).
+fn linux_variations(root: std.json.Value) -> Result<Vec<(BottleTag, Vec<ValidName>)>, FormulaError> {
+    let out: Vec<(BottleTag, Vec<ValidName>)> = []
+    let vars = root.get("variations") catch { std.NotFound { .. } => { return .Ok(out) } }
+    match vars {
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                let tag = match BottleTag.parse(keys[i].clone()) { .Ok(t) => t, .Err(e) => { continue } }
+                let deps = values[i].get("dependencies") catch { std.NotFound { .. } => { continue } }
+                out.push((tag, names_of(deps, "variations.dependencies")?))
+            }
+        },
+        _ => {},
+    }
+    .Ok(out)
+}
+
+/// The runtime dependencies for a host: the platform's variation when there is one.
+pub fn Formula.deps_for(f: Formula, host: Host) -> Vec<ValidName> {
+    for t in host.tags {
+        for v in f.linux_deps { if v.0 == t { return v.1.clone() } }
+    }
+    f.deps.clone()
+}

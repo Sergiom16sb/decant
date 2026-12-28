@@ -1,0 +1,57 @@
+namespace decant.core
+
+// Builders for tests only. They live in a `*_tests.blood` file so production code does not carry them.
+
+fn t(s: str) -> BottleTag fails { TagError } { BottleTag.parse(s)? }
+
+fn d(c: str) -> Digest64 fails { DigestError } { Digest64.parse(std.text.repeat(c, 64))? }
+
+fn nm(s: str) -> ValidName fails { NameError } { ValidName.parse(s)? }
+
+fn pf(s: str) -> Prefix fails { PrefixError } { Prefix.parse(s, .AllowLong)? }
+
+fn bf(tag: str, c: str, cellar: Cellar) -> BottleFile fails { TagError, DigestError } {
+    BottleFile { tag: t(tag)?, sha256: d(c)?, cellar: cellar.clone() }
+}
+
+fn host_of(tags: Vec<str>, prefix: str, relocator: Relocator) -> Host fails { TagError, PrefixError } {
+    let ts: Vec<BottleTag> = []
+    for s in tags { ts.push(t(s)?) }
+    Host { tags: ts, prefix: pf(prefix)?, relocator }
+}
+
+/// The tag name `select_bottle` picks, or "none".
+fn pick(files: Vec<BottleFile>, host: Host) -> str {
+    match select_bottle(files, host) { .Some(f) => f.tag.name(), .None => "none" }
+}
+
+/// A formula with the given runtime dependencies and one `all` bottle with the given cellar.
+fn fm(name: str, deps: Vec<str>, cellar: Cellar) -> Formula fails { NameError, VersionError, TagError, DigestError } {
+    let ds: Vec<ValidName> = []
+    for x in deps { ds.push(nm(x)?) }
+    let files: Vec<BottleFile> = [bf("all", "a", cellar)?]
+    Formula { name: nm(name)?, version: PkgVersion.parse("1.0")?, deps: ds, linux_deps: [], keg_only: false, post_install_defined: false, image: name.clone(), files }
+}
+
+fn catalog_of(fs: Vec<Formula>) -> Map<str, Formula> {
+    let m: Map<str, Formula> = Map.new()
+    for f in fs { m.insert(f.name.token(), f.clone()) }
+    m
+}
+
+fn no_installed() -> Set<str> { Set.new() }
+
+fn text_host() -> Host fails { TagError, PrefixError } { host_of(["x86_64_linux", "all"], "/tmp/dt", .TextOnly)? }
+
+fn tokens_of(v: Vec<ValidName>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in v { out.push(n.token()) }
+    out
+}
+
+/// A formula whose only bottle has the given tag and cellar.
+fn fm_tag(name: str, deps: Vec<str>, tag: str, cellar: Cellar) -> Formula fails { NameError, VersionError, TagError, DigestError } {
+    let f = fm(name, deps, cellar)?
+    let files: Vec<BottleFile> = [bf(tag, "b", cellar)?]
+    Formula { name: f.name.clone(), version: f.version.clone(), deps: f.deps.clone(), linux_deps: [], keg_only: false, post_install_defined: false, image: f.image.clone(), files }
+}

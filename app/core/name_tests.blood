@@ -1,0 +1,41 @@
+namespace decant.core
+
+test "plain names and the core tap form are accepted" {
+    assert ValidName.parse("jq") is .Ok(_)
+    assert ValidName.parse("python@3.12") is .Ok(_)
+    assert ValidName.parse("c++") is .Ok(_)
+    let n = ValidName.parse("homebrew/core/wget")?
+    assert n.token() == "wget"
+}
+
+test "empty, long, leading dash and odd characters are refused" {
+    assert ValidName.parse("") == .Err(NameError.Empty)
+    assert ValidName.parse("-rf") == .Err(NameError.LeadingDash)
+    assert ValidName.parse("a b") == .Err(NameError.BadChar)
+    assert ValidName.parse("Jq") == .Err(NameError.BadChar)
+    assert ValidName.parse("a\nb") == .Err(NameError.BadChar)
+    assert ValidName.parse("a;b") == .Err(NameError.BadChar)
+    assert ValidName.parse("é") == .Err(NameError.BadChar)
+    let long = std.text.repeat("a", 129)
+    assert ValidName.parse(long) == .Err(NameError.TooLong)
+    assert ValidName.parse(std.text.repeat("a", 128)) is .Ok(_)
+}
+
+test "traversal shapes are refused" {
+    assert ValidName.parse("..") == .Err(NameError.DotSegment)
+    assert ValidName.parse(".") == .Err(NameError.DotSegment)
+    assert ValidName.parse("a..b") == .Err(NameError.DotSegment)
+    assert ValidName.parse("../etc/passwd") == .Err(NameError.UnsupportedTap)
+    assert ValidName.parse("../etc") == .Err(NameError.BadShape)
+    assert ValidName.parse("../../etc") == .Err(NameError.UnsupportedTap)
+    assert ValidName.parse("homebrew/core/..") == .Err(NameError.DotSegment)
+    assert ValidName.parse("/etc/passwd") == .Err(NameError.UnsupportedTap)
+    assert ValidName.parse("/etc") == .Err(NameError.BadShape)
+}
+
+test "only the core tap is accepted, with exactly two slashes" {
+    assert ValidName.parse("user/tap/foo") == .Err(NameError.UnsupportedTap)
+    assert ValidName.parse("homebrew/core") == .Err(NameError.BadShape)
+    assert ValidName.parse("homebrew/core/a/b") == .Err(NameError.BadShape)
+    assert ValidName.parse("homebrew/core/") == .Err(NameError.Empty)
+}

@@ -1,0 +1,149 @@
+namespace decant.core
+
+// Package versions as Homebrew writes them: `versions.stable`, plus `_<revision>` when the
+// formula revision is not zero (REFERENCES R24). Homebrew versions are not semver (`2.12.3`,
+// `2024.12.25`, `1.0rc1`, `8.1p1`), so the order below is a documented approximation: numbers by
+// value, a pre-release word (`alpha`, `beta`, `pre`, `rc`, `dev`) before the bare version, any
+// other letters after it. Real-world coverage is checked against API data in K4 [INFERENCE].
+
+pub const MAX_VERSION_BYTES: u64 = 64
+
+@derive(Eq, Show, Copy)
+pub enum VersionError { Empty, TooLong, BadChar }
+
+@derive(Eq, Show, Copy)
+pub enum Order { Less, Equal, Greater }
+
+@derive(Eq, Show, Hash)
+pub struct PkgVersion { priv raw: str }
+
+pub fn PkgVersion.raw(v: PkgVersion) -> str { v.raw.clone() }
+
+fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+fn is_alpha(b: u8) -> bool { (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) }
+fn lower(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+pub fn PkgVersion.parse(s: str) -> Result<PkgVersion, VersionError> {
+    if s.len() == 0 { return .Err(VersionError.Empty) }
+    if s.len() > MAX_VERSION_BYTES { return .Err(VersionError.TooLong) }
+    if !is_digit(s.byte(0)) && !is_alpha(s.byte(0)) { return .Err(VersionError.BadChar) }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = is_digit(b) || is_alpha(b) || b == 46u8 || b == 95u8 || b == 43u8 || b == 126u8 || b == 45u8
+        if !ok { return .Err(VersionError.BadChar) }
+    }
+    .Ok(PkgVersion { raw: s.clone() })
+}
+
+/// `stable` for revision 0, `stable_N` otherwise: the name of the keg directory.
+pub fn PkgVersion.with_revision(stable: str, revision: u64) -> Result<PkgVersion, VersionError> {
+    if revision == 0 { PkgVersion.parse(stable) } else { PkgVersion.parse("${stable}_${revision}") }
+}
+
+@derive(Eq, Show, Copy)
+enum TokKind { Pre, Num, Patch }
+
+@derive(Eq, Show)
+struct Tok { kind: TokKind, text: str }
+
+fn pre_word(t: str) -> bool {
+    std.text.eq_ignore_ascii_case(t, "alpha") || std.text.eq_ignore_ascii_case(t, "beta") || std.text.eq_ignore_ascii_case(t, "pre")
+        || std.text.eq_ignore_ascii_case(t, "rc") || std.text.eq_ignore_ascii_case(t, "dev")
+}
+
+fn pre_rank(t: str) -> u8 {
+    if std.text.eq_ignore_ascii_case(t, "dev") { 0u8 }
+    else if std.text.eq_ignore_ascii_case(t, "alpha") { 1u8 }
+    else if std.text.eq_ignore_ascii_case(t, "beta") { 2u8 }
+    else if std.text.eq_ignore_ascii_case(t, "pre") { 3u8 }
+    else { 4u8 }
+}
+
+fn scan_digits(s: str, from: u64) -> u64 {
+    let j = from
+    loop { if j < s.len() && is_digit(s.byte(j)) { j = j + 1 } else { break } }
+    j
+}
+
+fn scan_letters(s: str, from: u64) -> u64 {
+    let j = from
+    loop { if j < s.len() && is_alpha(s.byte(j)) { j = j + 1 } else { break } }
+    j
+}
+
+/// A run of digits at `i` as a number token without leading zeros, and the index after it.
+fn number_token(s: str, i: u64) -> (Tok, u64) {
+    let j = scan_digits(s, i)
+    let k = i
+    loop { if k + 1 < j && s.byte(k) == 48u8 { k = k + 1 } else { break } }
+    (Tok { kind: .Num, text: s[k..j].clone() }, j)
+}
+
+/// A run of letters at `i` as a pre-release or patch word, and the index after it.
+fn word_token(s: str, i: u64) -> (Tok, u64) {
+    let j = scan_letters(s, i)
+    let word = s[i..j].clone()
+    (Tok { kind: if pre_word(word) { TokKind.Pre } else { TokKind.Patch }, text: word }, j)
+}
+
+fn tokens(s: str) -> Vec<Tok> {
+    let out: Vec<Tok> = []
+    let i: u64 = 0
+    loop {
+        if i >= s.len() { break }
+        let b = s.byte(i)
+        if is_digit(b) {
+            let r = number_token(s, i)
+            out.push(r.0)
+            i = r.1
+        } else if is_alpha(b) {
+            let r = word_token(s, i)
+            out.push(r.0)
+            i = r.1
+        } else { i = i + 1 }
+    }
+    out
+}
+
+fn rank(k: TokKind) -> u8 { match k { .Pre => 0u8, .Num => 2u8, .Patch => 3u8 } }
+
+fn cmp_u8(a: u8, b: u8) -> Order { if a < b { Order.Less } else if a > b { Order.Greater } else { Order.Equal } }
+
+fn cmp_ci(a: str, b: str) -> Order {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        let c = cmp_u8(lower(a.byte(i)), lower(b.byte(i)))
+        if c != Order.Equal { return c }
+    }
+    if a.len() < b.len() { Order.Less } else if a.len() > b.len() { Order.Greater } else { Order.Equal }
+}
+
+fn cmp_tok(a: Tok, b: Tok) -> Order {
+    let ra = rank(a.kind)
+    let rb = rank(b.kind)
+    if ra != rb { return cmp_u8(ra, rb) }
+    match a.kind {
+        .Num => {
+            // Both have no leading zeros: more digits is a bigger number, then compare digit by digit.
+            if a.text.len() != b.text.len() { return if a.text.len() < b.text.len() { Order.Less } else { Order.Greater } }
+            cmp_ci(a.text, b.text)
+        },
+        .Pre => cmp_u8(pre_rank(a.text), pre_rank(b.text)),
+        .Patch => cmp_ci(a.text, b.text),
+    }
+}
+
+/// The order of two versions. A missing token counts as the number 0, so `1.0` equals `1.0.0`,
+/// `1.0rc1` is before `1.0`, and `8.1p1` is after `8.1`.
+pub fn PkgVersion.compare(a: PkgVersion, b: PkgVersion) -> Order {
+    let ta = tokens(a.raw)
+    let tb = tokens(b.raw)
+    let n = if ta.len() > tb.len() { ta.len() } else { tb.len() }
+    for i in 0..n {
+        let x = if i < ta.len() { ta[i].clone() } else { Tok { kind: .Num, text: "0" } }
+        let y = if i < tb.len() { tb[i].clone() } else { Tok { kind: .Num, text: "0" } }
+        let c = cmp_tok(x, y)
+        if c != Order.Equal { return c }
+    }
+    Order.Equal
+}

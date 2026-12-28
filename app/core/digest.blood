@@ -1,0 +1,23 @@
+namespace decant.core
+
+// A SHA-256 digest as it appears in Homebrew metadata: exactly 64 lowercase hex digits. It names
+// store directories and blob files, so it is validated before it can be a path component
+// (docs/SECURITY.md S02).
+
+pub const DIGEST_HEX_LEN: u64 = 64
+
+@derive(Eq, Show, Copy)
+pub enum DigestError { BadLength, BadChar }
+
+@derive(Eq, Show, Hash)
+pub struct Digest64 { priv value: str }
+
+pub fn Digest64.hex(d: Digest64) -> str { d.value.clone() }
+
+fn hex_lower_ok(b: u8) -> bool { (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) }
+
+pub fn Digest64.parse(s: str) -> Result<Digest64, DigestError> {
+    if s.len() != DIGEST_HEX_LEN { return .Err(DigestError.BadLength) }
+    for i in 0..s.len() { if !hex_lower_ok(s.byte(i)) { return .Err(DigestError.BadChar) } }
+    .Ok(Digest64 { value: s.clone() })
+}

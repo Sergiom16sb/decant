@@ -49,3 +49,15 @@ Goal: answer 1, 2, 3 and 5 with the smallest throwaway program, in `/tmp/decant-
 7. Write down what failed and what had to be worked around, in `docs/K0-findings.md` (an evidence file per spike, with what ran and what failed).
 
 Network use: HTTPS GETs to two public hosts, anonymous, no credentials. No install, no writes outside `/tmp`.
+
+## What K1 showed (2026-12-28, Blood 0.0.25)
+
+Written while building `app/core/`; each line was met as a compiler or lint message, not read in the guide.
+
+- A refined `str` cannot be checked with `.check`; only `u64` and similar numerics can. Names, digests, tags and prefixes are therefore structs with a `priv` field and a validating constructor (ADR-0013).
+- `Value.get` and `Vec.remove`/`pop` use `fails { NotFound }`, not `Result`; a missing JSON field is an `Option` helper that names `std.NotFound { .. }` in its `catch`. A catch-all arm is a lint warning (`silent_catch`); in test closures a `dbg(...)` in the arm satisfies it.
+- `std.json.decode_value_bytes(bytes, depth)` caps nesting; a 100-deep array in a formula is refused as `BadJson` (test in `formula_tests.blood`).
+- A deep or cyclic dependency graph is handled with an explicit stack, helper functions taking `mut` parameters, and `Vec.truncate`; the resolver has no recursion.
+- Comparing `Result<Vec<Step>, E>` with `==` needs `Eq` on every type inside, so `Formula` and `Step` derive it.
+- `blood lint` and `bandage` are part of the gate and changed the code: `needless_clone` on read-borrowed parameters (44 sites), `clone_in_loop`, and `high-complexity` (cognitive complexity over 25 split `Formula.from_json`, `resolve` and the tokenizer into small functions).
+- `verify.property` works for ordering laws (reflexive, antisymmetric, transitive) and for "resolver agrees with a reference cycle detector on random graphs"; a mutation that removes the cycle check fails it.

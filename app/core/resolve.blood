@@ -1,0 +1,91 @@
+namespace decant.core
+
+// Dependency resolution over a catalog of already fetched formulae. It is pure: the caller fetches
+// what `missing` names and calls again until nothing is missing, then `resolve` orders the graph.
+// Iterative on purpose, with named caps on depth and size and a cycle check, so a hostile or
+// broken graph ends in an error and never in a hang or a stack overflow (docs/SECURITY.md S14;
+// REFERENCES R04, nanobrew issue #23).
+
+pub const MAX_DEPTH: u64 = 64
+pub const MAX_NODES: u64 = 1024
+
+@derive(Eq, Show)
+pub enum ResolveError { Unknown { name: str }, Cycle { name: str }, TooDeep, TooManyNodes }
+
+struct Frame { name: ValidName, deps: Vec<ValidName>, next: u64 }
+
+/// Names reachable from `roots` that are not in `catalog` yet, in discovery order. Installed names
+/// and their dependencies are not looked at. The result is bounded by `MAX_NODES`.
+pub fn missing(roots: Vec<ValidName>, catalog: Map<str, Formula>, host: Host, installed: Set<str>) -> Vec<ValidName>
+    ensures { r => r.len() <= MAX_NODES }
+{
+    let out: Vec<ValidName> = []
+    let seen: Set<str> = Set.new()
+    let queue: Vec<ValidName> = roots.clone()
+    let at: u64 = 0
+    loop {
+        if at >= queue.len() || seen.len() >= MAX_NODES { break }
+        let n = queue[at].clone()
+        at = at + 1
+        let key = n.token()
+        if seen.contains(key.clone()) || installed.contains(key.clone()) { continue }
+        seen.insert(key.clone())
+        match catalog.lookup(key) {
+            .None => { out.push(n) },
+            .Some(f) => { for d in f.deps_for(host) { queue.push(d.clone()) } },
+        }
+    }
+    out
+}
+
+/// Push a formula on the stack and mark it as being visited.
+fn enter(n: ValidName, catalog: Map<str, Formula>, host: Host, mut state: Map<str, u8>, mut stack: Vec<Frame>) -> Result<(), ResolveError> {
+    let f = match catalog.lookup(n.token()) { .Some(f) => f, .None => { return .Err(ResolveError.Unknown { name: n.token() }) } }
+    if stack.len() >= MAX_DEPTH { return .Err(ResolveError.TooDeep) }
+    state.insert(n.token(), 1u8)
+    if state.len() > MAX_NODES { return .Err(ResolveError.TooManyNodes) }
+    stack.push(Frame { name: n.clone(), deps: f.deps_for(host), next: 0 })
+    .Ok(())
+}
+
+/// The top frame has no dependency left: it is done and goes to the order.
+fn leave(mut state: Map<str, u8>, mut stack: Vec<Frame>, mut order: Vec<ValidName>) {
+    let top = stack.len() - 1
+    let done = stack[top].name.clone()
+    stack.truncate(top)
+    state.insert(done.token(), 2u8)
+    order.push(done)
+}
+
+/// Look at the next dependency of the top frame: skip it, enter it, or fail.
+fn step(catalog: Map<str, Formula>, host: Host, installed: Set<str>, mut state: Map<str, u8>, mut stack: Vec<Frame>, mut order: Vec<ValidName>) -> Result<(), ResolveError> {
+    let top = stack.len() - 1
+    if stack[top].next >= stack[top].deps.len() {
+        leave(mut state, mut stack, mut order)
+        return .Ok(())
+    }
+    let child = stack[top].deps[stack[top].next].clone()
+    stack[top].next = stack[top].next + 1
+    if installed.contains(child.token()) { return .Ok(()) }
+    match state.lookup(child.token()) {
+        .Some(s) => { if s == 1u8 { .Err(ResolveError.Cycle { name: child.token() }) } else { .Ok(()) } },
+        .None => enter(child, catalog, host, mut state, mut stack),
+    }
+}
+
+/// A dependency order: every formula after all of its dependencies, each once, installed ones left
+/// out. Deterministic: roots in the given order, dependencies in the order the formula lists them.
+pub fn resolve(roots: Vec<ValidName>, catalog: Map<str, Formula>, host: Host, installed: Set<str>) -> Result<Vec<ValidName>, ResolveError> {
+    let order: Vec<ValidName> = []
+    let state: Map<str, u8> = Map.new()
+    for root in roots {
+        if installed.contains(root.token()) || state.contains(root.token()) { continue }
+        let stack: Vec<Frame> = []
+        enter(root, catalog, host, mut state, mut stack)?
+        loop {
+            if stack.len() == 0 { break }
+            step(catalog, host, installed, mut state, mut stack, mut order)?
+        }
+    }
+    .Ok(order)
+}

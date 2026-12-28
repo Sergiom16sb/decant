@@ -1,0 +1,82 @@
+namespace decant.core
+
+fn v(s: str) -> PkgVersion fails { VersionError } { PkgVersion.parse(s)? }
+
+fn cmp(a: str, b: str) -> Order fails { VersionError } { PkgVersion.compare(v(a)?, v(b)?) }
+
+test "numbers compare by value, not as text" {
+    assert cmp("2.12.3", "2.12.10")? == .Less
+    assert cmp("2.12.10", "2.12.3")? == .Greater
+    assert cmp("9", "10")? == .Less
+    assert cmp("2024.12.25", "2024.2.1")? == .Greater
+    assert cmp("1.0", "1.0")? == .Equal
+}
+
+test "a missing part counts as zero and leading zeros do not matter" {
+    assert cmp("1.0", "1.0.0")? == .Equal
+    assert cmp("1.0.1", "1.0")? == .Greater
+    assert cmp("1.01", "1.1")? == .Equal
+    assert cmp("1.0", "1.0.0.1")? == .Less
+}
+
+test "a pre-release word sorts before the bare version, a patch word after it" {
+    assert cmp("1.0rc1", "1.0")? == .Less
+    assert cmp("1.0-beta", "1.0-rc")? == .Less
+    assert cmp("1.0alpha", "1.0beta")? == .Less
+    assert cmp("8.1p1", "8.1")? == .Greater
+    assert cmp("1.0RC1", "1.0rc1")? == .Equal
+}
+
+test "the revision makes a keg directory name that sorts after the plain version" {
+    let a = PkgVersion.with_revision("2.12.3", 0)?
+    let b = PkgVersion.with_revision("2.12.3", 1)?
+    assert a.raw() == "2.12.3"
+    assert b.raw() == "2.12.3_1"
+    assert PkgVersion.compare(a, b) == .Less
+}
+
+test "malformed versions are refused" {
+    assert PkgVersion.parse("") == .Err(VersionError.Empty)
+    assert PkgVersion.parse("../1") == .Err(VersionError.BadChar)
+    assert PkgVersion.parse("1 0") == .Err(VersionError.BadChar)
+    assert PkgVersion.parse("-1") == .Err(VersionError.BadChar)
+    assert PkgVersion.parse("1/2") == .Err(VersionError.BadChar)
+    assert PkgVersion.parse(std.text.repeat("1", 65)) == .Err(VersionError.TooLong)
+}
+
+/// A random version made of 1 to 4 parts drawn from a small alphabet that exercises every token kind.
+fn random_version(mut t: std.Tape) -> str {
+    let parts = ["0", "1", "2", "10", "007", "rc1", "beta", "p1", "a", "99"]
+    let n = t.uint_span(1, 4)
+    let out = ""
+    for i in 0..n {
+        let p = parts[t.pick(10)]
+        out = if i == 0 { "${p}" } else { "${out}.${p}" }
+    }
+    out
+}
+
+fn flip(o: Order) -> Order { match o { .Less => Order.Greater, .Equal => Order.Equal, .Greater => Order.Less } }
+
+test "order is reflexive and antisymmetric on random versions" {
+    verify.property(seed: 11, trials: 400) { mut t =>
+        let a = random_version(mut t)
+        let b = random_version(mut t)
+        let ab = cmp(a, b) catch { e => { dbg("property setup failed"); return false } }
+        let ba = cmp(b, a) catch { e => { dbg("property setup failed"); return false } }
+        let aa = cmp(a, a) catch { e => { dbg("property setup failed"); return false } }
+        aa == Order.Equal && ab == flip(ba)
+    }
+}
+
+test "order is transitive on random versions" {
+    verify.property(seed: 12, trials: 400) { mut t =>
+        let a = random_version(mut t)
+        let b = random_version(mut t)
+        let c = random_version(mut t)
+        let ab = cmp(a, b) catch { e => { dbg("property setup failed"); return false } }
+        let bc = cmp(b, c) catch { e => { dbg("property setup failed"); return false } }
+        let ac = cmp(a, c) catch { e => { dbg("property setup failed"); return false } }
+        if ab == Order.Less && bc == Order.Less { ac == Order.Less } else { true }
+    }
+}

@@ -1,0 +1,112 @@
+namespace decant.core
+
+// Fixtures are trimmed copies of real records from formulae.brew.sh (read on 2026-12-28): `hello`
+// and `wget`. Mutations of them stand in for hostile or odd metadata.
+
+const HELLO: str = r#"{"name":"hello","full_name":"hello","versions":{"stable":"2.12.3"},"revision":0,"dependencies":[],"build_dependencies":["x"],"keg_only":false,"post_install_defined":false,"extra":{"ignored":[1,2,3]},"bottle":{"stable":{"rebuild":1,"root_url":"https://ghcr.io/v2/homebrew/core","files":{"arm64_sequoia":{"cellar":":any_skip_relocation","url":"https://ghcr.io/v2/homebrew/core/hello/blobs/sha256:78566829e680af4ececbe5b3aa596c06f9bd0c7b83172a50c4347510a0d8cf0a","sha256":"78566829e680af4ececbe5b3aa596c06f9bd0c7b83172a50c4347510a0d8cf0a"},"arm64_linux":{"cellar":"/home/linuxbrew/.linuxbrew/Cellar","url":"https://ghcr.io/v2/homebrew/core/hello/blobs/sha256:0557a40320fc342b63c4ebca125d81b8dc782576d619800506e00c4d6dffdf68","sha256":"0557a40320fc342b63c4ebca125d81b8dc782576d619800506e00c4d6dffdf68"},"x86_64_linux":{"cellar":"/home/linuxbrew/.linuxbrew/Cellar","url":"https://ghcr.io/v2/homebrew/core/hello/blobs/sha256:ab40f4006173c63e0d138bdd2b6634ee467f4685c2b130a3edaa712bfee0809a","sha256":"ab40f4006173c63e0d138bdd2b6634ee467f4685c2b130a3edaa712bfee0809a"}}}}}"#
+
+const WGET: str = r#"{"name":"wget","versions":{"stable":"1.25.0"},"revision":1,"dependencies":["libidn2","libpsl","openssl@4","gettext","libunistring"],"variations":{"arm64_linux":{"dependencies":["libidn2","libpsl","openssl@4","util-linux","zlib-ng-compat"]},"x86_64_linux":{"dependencies":["libidn2","libpsl","openssl@4","util-linux","zlib-ng-compat"]}},"bottle":{"stable":{"files":{"all":{"cellar":":any_skip_relocation","url":"https://ghcr.io/v2/homebrew/core/wget/blobs/sha256:1111111111111111111111111111111111111111111111111111111111111111","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}}}}}"#
+
+const X86: str = "ab40f4006173c63e0d138bdd2b6634ee467f4685c2b130a3edaa712bfee0809a"
+
+fn names(v: Vec<ValidName>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in v { out.push(n.token()) }
+    out
+}
+
+fn decode(text: str) -> Formula fails { FormulaError } { Formula.from_json(text)? }
+
+fn refusal(text: str) -> FormulaError {
+    match Formula.from_json(text) {
+        .Ok(_) => FormulaError.BadJson,
+        .Err(e) => e,
+    }
+}
+
+test "hello decodes: name, version, three bottles with their cellars and digests" {
+    let f = decode(HELLO)?
+    assert f.name.token() == "hello"
+    assert f.version.raw() == "2.12.3"
+    assert f.deps.len() == 0
+    assert f.keg_only == false
+    assert f.files.len() == 3
+    let h = host_of(["x86_64_linux", "all"], "/opt/decant", .TextAndBinary)?
+    let chosen = select_bottle(f.files, h)
+    match chosen {
+        .Some(file) => {
+            assert file.sha256.hex() == X86
+            assert file.cellar == Cellar.Pinned { path: "/home/linuxbrew/.linuxbrew/Cellar" }
+            assert f.blob_url(file) == "https://ghcr.io/v2/homebrew/core/hello/blobs/sha256:${X86}"
+        },
+        .None => { assert false },
+    }
+}
+
+test "a revision is part of the version, unknown fields are ignored" {
+    let f = decode(WGET)?
+    assert f.version.raw() == "1.25.0_1"
+    assert f.files.len() == 1
+    assert f.name.token() == "wget"
+}
+
+test "linux variations replace the dependencies on that platform only" {
+    let f = decode(WGET)?
+    let linux = host_of(["x86_64_linux", "all"], "/tmp/dt", .TextOnly)?
+    let mac = host_of(["arm64_sequoia", "all"], "/tmp/dt", .TextOnly)?
+    assert names(f.deps_for(linux)) == ["libidn2", "libpsl", "openssl@4", "util-linux", "zlib-ng-compat"]
+    assert names(f.deps_for(mac)) == ["libidn2", "libpsl", "openssl@4", "gettext", "libunistring"]
+}
+
+test "a formula without a bottle decodes with no files" {
+    let f = decode(r#"{"name":"nobottle","versions":{"stable":"1.0"}}"#)?
+    assert f.files.len() == 0
+}
+
+test "not JSON, the wrong root, and missing fields are refused" {
+    assert refusal("not json") == FormulaError.BadJson
+    assert refusal("") == FormulaError.BadJson
+    assert refusal("[1,2]") == FormulaError.WrongType { field: "root" }
+    assert refusal(r#"{"versions":{"stable":"1"}}"#) == FormulaError.Missing { field: "name" }
+    assert refusal(r#"{"name":"a"}"#) == FormulaError.Missing { field: "versions" }
+    assert refusal(r#"{"name":"a","versions":{}}"#) == FormulaError.Missing { field: "stable" }
+    assert refusal(r#"{"name":1,"versions":{"stable":"1"}}"#) == FormulaError.WrongType { field: "name" }
+}
+
+test "a hostile name, version or dependency is refused before it can reach a path" {
+    assert refusal(r#"{"name":"../etc","versions":{"stable":"1"}}"#) == FormulaError.BadValue { field: "name" }
+    assert refusal(r#"{"name":"a","versions":{"stable":"1/../2"}}"#) == FormulaError.BadValue { field: "versions.stable" }
+    assert refusal(r#"{"name":"a","versions":{"stable":"1"},"dependencies":["ok","a b"]}"#) == FormulaError.BadValue { field: "dependencies" }
+    assert refusal(r#"{"name":"a","versions":{"stable":"1"},"dependencies":[1]}"#) == FormulaError.WrongType { field: "dependencies" }
+    assert refusal(r#"{"name":"a","versions":{"stable":"1"},"dependencies":"x"}"#) == FormulaError.WrongType { field: "dependencies" }
+}
+
+test "a bad digest, cellar or tag in a bottle is refused" {
+    let upper = std.text.replace(HELLO, X86, "AB40F4006173C63E0D138BDD2B6634EE467F4685C2B130A3EDAA712BFEE0809A")
+    assert refusal(upper) == FormulaError.BadValue { field: "sha256" }
+    assert refusal(std.text.replace(HELLO, ":any_skip_relocation", "../evil")) == FormulaError.BadValue { field: "cellar" }
+    assert refusal(std.text.replace(HELLO, "\"x86_64_linux\"", "\"X86/linux\"")) == FormulaError.BadValue { field: "bottle.stable.files" }
+}
+
+test "the blob URL must be the GHCR core URL of the same digest, on one image" {
+    assert refusal(std.text.replace(HELLO, "ghcr.io/v2/homebrew/core/hello/blobs/sha256:${X86}", "evil.example/hello/blobs/sha256:${X86}")) == FormulaError.UrlMismatch { tag: "x86_64_linux" }
+    assert refusal(std.text.replace(HELLO, "core/hello/blobs/sha256:${X86}", "core/hello/blobs/sha256:${std.text.repeat("0", 64)}")) == FormulaError.UrlMismatch { tag: "x86_64_linux" }
+    assert refusal(std.text.replace(HELLO, "core/hello/blobs/sha256:${X86}", "core/../hello/blobs/sha256:${X86}")) == FormulaError.UrlMismatch { tag: "x86_64_linux" }
+    assert refusal(std.text.replace(HELLO, "core/hello/blobs/sha256:${X86}", "core/other/blobs/sha256:${X86}")) == FormulaError.UrlMismatch { tag: "x86_64_linux" }
+    assert refusal(std.text.replace(HELLO, "https://ghcr.io/v2/homebrew/core/hello/blobs/sha256:${X86}", "http://ghcr.io/v2/homebrew/core/hello/blobs/sha256:${X86}")) == FormulaError.UrlMismatch { tag: "x86_64_linux" }
+}
+
+test "an image name with a slash is accepted, as GHCR uses it for versioned formulae" {
+    let swapped = std.text.replace(WGET, "core/wget/blobs", "core/python/3.12/blobs")
+    let f = decode(swapped)?
+    assert f.image == "python/3.12"
+}
+
+test "too many dependencies and absurdly nested JSON are refused" {
+    let deps: Vec<str> = []
+    for i in 0..300 { deps.push("\"d${i}\"") }
+    let big = "{\"name\":\"a\",\"versions\":{\"stable\":\"1\"},\"dependencies\":[${std.text.join(deps, ",")}]}"
+    assert refusal(big) == FormulaError.TooMany { field: "dependencies" }
+    let nest = "{\"name\":\"a\",\"versions\":{\"stable\":\"1\"},\"extra\":${std.text.repeat("[", 100)}${std.text.repeat("]", 100)}}"
+    assert refusal(nest) == FormulaError.BadJson
+}

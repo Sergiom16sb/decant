@@ -1,0 +1,158 @@
+namespace decant.core
+
+fn skip() -> Cellar { Cellar.AnySkipRelocation }
+
+fn roots(names: Vec<str>) -> Vec<ValidName> fails { NameError } {
+    let out: Vec<ValidName> = []
+    for n in names { out.push(nm(n)?) }
+    out
+}
+
+fn order_of(names: Vec<str>, fs: Vec<Formula>) -> Result<Vec<str>, ResolveError> fails { NameError, TagError, PrefixError } {
+    match resolve(roots(names)?, catalog_of(fs), text_host()?, no_installed()) {
+        .Ok(o) => .Ok(tokens_of(o)),
+        .Err(e) => .Err(e),
+    }
+}
+
+test "a chain installs the deepest dependency first" {
+    let fs: Vec<Formula> = [fm("a", ["b"], skip())?, fm("b", ["c"], skip())?, fm("c", [], skip())?]
+    assert order_of(["a"], fs)? == .Ok(["c", "b", "a"])
+}
+
+test "a diamond installs the shared dependency once, before both users, in a stable order" {
+    let fs: Vec<Formula> = [fm("a", ["b", "c"], skip())?, fm("b", ["d"], skip())?, fm("c", ["d"], skip())?, fm("d", [], skip())?]
+    assert order_of(["a"], fs)? == .Ok(["d", "b", "c", "a"])
+    assert order_of(["a"], fs)? == .Ok(["d", "b", "c", "a"])
+}
+
+test "several roots share work and keep their order" {
+    let fs: Vec<Formula> = [fm("a", ["c"], skip())?, fm("b", ["c"], skip())?, fm("c", [], skip())?]
+    assert order_of(["b", "a"], fs)? == .Ok(["c", "b", "a"])
+}
+
+test "an installed dependency is left out and its own dependencies are not looked at" {
+    let fs: Vec<Formula> = [fm("a", ["b"], skip())?, fm("b", ["gone"], skip())?]
+    let installed: Set<str> = Set.new()
+    installed.insert("b")
+    let r = resolve(roots(["a"])?, catalog_of(fs), text_host()?, installed)
+    assert match r { .Ok(o) => tokens_of(o) == ["a"], .Err(_) => false }
+}
+
+test "an installed root gives an empty order" {
+    let fs: Vec<Formula> = [fm("a", [], skip())?]
+    let installed: Set<str> = Set.new()
+    installed.insert("a")
+    assert match resolve(roots(["a"])?, catalog_of(fs), text_host()?, installed) { .Ok(o) => o.len() == 0, .Err(_) => false }
+}
+
+test "an unknown root or dependency is named in the error" {
+    let fs: Vec<Formula> = [fm("a", ["ghost"], skip())?]
+    assert order_of(["a"], fs)? == .Err(ResolveError.Unknown { name: "ghost" })
+    assert order_of(["nope"], fs)? == .Err(ResolveError.Unknown { name: "nope" })
+}
+
+test "a cycle is an error, including a formula that depends on itself" {
+    let two: Vec<Formula> = [fm("a", ["b"], skip())?, fm("b", ["a"], skip())?]
+    assert order_of(["a"], two)? == .Err(ResolveError.Cycle { name: "a" })
+    let one: Vec<Formula> = [fm("a", ["a"], skip())?]
+    assert order_of(["a"], one)? == .Err(ResolveError.Cycle { name: "a" })
+}
+
+fn chain(n: u64) -> Vec<Formula> fails { NameError, VersionError, TagError, DigestError } {
+    let out: Vec<Formula> = []
+    for i in 0..n {
+        let deps: Vec<str> = if i + 1 < n { ["n${i + 1}"] } else { [] }
+        out.push(fm("n${i}", deps, skip())?)
+    }
+    out
+}
+
+test "a chain at the depth cap resolves, one longer is refused" {
+    assert order_of(["n0"], chain(64)?)? is .Ok(_)
+    assert order_of(["n0"], chain(65)?)? == .Err(ResolveError.TooDeep)
+    assert order_of(["n0"], chain(200)?)? == .Err(ResolveError.TooDeep)
+}
+
+test "more distinct formulae than the node cap are refused" {
+    let fs: Vec<Formula> = []
+    let kids: Vec<str> = []
+    for i in 0..1100 { kids.push("k${i}"); fs.push(fm("k${i}", [], skip())?) }
+    fs.push(fm("root", kids, skip())?)
+    assert order_of(["root"], fs)? == .Err(ResolveError.TooManyNodes)
+}
+
+test "missing names what has to be fetched next, once each" {
+    let have = catalog_of([fm("a", ["b", "c", "b"], skip())?, fm("c", ["d"], skip())?])
+    let m = missing(roots(["a"])?, have, text_host()?, no_installed())
+    assert tokens_of(m) == ["b", "d"]
+}
+
+test "missing is empty when everything is in the catalog or installed, and it is bounded" {
+    let have = catalog_of([fm("a", ["b"], skip())?, fm("b", [], skip())?])
+    assert missing(roots(["a"])?, have.clone(), text_host()?, no_installed()).len() == 0
+    let installed: Set<str> = Set.new()
+    installed.insert("a")
+    assert missing(roots(["a", "zzz"])?, have, text_host()?, installed).len() == 1
+    let many: Vec<str> = []
+    for i in 0..3000 { many.push("m${i}") }
+    let empty = catalog_of([])
+    assert missing(roots(many)?, empty, text_host()?, no_installed()).len() <= MAX_NODES
+}
+
+// A tiny reference cycle detector for graphs of at most 6 nodes named g0..g5.
+fn reaches_cycle(adj: Vec<Vec<u64>>, start: u64, visiting: Vec<bool>, depth: u64) -> bool {
+    if depth > 8 { return true }
+    if visiting[start] { return true }
+    let seen = visiting.clone()
+    seen[start] = true
+    for k in 0..adj[start].len() { if reaches_cycle(adj, adj[start][k], seen, depth + 1) { return true } }
+    false
+}
+
+test "on random graphs the order is valid when there is no cycle, and a cycle is always reported" {
+    verify.property(seed: 21, trials: 300) { mut t =>
+        let n = t.uint_span(2, 6)
+        let adj: Vec<Vec<u64>> = []
+        for i in 0..n { adj.push([]) }
+        let edges = t.uint_span(0, 9)
+        for e in 0..edges {
+            let from = t.pick(n)
+            let to = t.pick(n)
+            adj[from].push(to)
+        }
+        let fs: Vec<Formula> = []
+        for i in 0..n {
+            let ds: Vec<str> = []
+            for to in adj[i].clone() { ds.push("g${to}") }
+            let f = fm("g${i}", ds, skip()) catch { e => { dbg("property setup failed"); return false } }
+            fs.push(f)
+        }
+        let flags: Vec<bool> = []
+        for i in 0..n { flags.push(false) }
+        let cyc = reaches_cycle(adj, 0, flags, 0)
+        let got = order_of(["g0"], fs) catch { e => { dbg("property setup failed"); return false } }
+        match got {
+            .Err(ResolveError.Cycle { name }) => cyc,
+            .Err(_) => false,
+            .Ok(order) => {
+                if cyc { return false }
+                // every dependency of a listed node is listed earlier; no node twice
+                let pos: Map<str, u64> = Map.new()
+                for i in 0..order.len() {
+                    if pos.contains(order[i].clone()) { return false }
+                    pos.insert(order[i].clone(), i)
+                }
+                for name in order.clone() {
+                    let idx = name.strip_prefix("g") catch { e => { dbg("property setup failed"); return false } }
+                    let k = std.num.parse_u64(idx) catch { e => { dbg("property setup failed"); return false } }
+                    let me: u64 = pos.lookup(name.clone()) ?? 0u64
+                    for to in adj[k].clone() {
+                        match pos.lookup("g${to}") { .Some(p) => { if p >= me { return false } }, .None => { return false } }
+                    }
+                }
+                true
+            },
+        }
+    }
+}

@@ -1,0 +1,37 @@
+namespace decant.core
+
+test "the default and test prefixes are accepted under the strict policy" {
+    assert Prefix.parse("/opt/decant", .Strict) is .Ok(_)
+    assert Prefix.parse("/tmp/dt", .Strict) is .Ok(_)
+    assert Prefix.parse("/opt/decant", .Strict)?.len() == 11
+    assert DEFAULT_PREFIX.len() <= MAX_PREFIX_BYTES
+}
+
+test "relative, root and empty prefixes are refused" {
+    assert Prefix.parse("", .Strict) == .Err(PrefixError.NotAbsolute)
+    assert Prefix.parse("opt/decant", .Strict) == .Err(PrefixError.NotAbsolute)
+    assert Prefix.parse("/", .Strict) == .Err(PrefixError.Root)
+}
+
+test "traversal, doubled and trailing slashes and dot segments are refused" {
+    assert Prefix.parse("/opt/../etc", .AllowLong) == .Err(PrefixError.BadSegment)
+    assert Prefix.parse("/opt/./x", .AllowLong) == .Err(PrefixError.BadSegment)
+    assert Prefix.parse("/opt//x", .AllowLong) == .Err(PrefixError.BadSegment)
+    assert Prefix.parse("/opt/x/", .AllowLong) == .Err(PrefixError.BadSegment)
+    assert Prefix.parse("/..", .AllowLong) == .Err(PrefixError.BadSegment)
+    assert Prefix.parse("/opt/.hidden", .AllowLong) is .Ok(_)
+    assert Prefix.parse("/opt/a..b", .AllowLong) is .Ok(_)
+}
+
+test "characters outside the small charset are refused" {
+    assert Prefix.parse("/opt/a b", .AllowLong) == .Err(PrefixError.BadChar)
+    assert Prefix.parse("/opt/a$$b", .AllowLong) == .Err(PrefixError.BadChar)
+    assert Prefix.parse("/opt/a\nb", .AllowLong) == .Err(PrefixError.BadChar)
+    assert Prefix.parse("/opt/é", .AllowLong) == .Err(PrefixError.BadChar)
+}
+
+test "a prefix over 13 bytes needs the explicit policy, and nothing over 255 is ever accepted" {
+    assert Prefix.parse("/opt/decant-long", .Strict) == .Err(PrefixError.TooLongForPinned)
+    assert Prefix.parse("/opt/decant-long", .AllowLong) is .Ok(_)
+    assert Prefix.parse("/${std.text.repeat("a", 255)}", .AllowLong) == .Err(PrefixError.TooLong)
+}

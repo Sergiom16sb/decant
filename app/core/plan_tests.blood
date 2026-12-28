@@ -1,0 +1,59 @@
+namespace decant.core
+
+fn names_in(p: Vec<Step>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in p { out.push(s.formula.name.token()) }
+    out
+}
+
+fn plan_of(names: Vec<str>, fs: Vec<Formula>, host: Host, installed: Set<str>) -> Result<Vec<Step>, PlanError> fails { NameError } {
+    let rs: Vec<ValidName> = []
+    for n in names { rs.push(nm(n)?) }
+    make_plan(rs, catalog_of(fs), host, installed)
+}
+
+test "a plan lists the dependencies first, each with its bottle and relocation" {
+    let fs: Vec<Formula> = [fm("a", ["b"], Cellar.AnySkipRelocation)?, fm("b", [], Cellar.AnySkipRelocation)?]
+    match plan_of(["a"], fs, text_host()?, no_installed())? {
+        .Ok(steps) => {
+            assert names_in(steps) == ["b", "a"]
+            assert steps[0].relocation == Relocation.TextOnly
+            assert steps[0].file.tag.name() == "all"
+        },
+        .Err(_) => { assert false },
+    }
+}
+
+test "installed formulae are not in the plan" {
+    let fs: Vec<Formula> = [fm("a", ["b"], Cellar.AnySkipRelocation)?, fm("b", [], Cellar.AnySkipRelocation)?]
+    let installed: Set<str> = Set.new()
+    installed.insert("b")
+    assert match plan_of(["a"], fs, text_host()?, installed)? { .Ok(s) => names_in(s) == ["a"], .Err(_) => false }
+}
+
+test "a dependency without a bottle for the host stops the plan and names it" {
+    let fs: Vec<Formula> = [fm("a", ["b"], Cellar.AnySkipRelocation)?, fm_tag("b", [], "arm64_sequoia", Cellar.AnySkipRelocation)?]
+    assert plan_of(["a"], fs, text_host()?, no_installed())? == .Err(PlanError.NoBottle { name: "b" })
+}
+
+test "a bottle that needs binary relocation stops the plan on a text-only host" {
+    let fs: Vec<Formula> = [fm("a", [], Cellar.Any)?]
+    assert plan_of(["a"], fs, text_host()?, no_installed())? == .Err(PlanError.Pour { name: "a", why: PourError.NeedsBinaryRelocation })
+}
+
+test "a pinned bottle is refused when the prefix is longer than its build prefix" {
+    let pinned = Cellar.parse("/opt/homebrew/Cellar")?
+    let fs: Vec<Formula> = [fm("a", [], pinned)?]
+    let long = host_of(["all"], "/opt/decant-long-prefix", .TextAndBinary)?
+    assert plan_of(["a"], fs, long, no_installed())? == .Err(PlanError.Pour { name: "a", why: PourError.PrefixLongerThanBuild })
+}
+
+test "resolution errors pass through the plan" {
+    let fs: Vec<Formula> = [fm("a", ["ghost"], Cellar.AnySkipRelocation)?]
+    assert plan_of(["a"], fs, text_host()?, no_installed())? == .Err(PlanError.Resolve { why: ResolveError.Unknown { name: "ghost" } })
+}
+
+test "an empty request makes an empty plan" {
+    let fs: Vec<Formula> = []
+    assert match plan_of([], fs, text_host()?, no_installed())? { .Ok(s) => s.len() == 0, .Err(_) => false }
+}

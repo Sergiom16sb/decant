@@ -1,0 +1,28 @@
+namespace decant.core
+
+test "tags: lowercase letters, digits and underscores only" {
+    assert BottleTag.parse("x86_64_linux") is .Ok(_)
+    assert BottleTag.parse("arm64_sequoia") is .Ok(_)
+    assert BottleTag.parse("all") is .Ok(_)
+    assert BottleTag.parse("") == .Err(TagError.Empty)
+    assert BottleTag.parse("X86") == .Err(TagError.BadChar)
+    assert BottleTag.parse("a/b") == .Err(TagError.BadChar)
+    assert BottleTag.parse("a b") == .Err(TagError.BadChar)
+    assert BottleTag.parse(std.text.repeat("a", 33)) == .Err(TagError.TooLong)
+}
+
+test "cellar: the two symbolic values and an absolute path" {
+    assert Cellar.parse(":any") == .Ok(Cellar.Any)
+    assert Cellar.parse(":any_skip_relocation") == .Ok(Cellar.AnySkipRelocation)
+    let c = Cellar.parse("/home/linuxbrew/.linuxbrew/Cellar")?
+    assert c.build_prefix() == .Some("/home/linuxbrew/.linuxbrew")
+    assert Cellar.Any.build_prefix() == .None
+}
+
+test "cellar: anything else is refused" {
+    assert Cellar.parse("") == .Err(CellarError.Empty)
+    assert Cellar.parse("relative/Cellar") == .Err(CellarError.BadValue)
+    assert Cellar.parse(":other") == .Err(CellarError.BadValue)
+    assert Cellar.parse("/opt/../etc") == .Err(CellarError.BadValue)
+    assert Cellar.parse("/opt/a b") == .Err(CellarError.BadValue)
+}

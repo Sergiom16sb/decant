@@ -1,0 +1,35 @@
+namespace decant.core
+
+// Choosing a bottle for a host and deciding whether it can be poured into the prefix.
+
+/// First file whose tag is the earliest in the host's ordered list. The list carries the exact
+/// tags the host accepts and, last, `all`. A tag the host does not list is never chosen, so an
+/// `arm64` host cannot receive an `x86_64` bottle (REFERENCES R02).
+pub fn select_bottle(files: Vec<BottleFile>, host: Host) -> Option<BottleFile> {
+    for t in host.tags {
+        for f in files { if f.tag == t { return .Some(f.clone()) } }
+    }
+    .None
+}
+
+@derive(Eq, Show, Copy)
+pub enum Relocation { None, TextOnly, TextAndBinary, PinnedInPlace }
+
+@derive(Eq, Show, Copy)
+pub enum PourError { NeedsBinaryRelocation, PrefixLongerThanBuild }
+
+/// What pouring `file` into the host's prefix requires, or why it is refused. A pinned bottle
+/// is only poured into a prefix no longer than its build prefix (REFERENCES R03).
+pub fn pour_check(file: BottleFile, host: Host) -> Result<Relocation, PourError> {
+    match file.cellar {
+        .AnySkipRelocation => { .Ok(Relocation.TextOnly) },
+        .Any => {
+            if host.relocator == .TextOnly { .Err(PourError.NeedsBinaryRelocation) } else { .Ok(Relocation.TextAndBinary) }
+        },
+        .Pinned { path } => {
+            let build = file.cellar.build_prefix() ?? ""
+            if host.prefix.len() > build.len() { return .Err(PourError.PrefixLongerThanBuild) }
+            if host.relocator == .TextOnly { .Err(PourError.NeedsBinaryRelocation) } else { .Ok(Relocation.PinnedInPlace) }
+        },
+    }
+}

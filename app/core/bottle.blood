@@ -1,0 +1,62 @@
+namespace decant.core
+
+// The bottle side of the Homebrew model: tags, the `cellar` field, one file per tag. Formats are
+// those of docs.brew.sh/Bottles and formulae.brew.sh (REFERENCES R02, R03, R24).
+
+pub const MAX_TAG_BYTES: u64 = 32
+
+@derive(Eq, Show, Copy)
+pub enum TagError { Empty, TooLong, BadChar }
+
+/// A bottle tag such as `x86_64_linux`, `arm64_sequoia` or `all`. The macOS codenames are data,
+/// not constants, so a new release needs no code change (REFERENCES R02).
+@derive(Eq, Show, Hash)
+pub struct BottleTag { priv name: str }
+
+pub fn BottleTag.name(t: BottleTag) -> str { t.name.clone() }
+
+pub fn BottleTag.parse(s: str) -> Result<BottleTag, TagError> {
+    if s.len() == 0 { return .Err(TagError.Empty) }
+    if s.len() > MAX_TAG_BYTES { return .Err(TagError.TooLong) }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if !ok { return .Err(TagError.BadChar) }
+    }
+    .Ok(BottleTag { name: s.clone() })
+}
+
+/// What a bottle needs when it is poured (the `cellar` field of the API).
+/// `Any`: placeholders in text and in binaries. `AnySkipRelocation`: placeholders in text only.
+/// `Pinned`: built for exactly this Cellar; binaries can only be patched in place, so the new
+/// prefix must not be longer than the one it was built for.
+@derive(Eq, Show)
+pub enum Cellar { Any, AnySkipRelocation, Pinned { path: str } }
+
+@derive(Eq, Show, Copy)
+pub enum CellarError { Empty, BadValue }
+
+pub fn Cellar.parse(s: str) -> Result<Cellar, CellarError> {
+    if s == ":any" { return .Ok(Cellar.Any) }
+    if s == ":any_skip_relocation" { return .Ok(Cellar.AnySkipRelocation) }
+    if s.len() == 0 { return .Err(CellarError.Empty) }
+    if s.byte(0) != 47u8 || s.len() > HARD_PREFIX_BYTES { return .Err(CellarError.BadValue) }
+    for i in 0..s.len() { if !prefix_char_ok(s.byte(i)) { return .Err(CellarError.BadValue) } }
+    for i in 0..s.len() - 1 { if s.byte(i) == 46u8 && s.byte(i + 1) == 46u8 { return .Err(CellarError.BadValue) } }
+    .Ok(Cellar.Pinned { path: s.clone() })
+}
+
+/// The prefix a pinned bottle was built for: its Cellar without the trailing `/Cellar`.
+pub fn Cellar.build_prefix(c: Cellar) -> Option<str> {
+    match c {
+        .Pinned { path } => {
+            if path.ends_with("/Cellar") { .Some(path[0..path.len() - 7].clone()) } else { .Some(path.clone()) }
+        },
+        .Any => .None,
+        .AnySkipRelocation => .None,
+    }
+}
+
+/// One entry of `bottle.stable.files`.
+@derive(Eq, Show)
+pub struct BottleFile { tag: BottleTag, sha256: Digest64, cellar: Cellar }

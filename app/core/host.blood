@@ -1,0 +1,12 @@
+namespace decant.core
+
+// What the platform tells the core about the machine (docs/ARCHITECTURE.md section 4). The core
+// never asks the operating system: it gets a `Host` value, so every rule below is testable with
+// any host, and no platform check lives in the domain (REFERENCES R01).
+
+/// How much relocation the host can do. K1 to K4 only have `TextOnly` (docs/adr/0009).
+@derive(Eq, Show, Copy)
+pub enum Relocator { TextOnly, TextAndBinary }
+
+@derive(Show)
+pub struct Host { tags: Vec<BottleTag>, prefix: Prefix, relocator: Relocator }

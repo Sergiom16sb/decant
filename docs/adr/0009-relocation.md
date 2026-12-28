@@ -16,3 +16,15 @@ Bottles contain build-time paths. Homebrew replaces them with placeholders (`@@H
 ## Consequences
 
 The first useful milestone is limited to a subset of formulae (pure data, scripts, statically linked tools). That is the honest order: the relocation code is where silent corruption happens.
+
+### Measured on the real index (2026-12-28)
+
+From the bulk index `formulae.brew.sh/api/formula.json` (8 809 formulae, 7 521 with an `x86_64_linux` bottle; one `jq` pass over a copy):
+
+|`cellar` of the `x86_64_linux` bottle|formulae|share|treatment|
+|---|---|---|---|
+|`:any`|3 809|51 %|text and binary relocation (K5)|
+|`:any_skip_relocation`|2 594|34 %|text only (K1 to K4)|
+|absolute path (pinned)|1 118|15 %|in-place swap, prefix not longer than the build prefix (K5)|
+
+Another 1 121 formulae carry an `all` bottle. `hello`, the usual first example, is **pinned** on Linux (`/home/linuxbrew/.linuxbrew/Cellar`), so K1 to K4 refuse it on purpose (`PourError.NeedsBinaryRelocation`); the K4 acceptance needs a formula that is `:any_skip_relocation` without dependencies, for example `abduco` or `aalib` (both in the index with that cellar and no dependencies). Until K5, about a third of the Linux bottles can be installed.

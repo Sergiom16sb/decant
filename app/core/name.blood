@@ -1,0 +1,43 @@
+namespace decant.core
+
+// A formula name that has passed the checks of docs/SECURITY.md S01. It is the only way to hold a
+// name that reaches a path join or a URL, so an unchecked string cannot get there by accident.
+
+pub const MAX_NAME_BYTES: u64 = 128
+
+@derive(Eq, Show, Copy)
+pub enum NameError { Empty, TooLong, BadChar, BadShape, DotSegment, LeadingDash, UnsupportedTap }
+
+@derive(Eq, Show, Hash)
+pub struct ValidName { priv token: str }
+
+/// The part Cellar and URL paths use: `jq` for both `jq` and `homebrew/core/jq`.
+pub fn ValidName.token(n: ValidName) -> str { n.token.clone() }
+
+fn name_char_ok(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 64u8 || b == 43u8 || b == 46u8 || b == 95u8 || b == 45u8
+}
+
+fn token_ok(s: str) -> Result<(), NameError> {
+    if s.len() == 0 { return .Err(NameError.Empty) }
+    if s.len() > MAX_NAME_BYTES { return .Err(NameError.TooLong) }
+    if s.byte(0) == 45u8 { return .Err(NameError.LeadingDash) }
+    for i in 0..s.len() { if !name_char_ok(s.byte(i)) { return .Err(NameError.BadChar) } }
+    if s == "." || s == ".." { return .Err(NameError.DotSegment) }
+    // Any ".." is refused, not only a whole segment: nanobrew's rule, and it costs nothing.
+    for i in 0..s.len() - 1 { if s.byte(i) == 46u8 && s.byte(i + 1) == 46u8 { return .Err(NameError.DotSegment) } }
+    .Ok(())
+}
+
+/// Accepts `name` or `homebrew/core/name`. Any other tap is refused (docs/adr/0002).
+pub fn ValidName.parse(s: str) -> Result<ValidName, NameError> {
+    let slashes: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == 47u8 { slashes = slashes + 1 } }
+    if slashes == 0 {
+        match token_ok(s) { .Err(e) => { return .Err(e) }, .Ok(_) => { return .Ok(ValidName { token: s.clone() }) } }
+    }
+    if slashes != 2 { return .Err(NameError.BadShape) }
+    if !s.starts_with("homebrew/core/") { return .Err(NameError.UnsupportedTap) }
+    let tail = s.strip_prefix("homebrew/core/") catch { e => { return .Err(NameError.BadShape) } }
+    match token_ok(tail) { .Err(e) => { .Err(e) }, .Ok(_) => { .Ok(ValidName { token: tail.clone() }) } }
+}

@@ -1,0 +1,47 @@
+namespace decant.core
+
+// The directory decant installs into. The check is fail-closed (docs/SECURITY.md S15): absolute,
+// a small charset, no `..`, no empty or dot segment, no trailing slash. The length matters because
+// pinned bottles are patched in place and cannot grow (docs/adr/0001).
+
+pub const DEFAULT_PREFIX: str = "/opt/decant"
+pub const MAX_PREFIX_BYTES: u64 = 13
+pub const HARD_PREFIX_BYTES: u64 = 255
+
+@derive(Eq, Show, Copy)
+pub enum PrefixError { NotAbsolute, TooLong, TooLongForPinned, BadChar, BadSegment, Root }
+
+/// `Strict` refuses a prefix longer than the shortest build prefix of a supported host (13 bytes).
+/// `AllowLong` accepts it, and then only relocatable bottles may be poured (see `pour_check`).
+@derive(Eq, Show, Copy)
+pub enum PrefixPolicy { Strict, AllowLong }
+
+@derive(Eq, Show)
+pub struct Prefix { priv path: str }
+
+pub fn Prefix.path(p: Prefix) -> str { p.path.clone() }
+pub fn Prefix.len(p: Prefix) -> u64 { p.path.len() }
+
+fn prefix_char_ok(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 47u8 || b == 46u8 || b == 95u8 || b == 45u8
+}
+
+pub fn Prefix.parse(s: str, policy: PrefixPolicy) -> Result<Prefix, PrefixError> {
+    if s.len() == 0 || s.byte(0) != 47u8 { return .Err(PrefixError.NotAbsolute) }
+    if s.len() == 1 { return .Err(PrefixError.Root) }
+    if s.len() > HARD_PREFIX_BYTES { return .Err(PrefixError.TooLong) }
+    for i in 0..s.len() { if !prefix_char_ok(s.byte(i)) { return .Err(PrefixError.BadChar) } }
+    if s.byte(s.len() - 1) == 47u8 { return .Err(PrefixError.BadSegment) }
+    let seg_start: u64 = 1
+    for i in 1..s.len() + 1 {
+        if i == s.len() || s.byte(i) == 47u8 {
+            let seg_len = i - seg_start
+            if seg_len == 0 { return .Err(PrefixError.BadSegment) }
+            if seg_len == 1 && s.byte(seg_start) == 46u8 { return .Err(PrefixError.BadSegment) }
+            if seg_len == 2 && s.byte(seg_start) == 46u8 && s.byte(seg_start + 1) == 46u8 { return .Err(PrefixError.BadSegment) }
+            seg_start = i + 1
+        }
+    }
+    if policy == .Strict && s.len() > MAX_PREFIX_BYTES { return .Err(PrefixError.TooLongForPinned) }
+    .Ok(Prefix { path: s.clone() })
+}

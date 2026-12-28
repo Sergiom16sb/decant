@@ -1,0 +1,26 @@
+namespace decant.core
+
+fn hex64(c: str) -> str { std.text.repeat(c, 64) }
+fn a(n: u64) -> str { std.text.repeat("a", n) }
+
+test "a lowercase 64 digit hex digest is accepted and round-trips" {
+    let d = Digest64.parse("ab40f4006173c63e0d138bdd2b6634ee467f4685c2b130a3edaa712bfee0809a")?
+    assert d.hex() == "ab40f4006173c63e0d138bdd2b6634ee467f4685c2b130a3edaa712bfee0809a"
+    assert Digest64.parse(hex64("0")) is .Ok(_)
+    assert Digest64.parse(hex64("f")) is .Ok(_)
+}
+
+test "wrong length is refused" {
+    assert Digest64.parse("") == .Err(DigestError.BadLength)
+    assert Digest64.parse(std.text.repeat("a", 63)) == .Err(DigestError.BadLength)
+    assert Digest64.parse(std.text.repeat("a", 65)) == .Err(DigestError.BadLength)
+}
+
+test "uppercase, separators and non hex characters are refused" {
+    assert Digest64.parse(hex64("A")) == .Err(DigestError.BadChar)
+    assert Digest64.parse(hex64("g")) == .Err(DigestError.BadChar)
+    assert Digest64.parse("${a(63)}/") == .Err(DigestError.BadChar)
+    assert Digest64.parse("${a(61)}../") == .Err(DigestError.BadChar)
+    assert Digest64.parse("${a(63)}\u{0}") == .Err(DigestError.BadChar)
+    assert Digest64.parse("sha256:${a(57)}") == .Err(DigestError.BadChar)
+}

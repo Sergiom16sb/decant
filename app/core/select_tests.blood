@@ -1,0 +1,59 @@
+namespace decant.core
+
+fn linux_x86() -> Host fails { TagError, PrefixError } { host_of(["x86_64_linux", "all"], "/tmp/dt", .TextOnly)? }
+
+test "the exact tag of the host is chosen and the order of the host decides" {
+    let files: Vec<BottleFile> = [bf("arm64_linux", "a", Cellar.AnySkipRelocation)?, bf("x86_64_linux", "b", Cellar.AnySkipRelocation)?, bf("all", "c", Cellar.AnySkipRelocation)?]
+    assert pick(files, linux_x86()?) == "x86_64_linux"
+}
+
+test "all is the fallback, and only when the host lists it" {
+    let files: Vec<BottleFile> = [bf("all", "c", Cellar.AnySkipRelocation)?]
+    assert pick(files.clone(), linux_x86()?) == "all"
+    let no_all = host_of(["x86_64_linux"], "/tmp/dt", .TextOnly)?
+    assert pick(files, no_all) == "none"
+}
+
+test "a bottle for another architecture is never selected" {
+    let files: Vec<BottleFile> = [bf("arm64_linux", "a", Cellar.AnySkipRelocation)?, bf("arm64_sequoia", "b", Cellar.AnySkipRelocation)?]
+    assert pick(files, linux_x86()?) == "none"
+}
+
+test "no files, or a host with no tags, selects nothing" {
+    let empty: Vec<BottleFile> = []
+    assert pick(empty, linux_x86()?) == "none"
+    let one: Vec<BottleFile> = [bf("all", "c", Cellar.AnySkipRelocation)?]
+    assert pick(one, host_of([], "/tmp/dt", .TextOnly)?) == "none"
+}
+
+test "pour: text-only bottles pour anywhere" {
+    let f = bf("x86_64_linux", "a", Cellar.AnySkipRelocation)?
+    assert pour_check(f, linux_x86()?) == .Ok(Relocation.TextOnly)
+}
+
+test "pour: a bottle that needs binary relocation is refused on a text-only host" {
+    let f = bf("x86_64_linux", "a", Cellar.Any)?
+    assert pour_check(f.clone(), linux_x86()?) == .Err(PourError.NeedsBinaryRelocation)
+    let full = host_of(["x86_64_linux"], "/tmp/dt", .TextAndBinary)?
+    assert pour_check(f, full) == .Ok(Relocation.TextAndBinary)
+}
+
+test "pour: a pinned bottle needs a prefix no longer than its build prefix" {
+    let pinned = Cellar.parse("/home/linuxbrew/.linuxbrew/Cellar")?
+    let f = bf("x86_64_linux", "a", pinned)?
+    let full_short = host_of(["x86_64_linux"], "/opt/decant", .TextAndBinary)?
+    assert pour_check(f, full_short) == .Ok(Relocation.PinnedInPlace)
+    let too_long = host_of(["x86_64_linux"], "/home/linuxbrew/.linuxbrew-extra", .TextAndBinary)?
+    assert pour_check(f, too_long) == .Err(PourError.PrefixLongerThanBuild)
+    let one_over = host_of(["x86_64_linux"], "/home/linuxbrew/.linuxbrewX", .TextAndBinary)?
+    assert pour_check(f, one_over) == .Err(PourError.PrefixLongerThanBuild)
+    let equal = host_of(["x86_64_linux"], "/home/linuxbrew/.linuxbrew", .TextAndBinary)?
+    assert pour_check(f, equal) == .Ok(Relocation.PinnedInPlace)
+}
+
+test "pour: the length check comes before the relocator check" {
+    let pinned = Cellar.parse("/opt/homebrew/Cellar")?
+    let f = bf("arm64_sequoia", "a", pinned)?
+    let long_text_only = host_of(["arm64_sequoia"], "/opt/decant-very-long", .TextOnly)?
+    assert pour_check(f, long_text_only) == .Err(PourError.PrefixLongerThanBuild)
+}
