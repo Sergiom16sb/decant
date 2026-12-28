@@ -64,9 +64,29 @@ pub fn dependents_of(mut db: State, name: decant.core.ValidName) -> Vec<decant.c
     kegs_from(ask(mut db.db, "SELECT k.id, k.name, k.version, k.store_sha256, k.reason, k.state, k.keg_only FROM kegs k JOIN deps d ON d.keg_id = k.id WHERE d.dep_name = ? ORDER BY k.id", [text(name.token())])?)?
 }
 
-pub fn add_link(mut db: State, keg_id: i64, path: str, target: str) needs { std.sys.Fs } fails { DbError } {
-    let _ = run(mut db.db, "INSERT INTO links(keg_id, link_path, target) VALUES (?, ?, ?)", [int(keg_id), text(path), text(target)])?
+/// Record links of keg `keg_id`, `LINKS_PER_INSERT` rows to a statement. One statement per link costs about 10 us in
+/// the engine, a statement with 50 rows about 2 us a row (8 000 rows: 80 ms against 23, docs/PERFORMANCE.md step 5).
+/// The text of the statement holds placeholders only, never a value. A path that is in the ledger already is
+/// `Constraint`; the rows of the chunks before it stay, so the caller's transaction decides.
+pub fn add_links(mut db: State, keg_id: i64, rows: Vec<decant.core.LinkRow>) needs { std.sys.Fs } fails { DbError } {
+    let at: u64 = 0
+    loop {
+        if at >= rows.len() { break }
+        let end = if at + LINKS_PER_INSERT < rows.len() { at + LINKS_PER_INSERT } else { rows.len() }
+        let marks: Vec<str> = []
+        let params: Vec<bsqlite.OwnedVal> = []
+        for i in at..end {
+            marks.push("(?, ?, ?)")
+            params.push(int(keg_id))
+            params.push(text(rows[i].path))
+            params.push(text(rows[i].target))
+        }
+        let _ = run(mut db.db, "INSERT INTO links(keg_id, link_path, target) VALUES ${std.text.join(marks, ",")}", params)?
+        at = end
+    }
 }
+
+const LINKS_PER_INSERT: u64 = 50
 
 pub fn links_of(mut db: State, keg_id: i64) -> Vec<decant.core.LinkRow> needs { std.sys.Fs } fails { DbError } {
     let rs = ask(mut db.db, "SELECT link_path, target FROM links WHERE keg_id = ? ORDER BY id", [int(keg_id)])?

@@ -135,4 +135,22 @@ Warm keg stage of `git` on the dev box: 740 ms before, 640 ms after (6 runs each
 
 **On the CI runner** (run 52377877474, 7 alternated rounds; this branch against `main`, which has steps 1 and 2): keg stage of `wget` 1 413 ms against 1 506, of `git` 1 559 against 1 687; total `wget` 2 668 (2 591-2 700) against 2 877 (2 486-3 091), `git` 3 377 (2 817-5 069) against 2 993 (2 890-3 364). **Inside the noise: step 3 is worth 6 to 8 % of the keg stage, about 3 % of an install.** The same run, for the comparison: nanobrew 4 069 and 4 397 on `wget` and `git`, zerobrew 7 089 and 8 282, Homebrew 39 066 and 74 383; decant stays ahead of both.
 
-What is left in the keg stage is spread out (hard links, symlinks, the ledger), with no hotspot like the scan was. The next lever is doing it in parallel: `clone_tree` per directory, and the symlinks of a link plan, with the ledger still written by one task. On a 2-CPU runner that is at most 2 times on a stage of 1.4 s.
+What is left in the keg stage is spread out (hard links, symlinks, the ledger), with no hotspot like the scan was. The next lever is doing it in parallel: `clone_tree` per directory, and the symlinks of a link plan, with the ledger still written by one task. On a 2-CPU runner that is at most 2 times on a stage of 1.4 s. Tried in step 4 below: it does not pay on 2 CPUs.
+
+## Step 4, measured and dropped: placing the files of a keg on the task pool
+
+Branch `perf/keg-parallel` (kept, not merged). `clone_tree` made the directories first and then hard-linked, copied and symlinked the files as bounded tasks (32 at once), relocating the files with a marker afterwards, 4 at once. The tests pass and the code is 50 lines longer.
+
+- **Dev box, 16 threads**, warm store of `git` and its three dependencies, 9 alternated runs of the keg stage: 630 ms (619-692) on `main`, 522 ms (495-550) on the branch, 17 % less.
+- **The same box with the process pinned to 2 CPUs** (`taskset -c 0,1`, the size of a CI runner): 632 ms (616-662) against 609 ms (588-759). No gain.
+- **CI runner, 2 vCPU** (run 52386251084, 7 alternated rounds, total install, ms): `wget` 4 250 (3 587-6 084) against 4 124 (3 115-6 652) on `main`; `git` 6 044 (4 518-7 899) against 4 881 (3 744-6 587); `jq` 392 against 317. The ranges overlap in every row, and that draw of the runner was slow for `main` too (`wget` on `main` was 2 877 in the draw of step 3), so the table shows no gain and no loss; the keg stage of the last cold run was 2 015 ms against 1 788 (`wget`) and 2 045 against 1 811 (`git`), one run each.
+
+Hard links and symlinks are system calls that the kernel answers from memory, with nothing to wait for, so more threads help only as far as there are cores to run them. A user with 8 or more cores gains about 100 ms of a 3 s install; a runner with 2 gains nothing and may lose a little to the scheduling `[INFERENCE]`, since nothing here measured the cause. Not worth the extra code until the install is long enough for 100 ms to matter. The fsyncs were different: they wait for the disk, and overlapping the waits paid off on 2 CPUs too (step 1).
+
+## Step 5: one statement for many ledger rows
+
+`apply_links` wrote one `INSERT` per link, 8 687 of them for a `git` install. `bsqlite` answers a statement in about 10 us whatever its size, and a row inside a statement of 50 rows in about 2 us (standalone program, 8 000 rows in one transaction: 80 ms against 23, two runs). `decant.db.add_links` writes 50 rows to a statement; the text of the statement still holds only placeholders. The symlinks are made first and the rows written after, in the same transaction, in plan order.
+
+Warm keg stage of `git` on the dev box (11 alternated runs): 627 ms (614-673) before, 557 ms (539-603) after on 16 threads; 642 ms (604-673) and 570 ms (547-659) pinned to 2 CPUs. The saving does not depend on the number of cores, because it is work the engine no longer does. It is 70 ms of an install that takes 3 s on a CI runner, below what the runner's noise can show, so there is no CI run for it.
+
+The lookup side stays one `WHERE link_path = ?` query per link (about 70 ms for 8 687 links). Batching it needs `IN` to use the index, which in Blood 0.0.25 it does not (P24, upstream #4417), so it waits for a release with the fix.

@@ -97,14 +97,16 @@ fn apply_links(mut d: decant.db.State, prefix: str, keg_id: i64, old: Option<dec
     }
     decant.db.set_state(mut d, keg_id, decant.core.KegState.Linked) catch { e => { fail db_err(e) } }
     let made: Set<str> = Set.new()
+    let rows: Vec<decant.core.LinkRow> = []
     for p in plans {
         match p.action {
             decant.core.LinkAction.Create => { try { decant.store.make_symlink_in(prefix, p.spec, mut made)? } catch { e => { fail io_err(e) } } },
             decant.core.LinkAction.Replace => { try { decant.store.replace_symlink(prefix, p.spec)? } catch { e => { fail io_err(e) } } },
             _ => {},
         }
-        if !p.owned { decant.db.add_link(mut d, keg_id, p.spec.path, p.spec.target) catch { e => { fail db_err(e) } } }
+        if !p.owned { rows.push(decant.core.LinkRow { path: p.spec.path.clone(), target: p.spec.target.clone() }) }
     }
+    decant.db.add_links(mut d, keg_id, rows) catch { e => { fail db_err(e) } }
 }
 
 /// Remove the symlinks of the old keg that the new one does not have.
