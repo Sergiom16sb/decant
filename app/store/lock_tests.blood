@@ -1,0 +1,26 @@
+namespace decant.store
+
+fn release_or_fail(move held: Option<std.sys.Fs.Lock>) -> bool needs { std.sys.Fs } {
+    match held {
+        .Some(l) => { std.sys.Fs.Lock.release(move l); true },
+        .None => false,
+    }
+}
+
+test "the lock is exclusive between holders, and free again after release" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-lock")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        match try_lock(root)? {
+            .Some(l1) => {
+                defer std.sys.Fs.Lock.release(move l1)
+                let second = release_or_fail(try_lock(root)?)
+                assert !second
+            },
+            .None => { assert false },
+        }
+        assert release_or_fail(try_lock(root)?)
+        assert sorted_names("${root}/db")?.len() == 1
+    }
+}

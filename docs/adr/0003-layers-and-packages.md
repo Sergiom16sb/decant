@@ -1,6 +1,6 @@
 # ADR-0003: Pure core, services, packages split by capability
 
-Status: proposed. K0 result: per-member `caps` are documented but not yet run; `http` requires `.Process`, so `decant.net.live` holds `.Net` and `.Process` ([K0-findings](../K0-findings.md) F13, F14).
+Status: proposed. K2 result: per-member `caps` work in a workspace (F4 of [K2-findings](../K2-findings.md)). K0 result: `http` requires `.Process`, so `decant.net.live` holds `.Net` and `.Process` ([K0-findings](../K0-findings.md) F13, F14).
 
 ## Context
 
@@ -14,8 +14,8 @@ zerobrew separates a no-I/O crate from the I/O crate (R01, R04); malt keeps `cor
 
 ## Consequences
 
-- A change that adds a capability to the wrong package fails `blood check`: review `caps` changes as security changes.
-- `[INFERENCE]` Blood may not scope caps per workspace member. If K0 shows it cannot, fall back to one package whose `Http` implementation sits behind a `Dep` carrying the `.Net` grant, and keep the boundary by directory and by a source-scan test (the way malt does, R27). This ADR will be amended with the K0 result.
+- A package cannot **provide** a host layer it does not declare: `decant.core` (`caps: []`) fails `blood check` on `provide { std.sys.SystemFs }`. A `needs { std.sys.Fs }` in a core signature is **not** refused, so the core's freedom from effects is kept by the `bandage` `layers` rule and by review. Review `caps` changes as security changes.
+- The layout is a workspace in `app/` with members `core` and `store` today; `db`, `net.live`, `platform.linux`, `app` and `cli` join as their milestones come.
 
 ## Alternatives
 

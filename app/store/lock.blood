@@ -1,0 +1,15 @@
+namespace decant.store
+
+// The one advisory lock that every mutating command takes (ADR-0010). The standard library locks a
+// sentinel file next to `lock_path`, created on first use and never unlinked by `release`: an unlinked
+// lock file would let a second process lock a new file at the same path. The kernel drops the lock
+// when the process dies, so there is no stale lock to clean up and no PID to check.
+
+pub fn lock_path(root: str) -> str { "${root}/db/decant.lock" }
+
+/// The lock, or `None` when another holder has it. Waiting with a timeout is the caller's choice:
+/// `std.sys.Fs.lock_path_within` needs a clock, which this package does not hold.
+pub fn try_lock(root: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${root}/db")?
+    std.sys.Fs.try_lock_path(lock_path(root))?
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "decant.core"
+    version: "0.0.1"
+    // The pure core: it cannot provide any host layer, so `blood check` refuses a `provide { std.sys.* }`
+    // here. A `needs { std.sys.Fs }` in a signature is NOT refused (only providing the real host is),
+    // so the rule "core has no `needs`" is kept by review: `blood map --sig` on this package must show none.
+    // Review every change to `caps` as a security change (docs/SECURITY.md S09).
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

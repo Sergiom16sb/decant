@@ -1,0 +1,88 @@
+namespace decant.store
+
+// Test builders. Archives are built in Blood with the tar writer in `raw` mode (no path checks), so
+// a hostile shape can be written and the extractor's refusal observed.
+
+struct Ent { h: tar.Header, data: str }
+
+fn file(path: str, data: str) -> Ent { Ent { h: tar.Header.file(path, data.len()), data: data.clone() } }
+fn exe(path: str, data: str) -> Ent { Ent { h: tar.Header { mode: 493, ..tar.Header.file(path, data.len()) }, data: data.clone() } }
+fn dir(path: str) -> Ent { Ent { h: tar.Header.dir(path), data: "" } }
+fn sym(path: str, target: str) -> Ent { Ent { h: tar.Header.symlink(path, target), data: "" } }
+fn hard(path: str, target: str) -> Ent { Ent { h: tar.Header.hardlink(path, target), data: "" } }
+
+fn tarball(es: Vec<Ent>) -> Vec<u8> fails { tar.Error } {
+    let w = tar.Writer.with_options(tar.Options.raw())
+    let out: Vec<u8> = []
+    for e in es { w.write_entry(e.h, std.bytes.of_str(e.data).view_of(), mut out)? }
+    w.finish(mut out)?
+    out
+}
+
+fn gz(es: Vec<Ent>) -> Vec<u8> fails { tar.Error } { std.compress.gzip.compress(tarball(es)?.view_of()) }
+
+const SBX: str = "/sbx"
+const DEST: str = "/sbx/dest"
+const BLOB: str = "/sbx/blob.tar.gz"
+const CANARY: str = "/sbx/canary"
+
+/// A sandbox with a canary file next to the destination, and `bytes` as the blob.
+fn sandbox(bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(SBX)?
+    std.sys.Fs.write(CANARY, std.bytes.of_str("keep"))?
+    std.sys.Fs.write(BLOB, bytes)?
+}
+
+fn small() -> Limits { Limits { total_bytes: 65_536, entry_bytes: 65_536, entries: 50 } }
+
+/// Extract `es` with the given limits into the sandbox and return the outcome as a value.
+fn run_with(es: Vec<Ent>, limits: Limits) -> Result<Extracted, ExtractError> needs { std.sys.Fs } fails { std.sys.IoError, tar.Error, decant.core.DigestError, StoreError, decant.core.NameError, decant.core.VersionError } {
+    sandbox(gz(es)?)?
+    run_blob(limits)?
+}
+
+fn run_blob(limits: Limits) -> Result<Extracted, ExtractError> needs { std.sys.Fs } fails { std.sys.IoError, decant.core.DigestError, StoreError, decant.core.NameError, decant.core.VersionError } {
+    let b = verified(BLOB)?
+    let n = hello_name()?
+    let v = hello_version()?
+    try { .Ok(extract_bottle(b, DEST, n, v, limits)?) } catch { e => .Err(e) }
+}
+
+fn run_ok(es: Vec<Ent>) -> Result<Extracted, ExtractError> needs { std.sys.Fs } fails { std.sys.IoError, tar.Error, decant.core.DigestError, StoreError, decant.core.NameError, decant.core.VersionError } { run_with(es, small())? }
+
+/// Every path below `dir`, depth first.
+fn walk(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let p = "${dir}/${e.name}"
+        out.push(p.clone())
+        if e.kind == std.sys.FileKind.Dir { walk(p, mut out)? }
+    }
+}
+
+/// True when nothing was written outside `DEST/hello`: the sandbox holds only the blob, the canary
+/// and the destination, the destination holds only `hello`, and the canary is intact.
+fn contained() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let top: Vec<str> = []
+    for e in std.sys.Fs.list(SBX)? { top.push(e.name.clone()) }
+    top.sort()
+    if top != ["blob.tar.gz", "canary", "dest"] { return false }
+    if std.sys.Fs.read_text(CANARY)? != "keep" { return false }
+    if std.sys.Fs.exists(DEST)? {
+        for e in std.sys.Fs.list(DEST)? { if e.name != "hello" { return false } }
+    }
+    let root: Vec<str> = []
+    for e in std.sys.Fs.list("/")? { root.push(e.name.clone()) }
+    root == ["sbx"]
+}
+
+fn digest_of(bytes: Vec<u8>) -> decant.core.Digest64 fails { decant.core.DigestError } {
+    decant.core.Digest64.parse(std.enc.hex_32(std.crypto.sha256(bytes.view_of())))?
+}
+
+fn hello_name() -> decant.core.ValidName fails { decant.core.NameError } { decant.core.ValidName.parse("hello")? }
+fn hello_version() -> decant.core.PkgVersion fails { decant.core.VersionError } { decant.core.PkgVersion.parse("2.12.3")? }
+
+/// The blob at `path`, hashed from what is on disk: the test path to a `VerifiedBlob`.
+fn verified(path: str) -> VerifiedBlob needs { std.sys.Fs } fails { std.sys.IoError, decant.core.DigestError, StoreError } {
+    verify_blob(path, digest_of(std.sys.Fs.read(path)?)?)?
+}

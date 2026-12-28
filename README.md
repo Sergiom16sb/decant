@@ -39,7 +39,7 @@ Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source
 ## Layout
 
 ```
-app/         Blood package: `app/core/` is the pure core of K1 (names, digests, prefix, tags, versions, formula decode, bottle selection, resolver, plan)
+app/         Blood workspace: `core/` (pure: names, digests, prefix, tags, versions, formula decode, bottle selection, resolver, plan, archive path rules) and `store/` (`.Fs`: verified blobs, streaming extraction, durable publish, lock)
 docs/        the documents above
 lab/         spikes and evidence scripts (throwaway)
 reference/   upstream source copies with their licences; see reference/README.md

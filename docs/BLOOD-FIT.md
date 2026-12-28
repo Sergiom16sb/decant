@@ -61,3 +61,14 @@ Written while building `app/core/`; each line was met as a compiler or lint mess
 - Comparing `Result<Vec<Step>, E>` with `==` needs `Eq` on every type inside, so `Formula` and `Step` derive it.
 - `blood lint` and `bandage` are part of the gate and changed the code: `needless_clone` on read-borrowed parameters (44 sites), `clone_in_loop`, and `high-complexity` (cognitive complexity over 25 split `Formula.from_json`, `resolve` and the tokenizer into small functions).
 - `verify.property` works for ordering laws (reflexive, antisymmetric, transitive) and for "resolver agrees with a reference cycle detector on random graphs"; a mutation that removes the cycle check fails it.
+
+## What K2 showed (2026-12-28, Blood 0.0.25)
+
+Details in [K2-findings](K2-findings.md).
+
+- A workspace with two members works (`workspace.blood` with `members` and `toolchain`, a `package.blood` per member, `Dep { source: .Path { path: "../core" } }`). Names with a dot are fine (`decant.core`). `blood check`, `test`, `lint` and `bandage` run over every member.
+- `caps` is checked where a host layer is **provided**, not where a service is **needed**: see F4. `bandage` `layers` is the rule that keeps the direction of the dependency.
+- `std.sim.sim_fs_cut_sweep` with a `layer ...: std.sim.CutSweepTarget` (`setup`, `run`, `verify`) is a one-call crash test; it also replays a power loss after a **completed** run, which is what exposed the missing fsync. Errors after the cut are ordinary `IoError`s with code 91; the target's `run` must absorb them.
+- A linear file descriptor cannot be kept in an `Option` across steps (`unsupported ownership: the element holds a value that is move-only`); write per chunk with `open`, `write_at`, `close_quiet` under `defer`.
+- `?` on a `Result` value in a function that returns a `Result` propagates as a `Result`; to raise a `fails` error use a function with a `fails` row, not `.value()?` (that adds `std.NotFound`).
+- `std.compress.gzip.compress` and `tar.Writer` with `Options.raw()` build any hostile archive in Blood, so the corpus needs no Python at test time.

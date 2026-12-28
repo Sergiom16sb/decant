@@ -1,0 +1,31 @@
+namespace decant.store
+
+// Making a tree durable before it is renamed into its final place. Without this a crash after the
+// rename can leave a store entry whose files are empty or missing: the crash sweep in
+// crash_tests.blood found exactly that (docs/K2-findings.md). Files are synced first, then each
+// directory, so the names reach the disk too.
+
+/// fsync every regular file and every directory under `dir`, and `dir` itself. Symlinks are
+/// entries of their directory, so syncing the directory is what makes them durable.
+pub fn sync_tree(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let p = "${dir}/${e.name}"
+        match e.kind {
+            std.sys.FileKind.Dir => { sync_tree(p)? },
+            std.sys.FileKind.File => { sync_file(p)? },
+            _ => {},
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+}
+
+fn sync_file(p: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(p, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+}
+
+/// fsync one directory, so a rename or a create inside it is durable.
+pub fn sync_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+}

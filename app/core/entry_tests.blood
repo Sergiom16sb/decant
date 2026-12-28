@@ -1,0 +1,47 @@
+namespace decant.core
+
+fn fault_of(p: str) -> Option<EntryFault> {
+    match check_entry_path(p) { .Ok(_) => .None, .Err(e) => .Some(e) }
+}
+
+test "entry paths: ordinary paths pass, one trailing slash is dropped" {
+    assert check_entry_path("hello/2.12.3/bin/hello") == .Ok("hello/2.12.3/bin/hello")
+    assert check_entry_path("hello/2.12.3/") == .Ok("hello/2.12.3")
+    assert check_entry_path("a") == .Ok("a")
+}
+
+test "entry paths: absolute, parent, dot, empty segments, backslash, NUL and empty are refused" {
+    assert fault_of("") == .Some(EntryFault.Empty)
+    assert fault_of("/etc/passwd") == .Some(EntryFault.Absolute)
+    assert fault_of("a/../b") == .Some(EntryFault.DotSegment)
+    assert fault_of("../a") == .Some(EntryFault.DotSegment)
+    assert fault_of("a/./b") == .Some(EntryFault.DotSegment)
+    assert fault_of("a//b") == .Some(EntryFault.EmptySegment)
+    assert fault_of("a\\b") == .Some(EntryFault.Backslash)
+    assert fault_of("a\u{0}b") == .Some(EntryFault.Nul)
+    assert fault_of("a//") == .Some(EntryFault.EmptySegment)
+}
+
+test "layout: only name and name/version are allowed at the top" {
+    assert in_layout("hello", "hello", "2.12.3")
+    assert in_layout("hello/2.12.3", "hello", "2.12.3")
+    assert in_layout("hello/2.12.3/bin/hello", "hello", "2.12.3")
+    assert !in_layout("hello/2.12.4/bin/hello", "hello", "2.12.3")
+    assert !in_layout("evil/2.12.3/x", "hello", "2.12.3")
+    assert !in_layout("hello2/2.12.3/x", "hello", "2.12.3")
+    assert !in_layout("hello/2.12.3x/y", "hello", "2.12.3")
+    assert !in_layout("hello/other", "hello", "2.12.3")
+}
+
+test "links: relative targets inside the archive are fine, escaping or absolute ones are not" {
+    assert link_stays_inside("hello/2.12.3/lib/libx.so", "libx.so.1")
+    assert link_stays_inside("hello/2.12.3/lib/libx.so", "../share/x")
+    assert link_stays_inside("hello/2.12.3/lib/libx.so", "../../../opt/other/lib/x")
+    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "../../../../etc")
+    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "/etc/passwd")
+    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "")
+    assert !link_stays_inside("top", "..")
+    assert link_stays_inside("top", "other")
+    assert link_stays_inside("hello/2.12.3/lib/libx.so", "a/../b")
+    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "a/../../../../../b")
+}

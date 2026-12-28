@@ -1,0 +1,57 @@
+namespace decant.store
+
+// Crash safety of the publish sequence (ADR-0010, ADR-0013). `std.sim.sim_fs_cut_sweep` runs `run()`
+// once to count the filesystem edges, then again for every edge with the disk cut there, and calls
+// `verify()` on what survived: an entry is either absent or complete, never half there.
+
+fn expected_entries() -> Vec<str> {
+    ["/p/store/D/hello", "/p/store/D/hello/2.12.3", "/p/store/D/hello/2.12.3/README", "/p/store/D/hello/2.12.3/bin-hello"]
+}
+
+/// The digest of the blob built by `hello()`. Built the same way in setup and run.
+fn blob_digest() -> decant.core.Digest64 fails { decant.core.DigestError, tar.Error } {
+    digest_of(gz(hello())?)?
+}
+
+layer PublishTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        let bytes = gz(hello()) catch { e => { let _ = dbg("archive build failed"); fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "gz" } } }
+        std.sys.Fs.make_dir_all("/p/cache")?
+        std.sys.Fs.write_durable(CACHED, bytes, std.os.SyncMode.Stable)?
+    }
+
+    fn run() fails { std.sys.IoError } {
+        let d = blob_digest() catch { e => { fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "digest" } } }
+        let b = verify_blob(CACHED, d) catch { StoreError.Io { what } => { return }, e => { fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "verify" } } }
+        let n = hello_name() catch { e => { fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "name" } } }
+        let v = hello_version() catch { e => { fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "version" } } }
+        // After the cut every call fails with the simulated error: that is the crash, not a bug.
+        let _ = ingest(Store.at(ROOT), b, n, v, small()) catch { StoreError.Io { what } => { Published.AlreadyThere }, StoreError.Extract { why: ExtractError.Io { what } } => { Published.AlreadyThere }, e => { assert false; Published.AlreadyThere } }
+    }
+
+    fn verify() -> bool fails { std.sys.IoError } {
+        let d = blob_digest() catch { e => { fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "digest" } } }
+        let st = Store.at(ROOT)
+        if !st.has(d)? { return true }
+        let all: Vec<str> = []
+        walk(st.entry(d), mut all)?
+        let want: Vec<str> = []
+        for p in expected_entries() { want.push(std.text.replace(p, "/D/", "/${d.hex()}/")) }
+        all.sort()
+        want.sort()
+        if all != want { let _ = dbg(all); let _ = dbg(want); return false }
+        let readme = std.sys.Fs.read_text("${st.entry(d)}/hello/2.12.3/README") catch { std.Malformed { .. } => { return false }, _ => ? }
+        readme == "readme"
+    }
+}
+
+test "crash sweep: at every cut the entry is absent or complete" {
+    provide { std.sim.SimDisk, std.sys.SimFs, PublishTarget } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        let _ = dbg(s.edges())
+        let _ = dbg(s.checks())
+        let _ = dbg(s.first_bad())
+        assert s.baseline()
+        assert s.passed()
+    }
+}

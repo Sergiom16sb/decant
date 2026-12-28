@@ -1,0 +1,53 @@
+namespace decant.core
+
+// Rules for the paths inside a bottle archive, as pure functions. The tar reader already refuses
+// these shapes (docs/K0-findings.md F6, F7); decant checks them again after the join, so a change
+// in the library or a missed case cannot put a byte outside the destination (docs/SECURITY.md S03,
+// S04, ADR-0008 item 4 and 5).
+
+@derive(Eq, Show, Copy)
+pub enum EntryFault { Empty, Nul, Backslash, Absolute, DotSegment, EmptySegment, Layout }
+
+/// The entry path without one trailing slash, or why it cannot be used: relative, no NUL, no
+/// backslash, no empty, `.` or `..` segment.
+pub fn check_entry_path(p: str) -> Result<str, EntryFault> {
+    let s = if p.len() > 1 && p.byte(p.len() - 1) == 47u8 { p[0..p.len() - 1].clone() } else { p.clone() }
+    if s.len() == 0 { return .Err(EntryFault.Empty) }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 0u8 { return .Err(EntryFault.Nul) }
+        if b == 92u8 { return .Err(EntryFault.Backslash) }
+    }
+    if s.byte(0) == 47u8 { return .Err(EntryFault.Absolute) }
+    for seg in s.split("/") {
+        if seg.len() == 0 { return .Err(EntryFault.EmptySegment) }
+        if seg == "." || seg == ".." { return .Err(EntryFault.DotSegment) }
+    }
+    .Ok(s)
+}
+
+/// A bottle holds `<name>/<version>/...` and nothing else at the top (Homebrew `bottle/staging`).
+/// `path` is a checked entry path. `<name>` and `<name>/<version>` themselves are allowed (the
+/// directory entries).
+pub fn in_layout(path: str, name: str, version: str) -> bool {
+    let keg = "${name}/${version}"
+    path == name || path == keg || path.starts_with("${keg}/")
+}
+
+/// Does a symlink at `entry` (a checked entry path) with text `target` stay inside the archive root?
+/// Resolved lexically against the entry's directory. An absolute target never does.
+pub fn link_stays_inside(entry: str, target: str) -> bool {
+    if target.len() == 0 || target.byte(0) == 47u8 { return false }
+    let depth: i64 = 0
+    // the entry's own directory depth: one less than its segment count
+    for seg in entry.split("/") { depth = depth + 1 }
+    depth = depth - 1
+    for seg in target.split("/") {
+        if seg == "" || seg == "." { continue }
+        if seg == ".." {
+            depth = depth - 1
+            if depth < 0 { return false }
+        } else { depth = depth + 1 }
+    }
+    true
+}

@@ -1,0 +1,185 @@
+namespace decant.store
+
+// Streaming extraction of one bottle (a .tar.gz on disk) into a destination directory. Bounded in
+// memory and in output; every entry is checked again after the tar reader has accepted it, so the
+// reader is one layer and not the only one (ADR-0008; docs/SECURITY.md S03 to S05).
+//
+// The blob is a `VerifiedBlob` (store.blood): a file that was hashed and compared, so the extractor
+// cannot be handed an unverified one (S06).
+
+/// Output limits. `standard()` is for real bottles; tests pass small ones to exercise the caps.
+@derive(Eq, Show, Copy)
+pub struct Limits { total_bytes: u64, entry_bytes: u64, entries: u64 }
+
+pub fn Limits.standard() -> Limits {
+    Limits { total_bytes: 4_294_967_296, entry_bytes: 2_147_483_648, entries: 200_000 }
+}
+
+const CHUNK: u64 = 65_536
+const STEP_OUT: u64 = 1_048_576
+
+@derive(Eq, Show)
+pub enum ExtractError {
+    BadGzip,
+    BadTar,
+    TooBig,
+    TooManyEntries,
+    UnsafePath { path: str },
+    UnsafeLink { path: str },
+    WrongLayout { path: str },
+    Unfinished,
+    Io { what: str },
+}
+
+@derive(Eq, Show, Copy)
+pub struct Extracted { files: u64, dirs: u64, links: u64, bytes: u64 }
+
+/// What has been written so far, and the file currently being filled.
+struct Run {
+    dest: str,
+    name: str,
+    version: str,
+    limits: Limits,
+    entries: u64,
+    files: u64,
+    dirs: u64,
+    links: u64,
+    bytes: u64,
+    cur: str,
+    cur_at: u64,
+    symlinks: Set<str>,
+}
+
+fn tar_error(e: tar.Error) -> ExtractError {
+    match e {
+        tar.Error.PathRejected { at, fault } => ExtractError.UnsafePath { path: "offset ${at}" },
+        tar.Error.LinkRejected { at, fault } => ExtractError.UnsafeLink { path: "offset ${at}" },
+        tar.Error.TooLarge { at, what, len, cap } => ExtractError.TooBig,
+        _ => ExtractError.BadTar,
+    }
+}
+
+fn checked(p: str, name: str, version: str) -> str fails { ExtractError } {
+    let clean = match decant.core.check_entry_path(p) { .Ok(s) => s, .Err(f) => { fail ExtractError.UnsafePath { path: p.clone() } } }
+    if !decant.core.in_layout(clean, name, version) { fail ExtractError.WrongLayout { path: p.clone() } }
+    clean
+}
+
+/// Is some proper ancestor of `rel` a symlink declared earlier in this archive? Nothing may be
+/// created through one (docs/SECURITY.md S04); the reader refuses it too, this is the second layer.
+fn through_link(links: Set<str>, rel: str) -> bool {
+    for i in 0..rel.len() {
+        if rel.byte(i) == 47u8 && links.contains(rel[0..i].clone()) { return true }
+    }
+    false
+}
+
+fn file_mode(m: u32) -> u32 { if (m & 73) != 0 { 493 } else { 420 } }
+
+fn begin_entry(mut run: Run, h: tar.Header) needs { std.sys.Fs } fails { ExtractError, std.sys.IoError } {
+    run.entries = run.entries + 1
+    if run.entries > run.limits.entries { fail ExtractError.TooManyEntries }
+    let rel = checked(h.path, run.name, run.version)?
+    if through_link(run.symlinks, rel) { fail ExtractError.UnsafePath { path: h.path.clone() } }
+    let full = "${run.dest}/${rel}"
+    match h.kind {
+        tar.Kind.Directory => {
+            std.sys.Fs.make_dir_all(full)?
+            run.dirs = run.dirs + 1
+        },
+        tar.Kind.Regular => {
+            if h.size > run.limits.entry_bytes { fail ExtractError.TooBig }
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(full), std.sys.OpenHow.CreateNew, file_mode(h.mode))?
+            std.sys.Fs.close(move fd)?
+            run.cur = full
+            run.cur_at = 0
+            run.files = run.files + 1
+        },
+        tar.Kind.Symlink => {
+            if !decant.core.link_stays_inside(rel, h.link) { fail ExtractError.UnsafeLink { path: h.path.clone() } }
+            std.sys.Fs.symlink(h.link, full)?
+            run.symlinks.insert(rel)
+            run.links = run.links + 1
+        },
+        tar.Kind.Hardlink => {
+            let target = checked(h.link, run.name, run.version) catch { ExtractError.UnsafePath { path } => { fail ExtractError.UnsafeLink { path: path } }, e => { fail e } }
+            std.sys.Fs.link_os(std.path.OsPath.from_str("${run.dest}/${target}"), std.path.OsPath.from_str(full))?
+            run.links = run.links + 1
+        },
+    }
+}
+
+/// Append `n` bytes of the reader's buffer to the current file. The file is opened without
+/// following a final symlink and written at an explicit offset, so no file descriptor lives
+/// across tar steps.
+fn append(mut run: Run, chunk: [u8]) needs { std.sys.Fs } fails { ExtractError, std.sys.IoError } {
+    run.bytes = run.bytes + chunk.len()
+    if run.bytes > run.limits.total_bytes { fail ExtractError.TooBig }
+    let fd = std.sys.Fs.open(run.cur, std.sys.OpenHow.WriteOnlyNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, run.cur_at, chunk)?
+    run.cur_at = run.cur_at + chunk.len()
+}
+
+/// Pull steps out of the reader until it wants more input. Returns true at the clean end.
+fn drain(mut rd: tar.Reader, mut run: Run) -> bool needs { std.sys.Fs } fails { ExtractError, std.sys.IoError } {
+    loop {
+        let step = rd.next() catch { e => { fail tar_error(e) } }
+        match step {
+            tar.Step.Entry { header } => { begin_entry(mut run, header)? },
+            tar.Step.Data { at, len } => { append(mut run, rd.buffer()[at..at + len])? },
+            tar.Step.EntryEnd => {},
+            tar.Step.NeedMore => { return false },
+            tar.Step.End => { return true },
+        }
+    }
+    false
+}
+
+/// Extract `blob` under `dest`, which is created. The archive must hold `<name>/<version>/...`.
+/// A failed extraction leaves what it wrote: the caller owns `dest` and removes it.
+pub fn extract_bottle(blob: VerifiedBlob, dest: str, name: decant.core.ValidName, version: decant.core.PkgVersion, limits: Limits) -> Extracted needs { std.sys.Fs } fails { ExtractError } {
+    extract_inner(blob, dest, name, version, limits) catch {
+        std.sys.IoError { kind, path } => { fail ExtractError.Io { what: "${path}: ${std.text.show(kind)}" } },
+        e => { fail e },
+    }
+}
+
+fn extract_inner(blob: VerifiedBlob, dest: str, name: decant.core.ValidName, version: decant.core.PkgVersion, limits: Limits) -> Extracted needs { std.sys.Fs } fails { ExtractError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dest)?
+    let dec = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: limits.total_bytes + limits.entries * 1536 + 1_048_576 })
+    let rd = tar.Reader.with_options(tar.Options {
+        max_entry_bytes: limits.entry_bytes,
+        max_tracked_paths: limits.entries * 2 + 16,
+        ..tar.Options.extract()
+    })
+    let run = Run { dest: dest.clone(), limits, name: name.token(), version: version.raw(), entries: 0, files: 0, dirs: 0, links: 0, bytes: 0, cur: "", cur_at: 0, symlinks: Set.new() }
+    let fd = std.sys.Fs.open(blob.path(), std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let inbuf = std.bytes.Bytes.with_capacity(CHUNK)
+    let plain: Vec<u8> = []
+    let at: u64 = 0
+    let ended = false
+    loop {
+        inbuf.clear()
+        let got = std.sys.Fs.read_at(fd, at, CHUNK, mut inbuf)?
+        if got == 0 { break }
+        at = at + got
+        let used: u64 = 0
+        loop {
+            if used >= got { break }
+            let r = dec.push_bounded(inbuf.view_of()[used..got], STEP_OUT, mut plain) catch { std.compress.gzip.Error.OutputTooLarge => { fail ExtractError.TooBig }, e => { fail ExtractError.BadGzip } }
+            used = used + r.0
+            rd.push(plain.view_of())
+            plain.clear()
+            if drain(mut rd, mut run)? { ended = true }
+        }
+    }
+    dec.finish(mut plain) catch { std.compress.gzip.Error.OutputTooLarge => { fail ExtractError.TooBig }, e => { fail ExtractError.BadGzip } }
+    rd.push(plain.view_of())
+    rd.finish()
+    if drain(mut rd, mut run)? { ended = true }
+    if !ended { fail ExtractError.Unfinished }
+    rd.expect_end() catch { e => { fail tar_error(e) } }
+    Extracted { files: run.files, dirs: run.dirs, links: run.links, bytes: run.bytes }
+}

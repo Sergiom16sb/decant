@@ -156,8 +156,8 @@ Mutation-check every new test by breaking the code on purpose.
 ## 9. Module plan (files, in build order)
 
 ```
-app/core/   name.blood tag.blood formula.blood resolve.blood plan.blood version.blood
-app/store/  atomic.blood lock.blood extract.blood store.blood cellar.blood link.blood
+app/core/   (package decant.core, K1 and K2) name digest prefix bottle host select version formula resolve plan entry
+app/store/  (package decant.store, K2) extract store durable lock; K3 adds cellar link
 app/db/     schema.blood state.blood
 app/net/    http_service.blood live.blood fake.blood ghcr.blood api.blood
 app/platform/ platform_service.blood linux.blood fake.blood relocate_elf.blood relocate_text.blood
