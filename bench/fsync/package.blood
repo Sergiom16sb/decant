@@ -1,0 +1,6 @@
+Package {
+    name: "fsbench"
+    version: "0.1.0"
+    entry: "fsbench.main"
+    caps: [.Fs, .Clock, .Stdio, .Env, .Scheduler]
+}

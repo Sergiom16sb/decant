@@ -1,0 +1,52 @@
+namespace fsbench
+
+// How fast can N freshly written small files be made durable? One mode per process, so that the
+// disk cache of one mode does not help the next. usage: fsbench DIR MODE [N]  (MODE: serial, par, bounded:K)
+
+fn sync_path(p: str) -> u64 needs { std.sys.Fs } {
+    let r = try {
+        let fd = std.sys.Fs.open(p, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        0u64
+    } catch { e => 1u64 }
+    r
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    provide { std.tasks.PoolTasks } { run() }
+}
+
+fn say(s: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out("${s}\n") catch { e => {} } }
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
+    let args = std.os.args()
+    if args.len() < 2 { say("usage: fsbench DIR MODE [N]"); return 2 }
+    let root = args[0].clone()
+    let mode = args[1].clone()
+    let n: u64 = 3000
+    if args.len() > 2 { n = std.text.parse_u64(args[2].clone()) ?? 3000 }
+    let _ = std.sys.Fs.remove_tree(root.clone()) catch { e => {} }
+    std.sys.Fs.make_dir_all(root.clone()) catch { e => { say("cannot make ${root}"); return 2 } }
+    let files: Vec<str> = []
+    for i in 0..n {
+        let p = "${root}/f${i}"
+        std.sys.Fs.write(p.clone(), std.bytes.of_str("file ${i}")) catch { e => { say("write failed"); return 2 } }
+        files.push(p)
+    }
+    let t0 = std.sys.Clock.now()
+    let bad: u64 = 0
+    if mode == "serial" {
+        for f in files { bad = bad + sync_path(f) }
+    } else if mode == "par" {
+        for r in std.tasks.par_map(files, |p| sync_path(p)) { bad = bad + r }
+    } else {
+        let k: u64 = std.text.parse_u64(mode.replace("bounded:", "")) ?? 4
+        let paths = files.clone()
+        for r in std.tasks.for_n_bounded(n, k, |i| sync_path(paths[i])) { bad = bad + r }
+    }
+    let t1 = std.sys.Clock.now()
+    say("${mode} n=${n} width=${std.tasks.Tasks.width()} carriers=${std.tasks.Tasks.carrier_limit()}: ${(t1 - t0) / 1000000} ms (failed ${bad})")
+    let _ = std.sys.Fs.remove_tree(root) catch { e => {} }
+    0
+}

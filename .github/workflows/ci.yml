@@ -168,3 +168,34 @@ jobs:
           name: bench
           path: /tmp/bench
           retention-days: 30
+
+  fsbench:
+    # Only when the commit message contains [fsbench]: how much does running fsyncs at the same time help on
+    # this runner? 3000 small files per mode, one process per mode.
+    if: contains(github.event.head_commit.message, '[fsbench]')
+    name: fsbench (${{ matrix.runner }})
+    needs: gate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "${{ matrix.bandage_sha }}"
+      - name: Build
+        working-directory: bench/fsync
+        run: blood build -o "$RUNNER_TEMP/fsbench"
+      - name: Run
+        run: |
+          nproc; df -T "$HOME" | tail -1
+          for m in serial par bounded:2 bounded:4 bounded:8 bounded:16 bounded:64 bounded:128; do
+            "$RUNNER_TEMP/fsbench" "$HOME/fsb/d" "$m" 3000
+            sync; sleep 1
+          done
