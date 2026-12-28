@@ -2,7 +2,7 @@
 
 A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, verifies them, and can roll back.
 
-Status: **K0 to K5 done (2026-12-28): `decant` installs, upgrades, rolls back, lists and cleans up statically linked bottles from Homebrew, with a state database, crash-tested linking and a formula cache. Dynamically linked bottles are relocated and installed (K5): 99 of 100 random formulae on x86_64 and on arm64 in CI, 18 programs run with `--version` in a sandbox. Benchmarks in [PERFORMANCE](docs/PERFORMANCE.md).** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md), [K3](docs/K3-findings.md), [K4](docs/K4-findings.md), [K5](docs/K5-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
+Status: **K0 to K6 done (2026-12-28): `decant` installs, upgrades, rolls back, lists and cleans up statically linked bottles from Homebrew, with a state database, crash-tested linking and a formula cache. Dynamically linked bottles are relocated and installed (K5): 99 of 100 random formulae on x86_64 and on arm64 in CI, 18 programs run with `--version` in a sandbox. On macOS (Apple silicon, K6) 11 formulae with their dependencies install on a CI runner and run. Benchmarks in [PERFORMANCE](docs/PERFORMANCE.md).** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md), [K3](docs/K3-findings.md), [K4](docs/K4-findings.md), [K5](docs/K5-findings.md), [K6](docs/K6-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
 
 ## Name
 
@@ -14,7 +14,7 @@ The metaphor names the project and nothing else: code, commands and messages use
 
 1. A real, bounded Blood program that exercises the parts a systems tool needs: HTTP and TLS, gzip and tar, SHA-256, SQLite, symlinks, file locking, and binary patching.
 2. Three mature clients already exist (zerobrew in Rust, nanobrew and malt in Zig). Their designs and their security fixes are the best specification available, so we read them closely and port the design, not the feature list. See [REFERENCES](docs/REFERENCES.md).
-3. Linux first. The platform-specific parts sit behind one interface so that a macOS adapter can be written later ([ARCHITECTURE](docs/ARCHITECTURE.md) section 4).
+3. Linux first, then macOS on Apple silicon (K6): the platform-specific parts sit behind one interface ([ARCHITECTURE](docs/ARCHITECTURE.md) section 4).
 
 It is **not** meant to replace Homebrew, and it is **not** safe to use for real installs: Blood's `pkg/tls` and `std.crypto` are unaudited in 0.0.25 (see [SECURITY](docs/SECURITY.md)).
 

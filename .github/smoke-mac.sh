@@ -32,7 +32,7 @@ if ! "$decant" --prefix "$prefix" install "${names[@]}"; then echo "FAIL install
 "$decant" --prefix "$prefix" doctor || { echo "FAIL doctor"; fail=1; }
 
 echo "== signatures"
-checked=0 bad=0 sealed=0
+checked=0 bad=0 inherited=0
 while IFS= read -r -d '' f; do
   case "$(file -b "$f")" in
     *Mach-O*) ;;
@@ -40,27 +40,22 @@ while IFS= read -r -d '' f; do
   esac
   checked=$((checked + 1))
   if ! out=$(codesign --verify --strict "$f" 2>&1); then
-    # Three programs of a bundle (Python.framework, Python.app, Python Launcher.app) are refused by `codesign --strict`
-    # with this message, while the kernel runs them (the run step below proves it for python3.13). The cause is not
-    # known yet: the first one is shown next to the bottle's own copy, to compare. Counted apart, so that any other
-    # failure still fails the run.
-    if grep -q "code has no resources but signature indicates they must be present" <<<"$out"; then
-      sealed=$((sealed + 1))
-      echo "known  resource seal $f"
-      if [ "$sealed" -eq 1 ]; then
-        rel=${f#"$prefix"/Cellar/}
-        orig=$(ls "$prefix"/store/*/"$rel" 2>/dev/null | head -1)
-        echo "-- decant's copy"; codesign -d --verbose=4 "$f" 2>&1 | head -24
-        echo "-- the bottle's own copy ($orig)"; codesign -d --verbose=4 "$orig" 2>&1 | head -24
-        echo "-- is the bottle's copy valid?"; codesign --verify --strict "$orig" 2>&1 | head -3
-      fi
+    # A file that fails is compared with the bottle's own copy in the store, which is what decant read it from: if
+    # the copy fails the same check, the bottle is at fault and not the rewrite (Homebrew's three bundle programs
+    # of python@3.13 are such files: docs/K6-findings.md). Counted apart, so that any file that fails only after
+    # the rewrite still fails the run.
+    rel=${f#"$prefix"/Cellar/}
+    orig=$(ls "$prefix"/store/*/"$rel" 2>/dev/null | head -1)
+    if [ -n "$orig" ] && ! codesign --verify --strict "$orig" >/dev/null 2>&1; then
+      inherited=$((inherited + 1))
+      echo "inherited  $f: $(head -1 <<<"$out" | sed "s|.*: ||" | cut -c1-120)"
       continue
     fi
     bad=$((bad + 1))
     [ "$bad" -le 10 ] && echo "FAIL signature $f: $(head -1 <<<"$out" | cut -c1-160)"
   fi
 done < <(find "$prefix/Cellar" -type f -print0)
-echo "$checked Mach-O files checked: $bad with a bad signature, $sealed bundle programs without their resource seal (known, docs/K6-findings.md)"
+echo "$checked Mach-O files checked: $bad with a bad signature, $inherited that the bottle's own copy fails too"
 [ "$bad" -eq 0 ] || fail=1
 
 echo "== run"

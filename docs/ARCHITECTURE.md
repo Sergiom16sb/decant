@@ -75,8 +75,8 @@ The list is taken from what malt does that is macOS-specific (R19, MaltReader se
 |---|---|---|---|
 | `host() -> Host` (arch, OS release, ordered list of bottle tags to try) | `x86_64_linux` or `arm64_linux`, then `all` | `arm64_sequoia`, older same-arch tags, then `all` | fixed |
 | `build_prefix(tag) -> str` (where the bottle was built, for the pour check) | `/home/linuxbrew/.linuxbrew` | `/opt/homebrew` or `/usr/local` | fixed |
-| `clone_tree(src, dst)` | hard link per file, copy on failure, keep symlinks | `clonefile`, copy on failure | in-memory copy |
-| `relocate(keg_dir, ctx) -> Report` | text placeholders, in-place prefix swap in binaries (NUL padded), ELF RPATH and interpreter | text placeholders, Mach-O load commands, then re-sign (`codesign` ad hoc) and verify | records the call |
+| `clone_tree(src, dst)` | hard link per file, copy on failure, keep symlinks | the same (built in K6: hard links work on APFS; `clonefile` is not used) | in-memory copy |
+| `relocate(keg_dir, ctx) -> Report` | text placeholders, in-place prefix swap in binaries (NUL padded), ELF RPATH and interpreter | text placeholders; Mach-O load-command paths rewritten at the same width, then signed again ad hoc in Blood (`binfmt.sign_adhoc`, no `codesign` process), as built in K6 | records the call |
 | `interrupt` hooks | flag polled between steps | same | manual |
 
 Nothing else is platform-specific in v1. Casks, services (launchd, systemd), sandboxing of scripts and quarantine attributes are out of scope (ADR-0002) and would add operations here only when added to the scope.

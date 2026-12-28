@@ -30,5 +30,5 @@ A decant built on Ubuntu 24.04 needs `GLIBC_2.38` and `GLIBC_ABI_DT_RELR` and do
 - `post_install` steps are not run, so some formulae install but do not work as Homebrew's do.
 - Version ordering is an approximation of Homebrew's.
 - The tar reader runs raw with decant's own checks (K5-findings F6); an outside review of that code has not happened.
-- Only Linux, x86_64 and arm64, glibc 2.38 or newer; no macOS adapter (K6).
+- Linux (x86_64 and arm64, glibc 2.38 or newer) and macOS on Apple silicon (K6, docs/K6-findings.md). No Intel Mac: Blood has no x86_64 macOS toolchain. macOS is checked on a CI runner only, with 11 formulae; the 100-formula sample of K5 was not run there.
 - Licence undecided: [docs/PROBLEMS.md](PROBLEMS.md) and the licence study in the owner's private notes.
