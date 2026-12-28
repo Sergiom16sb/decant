@@ -47,7 +47,7 @@ flowchart LR
 ## Checked
 
 - 4 app tests (`app/interrupt_tests.blood`): asked before any download (nothing fetched, nothing installed, the rerun does it all); asked between two kegs (the first whole and linked, the second made by the rerun); asked after the last keg was started (success); an upgrade stopped between two formulae. Four mutations (a poll removed, the interrupted outcome treated as a fetch error) each fail a test. Plus a rendering and exit-status test and a `reaction_to` test (first asks, later ones kill): 224 tests in all, 6 of them new.
-- `.github/interrupt.sh` against the real binary and the real network, (wired into the smoke job, so it runs on both CI runners; its first CI result is not in yet): one SIGINT and one SIGTERM during a cold `wget` install (exit 130, message, no `bin/wget`, rerun finishes, `doctor` clean), and two SIGINTs 200 ms apart (exit 130, gone within 500 ms, rerun finishes). The script fails 8 of its 12 checks on a decant without this step.
+- `.github/interrupt.sh` against the real binary and the real network, (a step of the smoke job; run 52394939717, 12 of 12 checks passed on x86_64 and on arm64): one SIGINT and one SIGTERM during a cold `wget` install (exit 130, message, no `bin/wget`, rerun finishes, `doctor` clean), and two SIGINTs 200 ms apart (exit 130, gone within 500 ms, rerun finishes). The script fails 8 of its 12 checks on a decant without this step.
 - By hand on the dev box: SIGINT during the keg stage of a warm install stopped after 4 of 5 kegs (`doctor` clean, rerun made the fifth); a signal 0.6 s into a 0.8 s install did not change the outcome.
 
 ## Not covered
