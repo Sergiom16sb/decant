@@ -96,9 +96,10 @@ fn apply_links(mut d: decant.db.State, prefix: str, keg_id: i64, old: Option<dec
         .None => {},
     }
     decant.db.set_state(mut d, keg_id, decant.core.KegState.Linked) catch { e => { fail db_err(e) } }
+    let made: Set<str> = Set.new()
     for p in plans {
         match p.action {
-            decant.core.LinkAction.Create => { try { decant.store.make_symlink(prefix, p.spec)? } catch { e => { fail io_err(e) } } },
+            decant.core.LinkAction.Create => { try { decant.store.make_symlink_in(prefix, p.spec, mut made)? } catch { e => { fail io_err(e) } } },
             decant.core.LinkAction.Replace => { try { decant.store.replace_symlink(prefix, p.spec)? } catch { e => { fail io_err(e) } } },
             _ => {},
         }

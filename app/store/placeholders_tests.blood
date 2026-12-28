@@ -40,3 +40,28 @@ test "file_contains: a marker split across two chunks is found, and a file of ex
         assert !file_contains("/n/empty", MARK)?
     }
 }
+
+test "file_has_any: a marker is found wherever the chunk seam falls inside it, for both of the markers decant looks for" {
+    provide { std.sys.MemFs } {
+        let pats: Vec<str> = [decant.core.PH_ANY, decant.core.PH_LITERAL]
+        for p in pats.clone() {
+            let m = std.bytes.of_str(p)
+            // the marker starts k bytes before the end of the first chunk: k = 1 puts all but one byte in the second
+            for k in 1..(m.len() + 1) {
+                let data = filler(65_536 - k, 120u8)
+                for b in m { data.push(b) }
+                for b in std.bytes.of_str(" and then some more text") { data.push(b) }
+                put("/s/${p.len()}-${k}", data)?
+                assert file_has_any("/s/${p.len()}-${k}", pats)?
+            }
+            // one byte short of the marker is not a marker, wherever it falls
+            for k in 1..m.len() {
+                let data = filler(65_536 - k, 120u8)
+                for i in 0..(m.len() - 1) { data.push(m[i]) }
+                for b in std.bytes.of_str(" and then some more text") { data.push(b) }
+                put("/t/${p.len()}-${k}", data)?
+                assert !file_has_any("/t/${p.len()}-${k}", pats)?
+            }
+        }
+    }
+}

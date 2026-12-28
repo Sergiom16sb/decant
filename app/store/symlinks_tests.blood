@@ -1,0 +1,28 @@
+namespace decant.store
+
+fn spec(path: str, target: str) -> decant.core.LinkSpec { decant.core.LinkSpec { path: path.clone(), target: target.clone() } }
+
+test "make_symlink_in makes each directory once and every link, in more than one directory" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs } {
+        let made: Set<str> = Set.new()
+        make_symlink_in("/p", spec("share/man/man1/a.1", "../../../Cellar/x/1/share/man/man1/a.1"), mut made)?
+        make_symlink_in("/p", spec("share/man/man1/b.1", "../../../Cellar/x/1/share/man/man1/b.1"), mut made)?
+        make_symlink_in("/p", spec("bin/a", "../Cellar/x/1/bin/a"), mut made)?
+        make_symlink_in("/p", spec("share/man/man5/c.5", "../../../Cellar/x/1/share/man/man5/c.5"), mut made)?
+        assert made.len() == 3
+        assert std.sys.Fs.read_link("/p/share/man/man1/a.1")? == "../../../Cellar/x/1/share/man/man1/a.1"
+        assert std.sys.Fs.read_link("/p/share/man/man1/b.1")? == "../../../Cellar/x/1/share/man/man1/b.1"
+        assert std.sys.Fs.read_link("/p/bin/a")? == "../Cellar/x/1/bin/a"
+        assert std.sys.Fs.read_link("/p/share/man/man5/c.5")? == "../../../Cellar/x/1/share/man/man5/c.5"
+    }
+}
+
+test "make_symlink_in refuses a link that exists, as make_symlink does, and keeps the directory" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs } {
+        let made: Set<str> = Set.new()
+        make_symlink_in("/p", spec("bin/a", "t1"), mut made)?
+        let again: Result<(), std.sys.IoError> = try { .Ok(make_symlink_in("/p", spec("bin/a", "t2"), mut made)?) } catch { e => .Err(e) }
+        assert match again { .Err(_) => true, .Ok(_) => false }
+        assert std.sys.Fs.read_link("/p/bin/a")? == "t1"
+    }
+}

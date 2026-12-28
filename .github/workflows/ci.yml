@@ -140,16 +140,6 @@ jobs:
           ref: main
           path: base
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: perf/parallel-sync
-          path: mid
-          persist-credentials: false
-      - name: Build decant with only the parallel sync, to compare against
-        working-directory: mid/app/cli
-        run: |
-          (cd .. && blood pkg fetch)
-          blood build -o "$RUNNER_TEMP/decant-sync"
       - name: Build decant from main, to compare against
         working-directory: base/app/cli
         run: |
@@ -171,7 +161,7 @@ jobs:
           /home/linuxbrew/.linuxbrew/bin/brew --version | head -1
           "$HOME/.local/bin/zb" --version
       - name: Bench
-        run: DECANT_MID="$RUNNER_TEMP/decant-sync" DECANT_BASE="$RUNNER_TEMP/decant-main" BREW_RUNS=3 .github/bench.sh "$RUNNER_TEMP/decant" 7 "tree jq wget git"
+        run: DECANT_BASE="$RUNNER_TEMP/decant-main" BREW_RUNS=3 .github/bench.sh "$RUNNER_TEMP/decant" 7 "tree jq wget git"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

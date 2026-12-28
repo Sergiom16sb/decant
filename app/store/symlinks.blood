@@ -29,6 +29,18 @@ pub fn make_symlink(prefix: str, spec: decant.core.LinkSpec) needs { std.sys.Fs 
     std.sys.Fs.symlink(spec.target, "${prefix}/${spec.path}")?
 }
 
+/// `make_symlink` for a run of links: a directory is made once, and `made` remembers it, so that 3 000
+/// links into `share/man/man1` ask the disk about `share/man/man1` once and not 3 000 times
+/// (about 60 000 failed `stat` calls in a cold `git` install, docs/PERFORMANCE.md).
+pub fn make_symlink_in(prefix: str, spec: decant.core.LinkSpec, mut made: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = parent_of(spec.path)
+    if !made.contains(dir.clone()) {
+        std.sys.Fs.make_dir_all("${prefix}/${dir}")?
+        made.insert(dir)
+    }
+    std.sys.Fs.symlink(spec.target, "${prefix}/${spec.path}")?
+}
+
 /// Remove the symlink at `rel` if it is one and has the text `target`. Returns whether it did.
 pub fn remove_if_ours(prefix: str, rel: str, target: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     match existing_at("${prefix}/${rel}")? {

@@ -4,51 +4,63 @@ namespace decant.store
 // placeholder is relocated as a copy, any other is hard-linked. Streaming, so a large file is never read whole
 // just to be linked.
 
-fn window_has(w: Vec<u8>, pat: [u8]) -> bool {
-    if w.len() < pat.len() { return false }
-    let last = w.len() - pat.len()
-    let i: u64 = 0
-    loop {
-        if i > last { return false }
-        if w[i] == pat[0] {
-            let j: u64 = 1
-            loop {
-                if j >= pat.len() { return true }
-                if w[i + j] != pat[j] { break }
-                j = j + 1
-            }
-        }
-        i = i + 1
-    }
-}
-
 /// Whether the file at `path` contains `pat`.
 pub fn file_contains(path: str, pat: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { file_has_any(path, [pat.clone()])? }
 
-/// Whether the file at `path` contains any of `pats`, read in chunks with an overlap of the longest pattern minus one.
+/// Whether the file at `path` contains any of `pats`. The file is read in chunks and each chunk is searched in
+/// place with `std.bytes.find`; only the bytes around a seam between two chunks are copied, so that a marker
+/// cut by the seam is still found. (The first version copied every byte of every chunk into a vector and
+/// compared them one by one: 285 MB/s, 400 ms for the 114 MB of a `git` install, docs/PERFORMANCE.md.)
 pub fn file_has_any(path: str, pats: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let needles: Vec<Vec<u8>> = []
     let longest: u64 = 1
     for p in pats { let n = std.bytes.of_str(p); if n.len() > longest { longest = n.len() }; needles.push(n) }
+    let keep = longest - 1
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.Fs.close_quiet(move fd)
-    let buf = std.bytes.Bytes.with_capacity(65_536)
+    let buf = std.bytes.Bytes.with_capacity(SCAN_CHUNK)
     let carry: Vec<u8> = []
     let at: u64 = 0
     loop {
         buf.clear()
-        let n = std.sys.Fs.read_at(fd, at, 65_536, mut buf)?
+        let n = std.sys.Fs.read_at(fd, at, SCAN_CHUNK, mut buf)?
         if n == 0 { return false }
         at = at + n
-        let window: Vec<u8> = []
-        for b in carry { window.push(b) }
         let chunk = buf.view_of()
-        for i in 0..chunk.len() { window.push(chunk[i]) }
-        for n in needles { if window_has(window, n.view_of()) { return true } }
-        carry.truncate(0)
-        let keep = longest - 1
-        let from = if window.len() > keep { window.len() - keep } else { 0 }
-        for i in from..window.len() { carry.push(window[i]) }
+        if seam_has(carry, chunk, keep, needles) || any_in(chunk, needles) { return true }
+        remember_tail(mut carry, chunk, keep)
     }
 }
 
+const SCAN_CHUNK: u64 = 65_536
+
+/// Whether any needle is in `window`.
+fn any_in(window: [u8], needles: Vec<Vec<u8>>) -> bool {
+    for nd in needles { if std.bytes.find(window, 0, window.len(), nd.view_of()) < window.len() { return true } }
+    false
+}
+
+/// A marker that starts in `carry` (the last `keep` bytes before `chunk`) and ends in the first `keep` bytes of `chunk`.
+fn seam_has(carry: Vec<u8>, chunk: [u8], keep: u64, needles: Vec<Vec<u8>>) -> bool {
+    if carry.len() == 0 { return false }
+    let seam: Vec<u8> = []
+    for b in carry { seam.push(b) }
+    let head = if chunk.len() < keep { chunk.len() } else { keep }
+    for i in 0..head { seam.push(chunk[i]) }
+    any_in(seam.view_of(), needles)
+}
+
+/// Make `carry` the last `keep` bytes seen so far, also across a chunk shorter than `keep`.
+fn remember_tail(mut carry: Vec<u8>, chunk: [u8], keep: u64) {
+    if chunk.len() >= keep {
+        carry.truncate(0)
+        for i in (chunk.len() - keep)..chunk.len() { carry.push(chunk[i]) }
+        return
+    }
+    for i in 0..chunk.len() { carry.push(chunk[i]) }
+    if carry.len() <= keep { return }
+    let tail: Vec<u8> = []
+    for i in (carry.len() - keep)..carry.len() { tail.push(carry[i]) }
+    carry.truncate(0)
+    for b in tail { carry.push(b) }
+}
