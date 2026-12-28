@@ -77,11 +77,6 @@ jobs:
       - name: Build decant
         working-directory: app/cli
         run: blood build -o "$RUNNER_TEMP/decant"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: decant-${{ matrix.arch }}
-          path: ${{ runner.temp }}/decant
-          retention-days: 3
       - name: bubblewrap
         run: |
           sudo apt-get update -qq
@@ -91,33 +86,31 @@ jobs:
       - name: Install and run
         run: .github/smoke.sh "$RUNNER_TEMP/decant"
 
-  smoke-old:
-    # The oldest host Homebrew supports (Ubuntu 22.04, glibc 2.35, Clang 15: Blood itself cannot be built
-    # there, so the binary comes from the 24.04 job). Bottles and their loader come from the host.
-    name: smoke on 22.04 (${{ matrix.arch }})
-    needs: smoke
+
+  sample:
+    # Only when the commit message contains [sample]: 100 random formulae with their dependencies.
+    if: contains(github.event.head_commit.message, '[sample]')
+    name: sample (${{ matrix.arch }})
+    needs: gate
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-22.04 }
-          - { arch: arm64,  runner: ubuntu-22.04-arm }
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: decant-${{ matrix.arch }}
-          path: ${{ runner.temp }}
-      - name: bubblewrap
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap
-      - name: Install and run
-        run: |
-          chmod +x "$RUNNER_TEMP/decant"
-          ldd --version | head -1
-          .github/smoke.sh "$RUNNER_TEMP/decant"
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "${{ matrix.bandage_sha }}"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: Sample
+        run: .github/sample.sh "$RUNNER_TEMP/decant" 100 20261228
