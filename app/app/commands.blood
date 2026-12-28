@@ -1,0 +1,314 @@
+namespace decant.app
+
+// The commands, one function each. Every mutating one takes the global lock first and gives it back
+// on every path. A command that fails half way leaves whole kegs behind (each keg is its own
+// transaction), never half of one; `doctor` and a retry finish the rest.
+
+@derive(Eq, Show)
+pub enum UseError {
+    Catalog { why: CatalogError },
+    Plan { why: decant.core.PlanError },
+    Fetch { name: str, why: FetchError },
+    Install { name: str, why: InstallError },
+    Db { why: decant.db.DbError },
+    Doctor { why: DoctorError },
+    /// Another decant process holds the lock.
+    Locked,
+    NotInstalled { name: str },
+    /// Keg-only formulae (linked only under `opt`) are not handled yet: whether one is keg-only on Linux depends on the reason, which decant does not read (K5).
+    KegOnly { name: str },
+    /// No older version of this formula is installed.
+    NoPrevious { name: str },
+    Io { what: str },
+}
+
+/// A refusal is something the user can fix; everything else is the environment failing (exit 2 and 1).
+pub fn UseError.is_refusal(e: UseError) -> bool {
+    match e {
+        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } | .KegOnly { .. } => true,
+        .Fetch { why, .. } => match why { FetchError.NeedsRelocation { .. } => true, _ => false },
+        .Install { why, .. } => match why { InstallError.HasDependents { .. } | InstallError.AnotherVersionLinked { .. } => true, InstallError.Link { .. } => true, _ => false },
+        .Catalog { why } => match why { CatalogError.Net { why: n, .. } => match n { decant.core.NetError.Status { code } => code == 404u16, _ => false }, _ => false },
+        _ => false,
+    }
+}
+
+fn uio(e: std.sys.IoError) -> UseError { UseError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } }
+
+/// Seconds since the epoch, from the clock service.
+fn now_secs() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+fn state_path(prefix: str) -> str { "${prefix}/db/state.db" }
+
+fn open_state_at(prefix: str) -> decant.db.State needs { std.sys.Fs } fails { UseError } {
+    try { std.sys.Fs.make_dir_all("${prefix}/db")? } catch { e => { fail uio(e) } }
+    decant.db.open_state(state_path(prefix)) catch { e => { fail UseError.Db { why: e } } }
+}
+
+/// Formulae with a linked keg. A keg that is only staged (an install that stopped between its two commits) does not
+/// count: the next install of that formula links it.
+fn names_installed(mut db: decant.db.State) -> Set<str> needs { std.sys.Fs } fails { UseError } {
+    let out: Set<str> = Set.new()
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    for k in kegs { if k.state == decant.core.KegState.Linked { out.insert(k.name.token()) } }
+    out
+}
+
+fn contains_name(names: Vec<decant.core.ValidName>, n: decant.core.ValidName) -> bool {
+    for x in names { if x == n { return true } }
+    false
+}
+
+/// What an install did, for the CLI to print.
+@derive(Eq, Show)
+pub struct InstallReport {
+    /// `name version`, in the order they were installed.
+    installed: Vec<str>,
+    /// Requested names that were installed already.
+    already: Vec<str>,
+    /// Formulae that define a `post_install` step, which decant does not run (ADR-0002).
+    not_run: Vec<str>,
+}
+
+/// The plan only: what `install` would do, with no lock and no write.
+pub fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let installed = names_installed(mut db)?
+    let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
+    decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+}
+
+fn already_of(names: Vec<decant.core.ValidName>, installed: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names { if installed.contains(n.token()) { out.push(n.token()) } }
+    out
+}
+
+/// Take the lock and open the state file, run `body`, and give both back on every path.
+fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) -> T needs { std.sys.Fs } fails { UseError } {
+    let held = try { decant.store.try_lock(prefix)? } catch { e => { fail uio(e) } }
+    let lock = match held { .Some(l) => l, .None => { fail UseError.Locked } }
+    defer std.sys.Fs.Lock.release(move lock)
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    body(mut db)?
+}
+
+pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names)?) } catch { e => .Err(e) })?
+}
+
+fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+    sweep_tmp(prefix)?
+    let installed = names_installed(mut db)?
+    let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
+    let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+    for s in steps.clone() { if s.formula.keg_only { fail UseError.KegOnly { name: s.formula.name.token() } } }
+    let report = InstallReport { installed: [], already: already_of(names, installed), not_run: [] }
+    for s in steps {
+        let name = s.formula.name.token()
+        let digest = fetch_step(prefix, s) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
+        let reason = if contains_name(names, s.formula.name) { decant.core.Reason.Direct } else { decant.core.Reason.Dependency }
+        let _ = install_keg(mut db, prefix, digest, s.formula.name, s.formula.version, reason, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        report.installed.push("${name} ${s.formula.version.raw()}")
+        if s.formula.post_install_defined { report.not_run.push(name.clone()) }
+    }
+    report
+}
+
+/// Remove every installed version of each name.
+pub fn uninstall_formulae(prefix: str, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(uninstall_in(mut db, prefix, names, force)?) } catch { e => .Err(e) })?
+}
+
+fn uninstall_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let removed: Vec<str> = []
+    for n in names {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
+        for k in kegs {
+            uninstall_keg(mut db, prefix, k, force) catch { e => { fail UseError.Install { name: n.token(), why: e } } }
+            removed.push("${n.token()} ${k.version.raw()}")
+        }
+    }
+    removed
+}
+
+fn linked_of(kegs: Vec<decant.core.Keg>) -> Option<decant.core.Keg> {
+    for k in kegs { if k.state == decant.core.KegState.Linked { return .Some(k.clone()) } }
+    .None
+}
+
+/// Move each linked formula to the newest version the formula API offers. Returns `name old -> new`.
+/// The new keg is built and staged first; the switch is one transaction; the old version stays
+/// (unlinked) for `rollback` until `cleanup` is told otherwise.
+pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(upgrade_in(mut db, prefix, host, only)?) } catch { e => .Err(e) })?
+}
+
+fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+    sweep_tmp(prefix)?
+    let all = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let names: Vec<decant.core.ValidName> = []
+    for k in all {
+        if k.state == decant.core.KegState.Linked && (only.len() == 0 || contains_name(only, k.name)) { names.push(k.name.clone()) }
+    }
+    for n in only { if !contains_name(names, n) { fail UseError.NotInstalled { name: n.token() } } }
+    let done: Vec<str> = []
+    for n in names {
+        match upgrade_one(mut db, prefix, host, n)? { .Some(line) => { done.push(line) }, .None => {} }
+    }
+    done
+}
+
+/// One formula: `Some("name old -> new")` when a newer version was installed and linked.
+fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName) -> Option<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+    let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+    let cur = match linked_of(kegs) { .Some(k) => k, .None => { return .None } }
+    let latest = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
+    if decant.core.PkgVersion.compare(latest.version, cur.version) != decant.core.Order.Greater { return .None }
+    let installed = names_installed(mut db)?
+    let without: Set<str> = Set.new()
+    for x in installed.items_view() { if x != n.token() { without.insert(x.clone()) } }
+    let cat = load_catalog([n.clone()], host, without) catch { e => { fail UseError.Catalog { why: e } } }
+    let steps = decant.core.make_plan([n.clone()], cat, host, without) catch { e => { fail UseError.Plan { why: e } } }
+    for s in steps.clone() { if s.formula.keg_only { fail UseError.KegOnly { name: s.formula.name.token() } } }
+    for s in steps { upgrade_step(mut db, prefix, host, n, cur, s)? }
+    .Some("${n.token()} ${cur.version.raw()} -> ${latest.version.raw()}")
+}
+
+/// One step of an upgrade: the formula itself is staged and switched to, a new dependency is installed.
+fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, cur: decant.core.Keg, s: decant.core.Step) needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { UseError } {
+    let name = s.formula.name.token()
+    let digest = fetch_step(prefix, s) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
+    if s.formula.name == n {
+        let _ = stage_keg(mut db, prefix, digest, s.formula.name, s.formula.version, cur.reason, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        switch_to(mut db, prefix, s.formula.name, s.formula.version) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+    } else {
+        let _ = install_keg(mut db, prefix, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+    }
+}
+
+/// Link the newest installed version below the linked one. No network. Returns `name old -> new`.
+pub fn rollback_formula(prefix: str, name: decant.core.ValidName) -> str needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(rollback_in(mut db, prefix, name)?) } catch { e => .Err(e) })?
+}
+
+/// The newest version in `kegs` that is older than `cur`.
+fn previous_of(kegs: Vec<decant.core.Keg>, cur: decant.core.Keg) -> Option<decant.core.Keg> {
+    let best: Option<decant.core.Keg> = .None
+    for k in kegs {
+        if decant.core.PkgVersion.compare(k.version, cur.version) != decant.core.Order.Less { continue }
+        match best {
+            .Some(b) => { if decant.core.PkgVersion.compare(k.version, b.version) == decant.core.Order.Greater { best = .Some(k.clone()) } },
+            .None => { best = .Some(k.clone()) },
+        }
+    }
+    best
+}
+
+fn rollback_in(mut db: decant.db.State, prefix: str, name: decant.core.ValidName) -> str needs { std.sys.Fs } fails { UseError } {
+    let kegs = decant.db.kegs_named(mut db, name) catch { e => { fail UseError.Db { why: e } } }
+    let cur = match linked_of(kegs) { .Some(k) => k, .None => { fail UseError.NotInstalled { name: name.token() } } }
+    let prev = match previous_of(kegs, cur) { .Some(k) => k, .None => { fail UseError.NoPrevious { name: name.token() } } }
+    switch_to(mut db, prefix, name, prev.version) catch { e => { fail UseError.Install { name: name.token(), why: e } } }
+    "${name.token()} ${cur.version.raw()} -> ${prev.version.raw()}"
+}
+
+/// One line per keg.
+pub fn list_kegs(prefix: str) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let out: Vec<str> = []
+    for k in kegs { out.push("${k.name.token()} ${k.version.raw()} ${k.state.text()} ${k.reason.text()}") }
+    out.sort()
+    out
+}
+
+/// What the ledger and the disk disagree about, optionally repaired.
+pub fn run_doctor(prefix: str, fix: bool) -> (Vec<Finding>, Repaired) needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(doctor_in(mut db, prefix, fix)?) } catch { e => .Err(e) })?
+}
+
+fn doctor_in(mut db: decant.db.State, prefix: str, fix: bool) -> (Vec<Finding>, Repaired) needs { std.sys.Fs } fails { UseError } {
+    let found = diagnose(mut db, prefix) catch { e => { fail UseError.Doctor { why: e } } }
+    if !fix { return (found, Repaired { fixed: 0, left: [] }) }
+    let r = repair(mut db, prefix, found) catch { e => { fail UseError.Doctor { why: e } } }
+    (found, r)
+}
+
+/// Every directory under `<prefix>/tmp`. Called with the lock held, so none of them is in use.
+fn sweep_tmp(prefix: str) -> u64 needs { std.sys.Fs } fails { UseError } {
+    let dir = "${prefix}/tmp"
+    let n: u64 = 0
+    try {
+        if !std.sys.Fs.exists(dir)? { return 0 }
+        for e in std.sys.Fs.list(dir)? { std.sys.Fs.remove_tree("${dir}/${e.name}")?; n = n + 1 }
+    } catch { e => { fail uio(e) } }
+    n
+}
+
+@derive(Eq, Show, Copy)
+pub struct Cleaned {
+    /// Store entries no keg row refers to.
+    store_entries: u64,
+    /// Keg directories no row names.
+    keg_dirs: u64,
+    /// Leftover work directories.
+    tmp_dirs: u64,
+}
+
+/// Delete what nothing refers to: store entries without a keg row, keg directories without a row,
+/// and leftover work directories. The only command that deletes from the store.
+pub fn cleanup(prefix: str) -> Cleaned needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(cleanup_in(mut db, prefix)?) } catch { e => .Err(e) })?
+}
+
+fn cleanup_in(mut db: decant.db.State, prefix: str) -> Cleaned needs { std.sys.Fs } fails { UseError } {
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let used: Set<str> = Set.new()
+    for k in kegs { used.insert(k.store.hex()) }
+    let tmp = sweep_tmp(prefix)?
+    let entries = sweep_store(prefix, used)?
+    let found = diagnose(mut db, prefix) catch { e => { fail UseError.Doctor { why: e } } }
+    Cleaned { store_entries: entries, keg_dirs: sweep_keg_dirs(prefix, found)?, tmp_dirs: tmp }
+}
+
+/// Remove the `store/<digest>` directories no keg uses. Names that are not digests are not ours.
+fn sweep_store(prefix: str, used: Set<str>) -> u64 needs { std.sys.Fs } fails { UseError } {
+    let root = "${prefix}/store"
+    let n: u64 = 0
+    try {
+        if !std.sys.Fs.exists(root)? { return 0 }
+        for e in std.sys.Fs.list(root)? {
+            let is_digest = match decant.core.Digest64.parse(e.name) { .Ok(_) => true, .Err(_) => false }
+            if is_digest && !used.contains(e.name.clone()) {
+                std.sys.Fs.remove_tree("${root}/${e.name}")?
+                n = n + 1
+            }
+        }
+    } catch { e => { fail uio(e) } }
+    n
+}
+
+/// Remove the keg directories `doctor` found with no row, and the formula directory they leave empty.
+fn sweep_keg_dirs(prefix: str, found: Vec<Finding>) -> u64 needs { std.sys.Fs } fails { UseError } {
+    let n: u64 = 0
+    for f in found {
+        match f {
+            Finding.KegDirUnknown { path } => {
+                let full = "${prefix}/${path}"
+                let up = decant.store.parent_of(full)
+                try {
+                    std.sys.Fs.remove_tree(full)?
+                    if std.sys.Fs.exists(up)? && std.sys.Fs.list(up)?.len() == 0 { std.sys.Fs.remove_tree(up)? }
+                } catch { e => { fail uio(e) } }
+                n = n + 1
+            },
+            _ => {},
+        }
+    }
+    n
+}

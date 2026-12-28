@@ -1,0 +1,48 @@
+namespace decant.store
+
+fn put(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_of(path))?
+    std.sys.Fs.write(path, bytes)?
+}
+
+fn filler(n: u64, b: u8) -> Vec<u8> { let v: Vec<u8> = []; for i in 0..n { v.push(b) }; v }
+
+test "placeholders: a text file and a binary file that hold the marker are found, a clean tree is not" {
+    provide { std.sys.MemFs } {
+        put("/k/bin/tool", std.bytes.of_str("#!/bin/sh\nexec @@HOMEBREW_PREFIX@@/bin/real\n"))?
+        let bin = filler(10, 0u8)
+        for b in std.bytes.of_str("@@HOMEBREW_CELLAR@@") { bin.push(b) }
+        put("/k/lib/libx.so", bin)?
+        put("/k/share/doc/README", std.bytes.of_str("hello @@HOMEBREW or @HOMEBREW_ is not it"))?
+        let found = find_placeholders("/k")?
+        found.sort()
+        assert found == ["bin/tool", "lib/libx.so"]
+        put("/clean/bin/tool", std.bytes.of_str("#!/bin/sh\necho hi\n"))?
+        assert find_placeholders("/clean")?.len() == 0
+    }
+}
+
+test "placeholders: a marker split across two chunks is found, and a file of exactly one chunk is read whole" {
+    provide { std.sys.MemFs } {
+        let split = filler(65_530, 120u8)
+        for b in std.bytes.of_str("@@HOMEBREW_X") { split.push(b) }
+        put("/k/a", split)?
+        assert find_placeholders("/k")? == ["a"]
+        let edge = filler(65_536 - 11, 120u8)
+        for b in std.bytes.of_str("@@HOMEBREW_") { edge.push(b) }
+        put("/e/a", edge)?
+        assert find_placeholders("/e")? == ["a"]
+        let nope = filler(200_000, 64u8)
+        put("/n/a", nope)?
+        assert find_placeholders("/n")?.len() == 0
+    }
+}
+
+test "placeholders: a symlink is not followed" {
+    provide { std.sys.MemFs } {
+        put("/outside/secret", std.bytes.of_str("@@HOMEBREW_PREFIX@@"))?
+        std.sys.Fs.make_dir_all("/k/bin")?
+        std.sys.Fs.symlink("/outside/secret", "/k/bin/link")?
+        assert find_placeholders("/k")?.len() == 0
+    }
+}

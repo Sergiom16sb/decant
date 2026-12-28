@@ -1,0 +1,72 @@
+namespace decant.store
+
+// A bottle marked `:any_skip_relocation` should hold no Homebrew placeholder. K4 has no relocation, so
+// before a keg is built from a store entry the entry is searched for `@@HOMEBREW_` (the text Homebrew
+// writes where the prefix, the Cellar or a library path goes). A hit means the assumption is wrong for
+// this bottle and the install stops instead of leaving a keg that points at a prefix that does not exist.
+// K5 replaces this check with the relocation itself.
+
+pub const PLACEHOLDER: str = "@@HOMEBREW_"
+
+fn window_has(w: Vec<u8>, pat: [u8]) -> bool {
+    if w.len() < pat.len() { return false }
+    let last = w.len() - pat.len()
+    let i: u64 = 0
+    loop {
+        if i > last { return false }
+        if w[i] == pat[0] {
+            let j: u64 = 1
+            loop {
+                if j >= pat.len() { return true }
+                if w[i + j] != pat[j] { break }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// Whether the file at `path` contains `pat`, read in chunks with an overlap of `pat.len() - 1` bytes.
+pub fn file_contains(path: str, pat: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let needle = std.bytes.of_str(pat)
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(65_536)
+    let carry: Vec<u8> = []
+    let at: u64 = 0
+    loop {
+        buf.clear()
+        let n = std.sys.Fs.read_at(fd, at, 65_536, mut buf)?
+        if n == 0 { return false }
+        at = at + n
+        let window: Vec<u8> = []
+        for b in carry { window.push(b) }
+        let chunk = buf.view_of()
+        for i in 0..chunk.len() { window.push(chunk[i]) }
+        if window_has(window, needle.view_of()) { return true }
+        carry.truncate(0)
+        let keep = needle.len() - 1
+        let from = if window.len() > keep { window.len() - keep } else { 0 }
+        for i in from..window.len() { carry.push(window[i]) }
+    }
+}
+
+/// Paths (relative to `dir`) of the regular files under it that contain the placeholder. Symlinks are
+/// not followed.
+pub fn find_placeholders(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    scan(dir, "", mut out)?
+    out
+}
+
+fn scan(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let here = if rel.len() == 0 { root.clone() } else { "${root}/${rel}" }
+    for e in std.sys.Fs.list(here)? {
+        let p = if rel.len() == 0 { e.name.clone() } else { "${rel}/${e.name}" }
+        match e.kind {
+            std.sys.FileKind.Dir => { scan(root, p, mut out)? },
+            std.sys.FileKind.File => { if file_contains("${root}/${p}", PLACEHOLDER)? { out.push(p) } },
+            _ => {},
+        }
+    }
+}

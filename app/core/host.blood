@@ -10,3 +10,18 @@ pub enum Relocator { TextOnly, TextAndBinary }
 
 @derive(Show)
 pub struct Host { tags: Vec<BottleTag>, prefix: Prefix, relocator: Relocator }
+
+/// The ELF `e_machine` values of the machines decant has bottles for.
+pub const MACHINE_X86_64: u64 = 62
+pub const MACHINE_AARCH64: u64 = 183
+
+/// The host for Linux on the machine `e_machine` names: the tag Homebrew uses for it, then `all`.
+/// Only text relocation exists until K5, so `:any` and pinned bottles are refused at the pour check.
+pub fn linux_host(machine: u64, move prefix: Prefix) -> Option<Host> {
+    let tag = if machine == MACHINE_X86_64 { "x86_64_linux" } else if machine == MACHINE_AARCH64 { "arm64_linux" } else { return .None }
+    let tags: Vec<BottleTag> = []
+    for s in [tag, "all"] {
+        match BottleTag.parse(s) { .Ok(t) => { tags.push(t) }, .Err(_) => { return .None } }
+    }
+    .Some(Host { tags, prefix, relocator: Relocator.TextOnly })
+}

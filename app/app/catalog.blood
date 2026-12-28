@@ -1,0 +1,41 @@
+namespace decant.app
+
+// Formula metadata for a request: fetch what the resolver says is missing, until nothing is.
+
+@derive(Eq, Show)
+pub enum CatalogError {
+    Net { name: str, why: decant.core.NetError },
+    Formula { name: str, why: decant.core.FormulaError },
+    /// The server answered for another formula than the one asked for.
+    WrongFormula { asked: str, got: str },
+    TooMany,
+}
+
+fn fetch_one(n: decant.core.ValidName) -> decant.core.Formula needs { decant.core.Registry } fails { CatalogError } {
+    let text = try { decant.core.Registry.formula_json(n)? } catch { e => { fail CatalogError.Net { name: n.token(), why: e } } }
+    let f = match decant.core.Formula.from_json(text) { .Ok(f) => f, .Err(e) => { fail CatalogError.Formula { name: n.token(), why: e } } }
+    if f.name != n { fail CatalogError.WrongFormula { asked: n.token(), got: f.name.token() } }
+    f
+}
+
+/// One formula, fetched.
+pub fn load_formula(n: decant.core.ValidName) -> decant.core.Formula needs { decant.core.Registry } fails { CatalogError } {
+    fetch_one(n)?
+}
+
+/// The formulae reachable from `roots` that are not installed, as a catalog the planner can use.
+pub fn load_catalog(roots: Vec<decant.core.ValidName>, host: decant.core.Host, installed: Set<str>) -> Map<str, decant.core.Formula> needs { decant.core.Registry } fails { CatalogError } {
+    let cat: Map<str, decant.core.Formula> = Map.new()
+    let rounds: u64 = 0
+    loop {
+        let need = decant.core.missing(roots, cat, host, installed)
+        if need.len() == 0 { break }
+        rounds = rounds + 1
+        if rounds > decant.core.MAX_NODES { fail CatalogError.TooMany }
+        for n in need {
+            let f = fetch_one(n)?
+            cat.insert(n.token(), f)
+        }
+    }
+    cat
+}

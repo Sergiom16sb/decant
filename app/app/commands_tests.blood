@@ -1,0 +1,301 @@
+namespace decant.app
+
+// The commands against an in-memory registry and an in-memory disk. Names: `tool` needs `lib`.
+
+fn try_install(names: Vec<str>) -> Result<InstallReport, UseError> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { decant.core.NameError, decant.core.PrefixError } {
+    let h = host()?
+    let r = roots(names)?
+    try { .Ok(install_formulae(PREFIX, h, r)?) } catch { e => .Err(e) }
+}
+
+fn shop() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.0", ["lib"], "TOOL1")?])
+}
+
+fn kegs_line() -> str needs { std.sys.Fs } fails { decant.db.DbError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    let out: Vec<str> = []
+    for k in decant.db.all_kegs(mut db)? { out.push("${k.name.token()} ${k.version.raw()} ${k.state.text()} ${k.reason.text()}") }
+    out.sort()
+    std.text.join(out, ", ")
+}
+
+fn read(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("${PREFIX}/${rel}")? }
+
+fn tmp_entries() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("${PREFIX}/tmp")? { return 0 }
+    std.sys.Fs.list("${PREFIX}/tmp")?.len()
+}
+
+fn store_entries() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("${PREFIX}/store")? { return 0 }
+    std.sys.Fs.list("${PREFIX}/store")?.len()
+}
+
+test "install: the dependency first, both linked, reasons recorded, links and bottle content in place" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.installed == ["lib 1.0", "tool 1.0"]
+        assert rep.already.len() == 0
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        assert read("bin/tool")? == "TOOL1"
+        assert read("bin/lib")? == "LIB1"
+        assert std.sys.Fs.read_link("${PREFIX}/opt/tool")? == "../Cellar/tool/1.0"
+        assert store_entries()? == 2
+        assert tmp_entries()? == 0
+    }
+}
+
+test "install: asking again changes nothing and downloads nothing" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let seen = RegProbe.asked().len()
+        let r = try_install(["tool"])?
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.installed.len() == 0
+        assert rep.already == ["tool"]
+        assert RegProbe.asked().len() == seen
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+    }
+}
+
+test "install: an installed dependency is not fetched again" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        let _ = try_install(["tool"])?
+        let asked = RegProbe.asked()
+        let n_lib_blobs: u64 = 0
+        for a in asked { if a.starts_with("blob ") && a == "blob ${sha_hex(bottle_bytes("lib", "1.0", "LIB1")?)}" { n_lib_blobs = n_lib_blobs + 1 } }
+        assert n_lib_blobs == 1
+        assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked direct"
+    }
+}
+
+test "install: a bottle whose bytes do not match the digest in the metadata installs nothing and leaves no work directory" {
+    let good = published("tool", "1.0", [], "TOOL1")?
+    let evil = bottle_bytes("tool", "1.0", "EVIL")?
+    let w = registry_of([Pub { json: good.json.clone(), blob: (good.blob.0.clone(), evil) }])
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.Fetch { why, .. }) => (match why { FetchError.Store { why: decant.store.StoreError.Mismatch } => true, _ => false }), _ => false }
+        assert kegs_line()? == ""
+        assert store_entries()? == 0
+        assert tmp_entries()? == 0
+        assert !std.sys.Fs.exists("${PREFIX}/bin/tool")?
+    }
+}
+
+test "install: a bottle that holds Homebrew placeholders is refused and its store entry removed" {
+    let bytes = bottle_bytes("tool", "1.0", "#!/bin/sh\nexec @@HOMEBREW_PREFIX@@/bin/real\n")?
+    let sha = sha_hex(bytes)
+    let w = single("tool", formula_text("tool", "1.0", [], sha, ":any_skip_relocation"), sha, bytes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
+        assert match r { .Err(UseError.Fetch { why: FetchError.NeedsRelocation { path, .. }, .. }) => path == "tool/1.0/bin/tool" || path == "bin/tool", _ => false }
+        assert store_entries()? == 0
+        assert kegs_line()? == ""
+    }
+}
+
+test "install: a bottle that needs binary relocation (:any) is refused before anything is downloaded" {
+    let bytes = bottle_bytes("tool", "1.0", "T")?
+    let sha = sha_hex(bytes)
+    let w = single("tool", formula_text("tool", "1.0", [], sha, ":any"), sha, bytes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.Plan { .. }) => true, _ => false }
+        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
+        assert RegProbe.asked() == ["formula tool"]
+    }
+}
+
+test "install: an unknown formula is a refusal, an answer for another formula is a failure" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["nosuchthing"])?
+        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
+    }
+    let lib = published("lib", "1.0", [], "L")?
+    let swapped = single("tool", lib.json.1, lib.blob.0, lib.blob.1)
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(swapped.0.clone(), swapped.1.clone()) } {
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.Catalog { why: CatalogError.WrongFormula { .. } }) => true, _ => false }
+        assert kegs_line()? == ""
+    }
+}
+
+test "install: invalid names never reach the registry" {
+    assert decant.core.ValidName.parse("../../etc/passwd") is .Err(_)
+}
+
+test "uninstall: a dependency is refused while its dependent is installed, then goes with --force; an unknown name is refused" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let lib = roots(["lib"])?
+        let r: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, lib, false)?) } catch { e => .Err(e) }
+        assert match r { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        let gone = uninstall_formulae(PREFIX, roots(["tool"])?, false)?
+        assert gone == ["tool 1.0"]
+        let gone2 = uninstall_formulae(PREFIX, lib, false)?
+        assert gone2 == ["lib 1.0"]
+        assert kegs_line()? == ""
+        assert !std.sys.Fs.exists("${PREFIX}/bin/tool")?
+        assert store_entries()? == 2
+        let tool = roots(["tool"])?
+        let none: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, tool, false)?) } catch { e => .Err(e) }
+        assert match none { .Err(UseError.NotInstalled { .. }) => true, _ => false }
+    }
+}
+
+test "cleanup: store entries nothing refers to, work directories and unknown keg directories go; used entries stay" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let _ = uninstall_formulae(PREFIX, roots(["tool"])?, false)?
+        std.sys.Fs.make_dir_all("${PREFIX}/tmp/9999-1/tree")?
+        std.sys.Fs.make_dir_all("${PREFIX}/Cellar/ghost/1.0/bin")?
+        std.sys.Fs.make_dir_all("${PREFIX}/store/not-a-digest")?
+        let c = cleanup(PREFIX)?
+        assert c == Cleaned { store_entries: 1, keg_dirs: 1, tmp_dirs: 1 }
+        assert kegs_line()? == "lib 1.0 linked dependency"
+        assert store_entries()? == 2
+        assert std.sys.Fs.exists("${PREFIX}/store/not-a-digest")?
+        assert !std.sys.Fs.exists("${PREFIX}/Cellar/ghost")?
+        assert read("bin/lib")? == "LIB1"
+        let again = cleanup(PREFIX)?
+        assert again == Cleaned { store_entries: 0, keg_dirs: 0, tmp_dirs: 0 }
+    }
+}
+
+fn newer() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.1", ["lib"], "TOOL11")?])
+}
+
+test "upgrade then rollback: the new version is linked in one switch, the old one stays for rollback, rollback needs no network" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let none = upgrade_formulae(PREFIX, host()?, [])?
+            assert none == ["tool 1.0 -> 1.1"]
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct, tool 1.1 linked direct"
+            assert read("bin/tool")? == "TOOL11"
+            assert std.sys.Fs.read_link("${PREFIX}/opt/tool")? == "../Cellar/tool/1.1"
+            let again = upgrade_formulae(PREFIX, host()?, [])?
+            assert again.len() == 0
+        }
+        provide { FakeRegistry([], []) } {
+            let back = rollback_formula(PREFIX, roots(["tool"])?[0].clone())?
+            assert back == "tool 1.1 -> 1.0"
+            assert read("bin/tool")? == "TOOL1"
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct, tool 1.1 unlinked direct"
+            assert RegProbe.asked().len() == 0
+            let again = roots(["tool"])?[0].clone()
+            let r: Result<str, UseError> = try { .Ok(rollback_formula(PREFIX, again)?) } catch { e => .Err(e) }
+            assert match r { .Err(UseError.NoPrevious { .. }) => true, _ => false }
+        }
+    }
+}
+
+test "upgrade: a formula that is not installed is refused" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let h = host()?
+        let only = roots(["tool"])?
+        let r: Result<Vec<str>, UseError> = try { .Ok(upgrade_formulae(PREFIX, h, only)?) } catch { e => .Err(e) }
+        assert match r { .Err(UseError.NotInstalled { .. }) => true, _ => false }
+    }
+}
+
+test "list and doctor report what the ledger says, and doctor --fix leaves a healthy prefix alone" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        assert list_kegs(PREFIX)? == ["lib 1.0 linked dependency", "tool 1.0 linked direct"]
+        let d = run_doctor(PREFIX, true)?
+        assert d.0.len() == 0
+        assert d.1.fixed == 0
+    }
+}
+
+test "install: a keg-only formula is refused before anything is downloaded" {
+    let bytes = bottle_bytes("tool", "1.0", "T")?
+    let sha = sha_hex(bytes)
+    let w = single("tool", formula_text_with("tool", "1.0", [], sha, ":any_skip_relocation", true), sha, bytes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.KegOnly { name }) => name == "tool", _ => false }
+        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
+        assert RegProbe.asked() == ["formula tool"]
+        assert kegs_line()? == ""
+    }
+}
+
+fn unstage_lib() needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError, LinkError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    let lib = decant.db.kegs_named(mut db, nm("lib")?)?[0].clone()
+    decant.db.set_state(mut db, lib.id, decant.core.KegState.Unlinked)?
+    let rows = decant.db.links_of(mut db, lib.id)?
+    decant.db.delete_links(mut db, lib.id)?
+    let _ = remove_rows(PREFIX, rows)?
+}
+
+test "install: a staged keg left by an interrupted install is linked by the next install, not skipped" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        unstage_lib()?
+        assert kegs_line()? == "lib 1.0 unlinked direct"
+        let r = try_install(["tool"])?
+        assert match r { .Ok(_) => true, .Err(_) => false }
+        assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked direct"
+        assert read("bin/lib")? == "LIB1"
+    }
+}
+
+fn install_at(root: str, names: Vec<str>) -> Result<InstallReport, UseError> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { decant.core.NameError, decant.core.PrefixError } {
+    let h = host()?
+    let r = roots(names)?
+    try { .Ok(install_formulae(root, h, r)?) } catch { e => .Err(e) }
+}
+
+fn install_held(root: str, h: decant.core.Host, r: Vec<decant.core.ValidName>) -> Option<Result<InstallReport, UseError>> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let held = decant.store.try_lock(root)?
+    match held {
+        .Some(l) => {
+            let out: Result<InstallReport, UseError> = try { .Ok(install_formulae(root, h, r)?) } catch { e => .Err(e) }
+            std.sys.Fs.Lock.release(move l)
+            .Some(out)
+        },
+        .None => .None,
+    }
+}
+
+test "install: while another process holds the lock the command refuses and changes nothing; the lock is free again afterwards" {
+    let w = shop()?
+    provide { std.sys.SystemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-cmd")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let r = match install_held(root.clone(), host()?, roots(["tool"])?)? { .Some(x) => x, .None => { assert false; return } }
+        assert match r { .Err(UseError.Locked) => true, _ => false }
+        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
+        assert RegProbe.asked().len() == 0
+        assert !std.sys.Fs.exists("${root}/Cellar")?
+        let again = install_at(root, ["tool"])?
+        assert match again { .Ok(_) => true, .Err(_) => false }
+        assert std.sys.Fs.read_text("${root}/bin/tool")? == "TOOL1"
+        let st = std.sys.Fs.stat("${root}/Cellar/tool/1.0/bin/tool")?
+        assert st.mode & 0o111 != 0
+    }
+}

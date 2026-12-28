@@ -77,7 +77,7 @@ pub fn ingest(s: Store, blob: VerifiedBlob, name: decant.core.ValidName, version
     out
 }
 
-fn remove_quiet(p: str) needs { std.sys.Fs } {
+pub fn remove_quiet(p: str) needs { std.sys.Fs } {
     std.sys.Fs.remove_tree(p) catch { std.sys.IoError { .. } => { let _ = dbg("cleanup of a work directory failed") } }
 }
 

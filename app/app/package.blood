@@ -9,5 +9,5 @@ Package {
         Dep { name: "decant.db", source: .Path { path: "../db" }, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "decant.store", source: .Path { path: "../store" }, caps: [.Fs] }
     ]
-    test_deps: [Dep { name: "verify", source: .Blood }]
+    test_deps: [Dep { name: "verify", source: .Blood }, Dep { name: "tar", source: .Blood }]
 }

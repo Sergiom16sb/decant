@@ -1,0 +1,53 @@
+namespace decant.app
+
+// A crash sweep over the whole install command: formula metadata, download, hash, extract, publish
+// to the store, stage, link, for a formula and its dependency. The disk is cut before and after every
+// filesystem edge, with power-loss seeds. After the cut and `doctor`, what is left is one of the
+// states below (each keg commits on its own), and running the install again reaches the end.
+
+const LIB_DONE: str = "lib 1.0 linked | bin/lib,opt/lib"
+
+fn pipeline_states() -> Vec<str> {
+    [EMPTY, "lib 1.0 unlinked | ", LIB_DONE, "lib 1.0 linked,tool 1.0 unlinked | bin/lib,opt/lib", "lib 1.0 linked,tool 1.0 linked | bin/lib,bin/tool,opt/lib,opt/tool"]
+}
+
+fn all_done() -> str { "lib 1.0 linked,tool 1.0 linked | bin/lib,bin/tool,opt/lib,opt/tool" }
+
+/// Run the install and say whether it went through. After the cut every call fails.
+fn pipeline_once() -> bool needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let h = host() catch { e => { fail invalid("host") } }
+    let r = roots(["tool"]) catch { e => { fail invalid("names") } }
+    let went: Result<InstallReport, UseError> = try { .Ok(install_formulae(PREFIX, h, r)?) } catch { e => .Err(e) }
+    match went { .Ok(_) => true, .Err(_) => false }
+}
+
+layer PipelineTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all(PREFIX)? }
+    fn run() fails { std.sys.IoError } { let _ = pipeline_once()? }
+    fn verify() -> bool fails { std.sys.IoError } {
+        // A disk cut before the state file exists holds nothing to recover; the retry below covers it.
+        let there = std.sys.Fs.exists(DB)?
+        if there && !in_states(recovered(), pipeline_states()) { return false }
+        if !pipeline_once()? { return false }
+        match opened() {
+            .None => false,
+            .Some(db) => {
+                defer db.close()
+                is(snapshot(mut db), all_done())
+            },
+        }
+    }
+}
+
+@timeout(ms: 600000)
+test "crash sweep: the whole install is at a whole-keg state at every cut, and a retry completes it" {
+    let w = shop()?
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), PipelineTarget } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        let _ = dbg(s.edges())
+        let _ = dbg(s.checks())
+        let _ = dbg(s.first_bad())
+        assert s.baseline()
+        assert s.passed()
+    }
+}

@@ -1,0 +1,102 @@
+namespace decant.app
+
+// A registry in memory for the use-case tests: formula JSON by name and bottle bytes by digest, and a
+// log of what was asked for. The bytes are real gzip tarballs, so they go through the real extractor.
+
+pub shareable service RegProbe {
+    /// `formula <name>` and `blob <digest>` lines, in call order.
+    fn asked() -> Vec<str>;
+}
+
+priv struct RegState { log: Vec<str> }
+
+pub layer FakeRegistry(move formulas: Vec<(str, str)>, move blobs: Vec<(str, Vec<u8>)>): decant.core.Registry, RegProbe needs { std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<RegState>> = std.sync.Shared.new_mutex<RegState>(RegState { log: [] })
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
+        let line = "formula ${name.token()}"
+        std.sync.Shared.with_mutex<RegState, ()>(state, |mut st: RegState| -> () { st.log.push(line.clone()) })
+        for f in formulas { if f.0 == name.token() { return f.1.clone() } }
+        fail decant.core.NetError.Status { code: 404u16 }
+    }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
+        let line = "blob ${file.sha256.hex()}"
+        std.sync.Shared.with_mutex<RegState, ()>(state, |mut st: RegState| -> () { st.log.push(line.clone()) })
+        for b in blobs {
+            if b.0 == file.sha256.hex() {
+                try { std.sys.Fs.write(dest, b.1)? } catch { e => { fail decant.core.NetError.Io { what: e.path.clone() } } }
+                return b.1.len()
+            }
+        }
+        fail decant.core.NetError.Status { code: 404u16 }
+    }
+    fn asked() -> Vec<str> {
+        std.sync.Shared.with_mutex<RegState, Vec<str>>(state, |mut st: RegState| -> Vec<str> { st.log.clone() })
+    }
+}
+
+struct Ent { h: tar.Header, data: str }
+
+fn tar_file(path: str, data: str) -> Ent { Ent { h: tar.Header { mode: 493, ..tar.Header.file(path, data.len()) }, data: data.clone() } }
+fn tar_dir(path: str) -> Ent { Ent { h: tar.Header.dir(path), data: "" } }
+
+fn tarball(es: Vec<Ent>) -> Vec<u8> fails { tar.Error } {
+    let w = tar.Writer.with_options(tar.Options.raw())
+    let out: Vec<u8> = []
+    for e in es { w.write_entry(e.h, std.bytes.of_str(e.data).view_of(), mut out)? }
+    w.finish(mut out)?
+    out
+}
+
+/// A bottle of `name` `version` holding `bin/<name>` with `content`, as gzip bytes.
+fn bottle_bytes(name: str, version: str, content: str) -> Vec<u8> fails { tar.Error } {
+    std.compress.gzip.compress(tarball([tar_dir(name), tar_dir("${name}/${version}"), tar_dir("${name}/${version}/bin"), tar_file("${name}/${version}/bin/${name}", content)])?.view_of())
+}
+
+fn sha_hex(bytes: Vec<u8>) -> str { std.enc.hex_32(std.crypto.sha256(bytes.view_of())) }
+
+/// The formula JSON Homebrew would serve, for a bottle whose bytes hash to `sha`.
+fn formula_text(name: str, version: str, deps: Vec<str>, sha: str, cellar: str) -> str { formula_text_with(name, version, deps, sha, cellar, false) }
+
+fn formula_text_with(name: str, version: str, deps: Vec<str>, sha: str, cellar: str, keg_only: bool) -> str {
+    let ds: Vec<str> = []
+    for d in deps { ds.push("\"${d}\"") }
+    let j: Vec<str> = []
+    j.push("{\"name\":\"${name}\",\"versions\":{\"stable\":\"${version}\"},\"revision\":0,")
+    j.push("\"dependencies\":[${std.text.join(ds, ",")}],\"keg_only\":${keg_only},\"post_install_defined\":false,")
+    j.push("\"bottle\":{\"stable\":{\"files\":{\"x86_64_linux\":{\"cellar\":\"${cellar}\",")
+    j.push("\"url\":\"https://ghcr.io/v2/homebrew/core/${name}/blobs/sha256:${sha}\",\"sha256\":\"${sha}\"}}}}}")
+    std.text.join(j, "")
+}
+
+/// What a test registry serves for one formula.
+struct Pub { json: (str, str), blob: (str, Vec<u8>) }
+
+fn published(name: str, version: str, deps: Vec<str>, content: str) -> Pub fails { tar.Error } {
+    let bytes = bottle_bytes(name, version, content)?
+    let sha = sha_hex(bytes)
+    Pub { json: (name.clone(), formula_text(name, version, deps, sha, ":any_skip_relocation")), blob: (sha, bytes) }
+}
+
+fn registry_of(ps: Vec<Pub>) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) {
+    let js: Vec<(str, str)> = []
+    let bs: Vec<(str, Vec<u8>)> = []
+    for p in ps { js.push(p.json.clone()); bs.push(p.blob.clone()) }
+    (js, bs)
+}
+
+fn host() -> decant.core.Host fails { decant.core.PrefixError } {
+    let p = decant.core.Prefix.parse(PREFIX, decant.core.PrefixPolicy.Strict)?
+    match decant.core.linux_host(decant.core.MACHINE_X86_64, move p) { .Some(h) => h, .None => { fail decant.core.PrefixError.Root } }
+}
+
+fn roots(names: Vec<str>) -> Vec<decant.core.ValidName> fails { decant.core.NameError } {
+    let out: Vec<decant.core.ValidName> = []
+    for n in names { out.push(decant.core.ValidName.parse(n)?) }
+    out
+}
+
+fn single(name: str, json: str, sha: str, bytes: Vec<u8>) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) {
+    let js: Vec<(str, str)> = [(name.clone(), json.clone())]
+    let bs: Vec<(str, Vec<u8>)> = [(sha.clone(), bytes.clone())]
+    (js, bs)
+}
