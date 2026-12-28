@@ -1,4 +1,4 @@
-# K5 findings (branch `feat/k5-relocation`, not merged)
+# K5 findings
 
 Milestone K5 ([PLAN](PLAN.md)): Linux relocation. Blood **0.0.25**, Linux x86_64, 2026-12-28. Code: `app/core/relocate.blood` (pure), `app/store/cellar.blood` and `placeholders.blood` (the keg is built with relocated copies), `app/app/loader.blood` (the interpreter link), `app/store/extract.blood` and `app/core/entry.blood` (the archive rules, see F6). Everything below was **run** except what is listed at the end.
 
