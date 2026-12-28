@@ -274,3 +274,26 @@ jobs:
         run: blood build -o "$RUNNER_TEMP/decant"
       - name: Install real bottles, check their signatures, run them
         run: .github/smoke-mac.sh "$RUNNER_TEMP/decant"
+
+  sample-mac:
+    # Only when the commit message contains [sample-mac]: the sample of `sample` on macOS arm64, with the
+    # signature check of every Mach-O file. Ten billed minutes for each one, so it is not run with [sample].
+    if: contains(github.event.head_commit.message, '[sample-mac]')
+    name: sample (macOS arm64)
+    needs: gate
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 -
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: Sample
+        run: .github/sample.sh "$RUNNER_TEMP/decant" 100 20261228
