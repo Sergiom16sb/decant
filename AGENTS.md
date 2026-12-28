@@ -15,9 +15,23 @@ Everything that goes into git is in English: docs, comments, commit messages, br
 - The gate (once `app/` exists): `blood check`, `blood test`, `blood lint` with 0 findings, then `~/Documents/github/Blood/.sandbox/bin/bandage` with no findings. Never run `blood check` and `blood test` in parallel. Mutation-check new tests by breaking the code on purpose.
 - `export PATH="$HOME/.blood/bin:$PATH"` for `blood`.
 
-## Code index (optional)
+## Code index (use it first)
 
-`graphify` 0.9.137 is installed in its own venv, off the PATH: `~/.local/share/graphify/venv/bin/graphify` (wheel SHA-256 and the frozen dependency list are in `~/.local/share/graphify/`). It reads the `.blood` files with its Blood extractor, locally, with no model call. `graphify update .` (about a second) writes `graphify-out/` (git-ignored); `.graphifyignore` leaves out `reference/` and `docs/`. Use `graphify def NAME`, `callers NAME`, `outline FILE` for lookups; `chain` misses call paths that go through full namespace calls or closures (measured once), so confirm with `rg`. Do not install its hooks or skill without the owner's OK.
+`graphify` 0.9.137 is installed in its own venv, off the PATH. In a shell: `G=~/.local/share/graphify/venv/bin/graphify` (wheel SHA-256 and the frozen dependency list are in `~/.local/share/graphify/`). It reads the `.blood` files with its Blood extractor, locally, with no model call, and the owner asked that it be the first tool for navigating code here.
+
+**When.** Before `grep` or opening files to answer "where is X defined", "who calls X", "what is in this file", "what does X touch"; and always before changing the signature of a function, to list its callers (the `built_for` change of K6 was audited this way).
+
+| Question | Command | Gives |
+|---|---|---|
+| where is it defined | `$G def NAME` | file, line and the signature |
+| who calls it | `$G callers NAME` | each caller with its line; then a `graph-miss` list of call lines that `rg` found and the graph has no edge for (calls through a full namespace such as `decant.core.f(..)`): read both lists |
+| what is in this file | `$G outline FILE` | the types, functions and constants with their lines |
+| what is it connected to | `$G explain NAME` | the node and its edges (`calls`, `references`, `contains`) |
+| is there a path from A to B | `$G chain A B` | a call path; it misses paths through full namespace calls or closures, so a "no path" is not proof |
+
+**Keep it current.** The index is a file (`graphify-out/`, git-ignored) per checkout, so each worktree has its own: run `$G update .` in the worktree you are editing, after the edits and before asking (about a second, no network). A lookup on a stale index lies about lines and callers. `.graphifyignore` leaves out `reference/` and `docs/`.
+
+**Limits.** It indexes code, not documents; `chain` and `callers` can miss call lines (confirm with `rg`, which the `callers` output already does); the compiler is the final word on arity. Do not install its hooks or skill, and do not give it a model key, without the owner's OK.
 
 ## `reference/` is read-only
 

@@ -118,7 +118,7 @@ Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that
 | P24 | Already upstream: #4417, closed 2026-12-27 by PR #7009 (in `dev`, not in 0.0.25). Not filed again, a comment with a text-column measurement was added on 2026-12-28; decant keeps a constant `= ?` query per link and revisits the batched lookup when a release has the fix | Whether the fix covers an index on a text column was not checked: only 0.0.25 was available |
 | P25 | Already upstream: #8909 (open, no comment yet; its text is this finding). Not filed again | A comment saying that the workaround is to open the watcher on the main thread, before any `fork`, and run the work on a task, is possible; the owner decides |
 | P26 | Not filed: no minimal reproduction. Same family as #10179 (a diagnostic pointing at the next use, not at the `match`) | Revisit if it shows up again with a reduction |
-| P27 | No upstream issue found (`binfmt verify_adhoc`, `binfmt sign_adhoc`, `verify_adhoc BadBlob`). Drafted as U11 in docs/UPSTREAM.md, not filed | The owner decides |
+| P27 | No upstream issue found (`binfmt verify_adhoc`, `binfmt sign_adhoc`, `verify_adhoc BadBlob`). **Filed as #11101 on 2026-12-28** with the owner's OK (U11 in docs/UPSTREAM.md) | Nothing to do until it is answered |
 
 ### Rule that came out of this
 
