@@ -1,0 +1,91 @@
+# Gate and smoke test on clean machines. Everything fetched is pinned: actions by commit, the Blood
+# compiler and bandage by SHA-256. No secrets, read-only token.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  BANDAGE_VERSION: "0.2.0"
+
+jobs:
+  gate:
+    name: gate (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood and bandage (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "${{ matrix.bandage_sha }}"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: check
+        working-directory: app
+        run: blood check
+      - name: test
+        working-directory: app
+        run: blood test
+      - name: lint (0 findings, advice included)
+        working-directory: app
+        run: blood lint
+      - name: bandage
+        working-directory: app
+        run: |
+          bandage
+          bandage complexity
+
+  smoke:
+    # Real bottles from the real registry, installed into a fresh prefix, then each program is run
+    # with `--version` inside bubblewrap: no network, no home, /usr and the prefix read-only.
+    name: smoke (${{ matrix.runner }})
+    needs: gate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04,     blood_sha: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-22.04-arm, blood_sha: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "${{ matrix.bandage_sha }}"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: bubblewrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          # Ubuntu 24.04 blocks unprivileged user namespaces by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Install and run
+        run: .github/smoke.sh "$RUNNER_TEMP/decant"
