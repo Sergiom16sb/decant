@@ -34,20 +34,40 @@ pub fn in_layout(path: str, name: str, version: str) -> bool {
     path == name || path == keg || path.starts_with("${keg}/")
 }
 
-/// Does a symlink at `entry` (a checked entry path) with text `target` stay inside the archive root?
-/// Resolved lexically against the entry's directory. An absolute target never does.
+/// Does a symlink at `entry` (a checked entry path `<name>/<version>/...`) with text `target` stay inside
+/// the prefix once the keg stands at `<prefix>/Cellar/<name>/<version>`? Real bottles link into sibling kegs
+/// and into `etc` (`../../../../etc/ld.so.conf`, `../../../ca-certificates/...`), so climbing out of the keg is
+/// allowed as far as the prefix root and no further. An absolute target never stays inside.
+///
+/// Only a leading run of `..` may climb: a `..` after a name is refused. The target is resolved here without
+/// looking at the disk; if a `..` could follow a symlink directory declared earlier in the archive, the
+/// lexical answer and the real one would differ and two links could add up to an escape (a ladder).
 pub fn link_stays_inside(entry: str, target: str) -> bool {
     if target.len() == 0 || target.byte(0) == 47u8 { return false }
-    let depth: i64 = 0
-    // the entry's own directory depth: one less than its segment count
+    let depth: i64 = 1
     for seg in entry.split("/") { depth = depth + 1 }
     depth = depth - 1
+    let named = false
     for seg in target.split("/") {
         if seg == "" || seg == "." { continue }
         if seg == ".." {
+            if named { return false }
             depth = depth - 1
             if depth < 0 { return false }
-        } else { depth = depth + 1 }
+        } else {
+            named = true
+            depth = depth + 1
+        }
     }
     true
+}
+
+/// `s` with ASCII `A`-`Z` turned into `a`-`z`; every other byte is kept.
+pub fn fold_ascii(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }

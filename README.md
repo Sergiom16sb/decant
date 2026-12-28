@@ -2,7 +2,7 @@
 
 A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, verifies them, and can roll back.
 
-Status: **K0 to K4 done (2026-12-28): `decant` installs, upgrades, rolls back, lists and cleans up statically linked bottles from Homebrew, with a state database, crash-tested linking and a formula cache. Dynamically linked bottles are refused until K5 (relocation).** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md), [K3](docs/K3-findings.md), [K4](docs/K4-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
+Status: **K0 to K4 done (2026-12-28): `decant` installs, upgrades, rolls back, lists and cleans up statically linked bottles from Homebrew, with a state database, crash-tested linking and a formula cache. Dynamically linked bottles are installed on branch `feat/k5-relocation` (relocation, K5), not merged and not yet run.** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md), [K3](docs/K3-findings.md), [K4](docs/K4-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
 
 ## Name
 

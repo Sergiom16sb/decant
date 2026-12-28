@@ -162,7 +162,7 @@ fn rebuild_keg(mut db: decant.db.State, prefix: str, name: str, version: str) ->
     for k in kegs {
         if k.version != v { continue }
         let entry = decant.store.Store.at(prefix).entry(k.store)
-        let made = try { decant.store.materialize(prefix, entry, n, v)? ; true } catch { decant.store.CellarError.NoSuchEntry { path } => false, decant.store.CellarError.Io { what } => { fail DoctorError.Io { what } } }
+        let made = try { decant.store.materialize(prefix, entry, n, v)? ; true } catch { decant.store.CellarError.NoSuchEntry { path } => false, decant.store.CellarError.Io { what } => { fail DoctorError.Io { what } }, decant.store.CellarError.Relocate { path, why } => { fail DoctorError.Io { what: "cannot relocate ${path}" } }, decant.store.CellarError.TooLarge { path } => { fail DoctorError.Io { what: "too large to relocate: ${path}" } } }
         return made
     }
     false

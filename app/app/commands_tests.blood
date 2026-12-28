@@ -2,7 +2,8 @@ namespace decant.app
 
 // The commands against an in-memory registry and an in-memory disk. Names: `tool` needs `lib`.
 
-fn try_install(names: Vec<str>) -> Result<InstallReport, UseError> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { decant.core.NameError, decant.core.PrefixError } {
+fn try_install(names: Vec<str>) -> Result<InstallReport, UseError> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { decant.core.NameError, decant.core.PrefixError, std.sys.IoError } {
+    fake_loader()?
     let h = host()?
     let r = roots(names)?
     try { .Ok(install_formulae(PREFIX, h, r)?) } catch { e => .Err(e) }
@@ -90,25 +91,56 @@ test "install: a bottle whose bytes do not match the digest in the metadata inst
     }
 }
 
-test "install: a bottle that holds Homebrew placeholders is refused and its store entry removed" {
+test "install: a script with a Homebrew placeholder is relocated into the keg, the store entry is left as downloaded" {
     let bytes = bottle_bytes("tool", "1.0", "#!/bin/sh\nexec @@HOMEBREW_PREFIX@@/bin/real\n")?
     let sha = sha_hex(bytes)
     let w = single("tool", formula_text("tool", "1.0", [], sha, ":any_skip_relocation"), sha, bytes)
     provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let r = try_install(["tool"])?
-        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
-        assert match r { .Err(UseError.Fetch { why: FetchError.NeedsRelocation { path, .. }, .. }) => path == "tool/1.0/bin/tool" || path == "bin/tool", _ => false }
-        assert store_entries()? == 0
-        assert kegs_line()? == ""
+        assert match r { .Ok(_) => true, .Err(_) => false }
+        assert read("bin/tool")? == "#!/bin/sh\nexec /dt/bin/real\n"
+        let entries = std.sys.Fs.list("${PREFIX}/store")?
+        assert entries.len() == 1
+        let kept = std.sys.Fs.read_text("${PREFIX}/store/${entries[0].name}/tool/1.0/bin/tool")?
+        assert kept.contains("@@HOMEBREW_PREFIX@@")
     }
 }
 
-test "install: a bottle that needs binary relocation (:any) is refused before anything is downloaded" {
-    let bytes = bottle_bytes("tool", "1.0", "T")?
+test "install: a marker decant cannot place refuses the install, links nothing and keeps nothing in the Cellar" {
+    let bytes = bottle_bytes("tool", "1.0", "#!/bin/sh\nexec @@HOMEBREW_LIBRARY@@/x\n")?
     let sha = sha_hex(bytes)
-    let w = single("tool", formula_text("tool", "1.0", [], sha, ":any"), sha, bytes)
+    let w = single("tool", formula_text("tool", "1.0", [], sha, ":any_skip_relocation"), sha, bytes)
     provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let r = try_install(["tool"])?
+        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
+        assert match r { .Err(UseError.Install { why: InstallError.Cellar { why: decant.store.CellarError.Relocate { path, .. } }, .. }) => path == "bin/tool", _ => false }
+        assert kegs_line()? == ""
+        assert !std.sys.Fs.exists("${PREFIX}/Cellar/tool")?
+        assert !std.sys.Fs.exists("${PREFIX}/bin/tool")?
+    }
+}
+
+test "install: a pinned bottle (absolute cellar) gets the build prefix replaced in its files" {
+    let bytes = bottle_bytes("tool", "1.0", "#!/bin/sh\nlocaledir=/home/linuxbrew/.linuxbrew/share/locale\n")?
+    let sha = sha_hex(bytes)
+    let w = single("tool", formula_text("tool", "1.0", [], sha, "/home/linuxbrew/.linuxbrew/Cellar"), sha, bytes)
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        assert match r { .Ok(_) => true, .Err(_) => false }
+        assert read("bin/tool")? == "#!/bin/sh\nlocaledir=/dt/share/locale\n"
+    }
+}
+
+test "install: a pinned bottle is refused, before anything is downloaded, when the prefix is longer than its build prefix" {
+    let bytes = bottle_bytes("tool", "1.0", "T")?
+    let sha = sha_hex(bytes)
+    let w = single("tool", formula_text("tool", "1.0", [], sha, "/home/linuxbrew/.linuxbrew/Cellar"), sha, bytes)
+    let long = decant.core.Prefix.parse("/home/linuxbrew/.linuxbrew-extra", decant.core.PrefixPolicy.AllowLong)?
+    let h = match decant.core.linux_host(std.os.CpuArch.X86_64, move long) { .Some(x) => x, .None => { assert false; return } }
+    let names = roots(["tool"])?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let r: Result<InstallReport, UseError> = try { .Ok(install_formulae(PREFIX, h, names)?) } catch { e => .Err(e) }
         assert match r { .Err(UseError.Plan { .. }) => true, _ => false }
         assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
         assert RegProbe.asked() == ["formula tool"]

@@ -5,18 +5,33 @@ namespace decant.store
 // symlinks are recreated. The keg is built next to its final name and renamed into place, after
 // its files and directories were fsynced, so a keg that is visible is complete.
 //
-// Relocation (K5) will have to replace a hard link by a copy before it edits a file: an edit in
-// place would change the store entry too. That is the one place hard links are dangerous.
+// A file that holds a Homebrew placeholder is not linked: it is read, relocated (docs/adr/0009,
+// `decant.core.relocate_file`) and written as a new file, because an edit in place would change the
+// store entry too. That is the one place hard links are dangerous. Every other file is linked.
 
 @derive(Eq, Show)
 pub enum CellarError {
     /// The store entry has no `<name>/<version>` directory.
     NoSuchEntry { path: str },
+    /// A file could not be relocated; the keg was not built. `path` is relative to the keg.
+    Relocate { path: str, why: decant.core.RelocError },
+    /// A file that needs relocation is bigger than `MAX_RELOCATE_BYTES`.
+    TooLarge { path: str },
     Io { what: str },
 }
 
 @derive(Eq, Show, Copy)
-pub struct Materialized { dirs: u64, hard_links: u64, copies: u64, symlinks: u64 }
+pub struct Materialized { dirs: u64, hard_links: u64, copies: u64, symlinks: u64, relocated: u64 }
+
+/// Why a tree could not be cloned: the disk, or a file that cannot be relocated.
+@derive(Eq, Show)
+enum CloneError {
+    Disk { what: str },
+    Reloc { path: str, why: decant.core.RelocError },
+    Big { path: str },
+}
+
+fn disk(e: std.sys.IoError) -> CloneError { CloneError.Disk { what: "${e.path}: ${std.text.show(e.kind)}" } }
 
 pub fn keg_dir(prefix: str, name: decant.core.ValidName, version: decant.core.PkgVersion) -> str {
     "${prefix}/Cellar/${name.token()}/${version.raw()}"
@@ -24,26 +39,53 @@ pub fn keg_dir(prefix: str, name: decant.core.ValidName, version: decant.core.Pk
 
 fn io_what(e: std.sys.IoError) -> str { "${e.path}: ${std.text.show(e.kind)}" }
 
-/// Recreate `src` under `dst` (which exists): directories, hard links or copies of files, symlinks.
-fn clone_tree(src: str, dst: str, mut done: Materialized) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for e in std.sys.Fs.list(src)? {
-        let from = "${src}/${e.name}"
-        let to = "${dst}/${e.name}"
+/// A file in the store entry and where its copy goes in the keg.
+struct Spot { from: str, to: str }
+
+/// A relocated copy of `spot.from` at `spot.to`, with the executable bit the store entry has. `rel` is the path
+/// inside the keg, for error messages.
+fn write_relocated(spot: Spot, rel: str, prefix: str) needs { std.sys.Fs } fails { CloneError } {
+    let st = try { std.sys.Fs.stat(spot.from)? } catch { e => { fail disk(e) } }
+    if st.len > decant.core.MAX_RELOCATE_BYTES { fail CloneError.Big { path: rel.clone() } }
+    let data = try { std.sys.Fs.read(spot.from)? } catch { e => { fail disk(e) } }
+    let out = match decant.core.relocate_file(data, prefix) { .Ok(o) => o, .Err(why) => { fail CloneError.Reloc { path: rel.clone(), why } } }
+    let mode: u32 = if (st.mode & 73) != 0 { 493 } else { 420 }
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(spot.to), std.sys.OpenHow.CreateNew, mode)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, 0, out.view_of())?
+    } catch { e => { fail disk(e) } }
+}
+
+/// One regular file: relocated into a copy if it holds a marker, else hard-linked, else copied.
+fn place_file(spot: Spot, rel: str, prefix: str, mut done: Materialized) needs { std.sys.Fs } fails { CloneError } {
+    let marked = try { file_has_any(spot.from, [decant.core.PH_ANY, decant.core.PH_LITERAL])? } catch { x => { fail disk(x) } }
+    if marked {
+        write_relocated(spot, rel, prefix)?
+        done.relocated = done.relocated + 1
+        return
+    }
+    let linked = try { std.sys.Fs.link_os(std.path.OsPath.from_str(spot.from), std.path.OsPath.from_str(spot.to))?; true } catch { std.sys.IoError { .. } => false }
+    if linked { done.hard_links = done.hard_links + 1; return }
+    try { let _ = std.sys.Fs.copy_file(spot.from, spot.to)? } catch { x => { fail disk(x) } }
+    done.copies = done.copies + 1
+}
+
+/// Recreate `dirs.from` under `dirs.to` (which exists): directories, files (see `place_file`), symlinks. `rel` is
+/// the path inside the keg.
+fn clone_tree(dirs: Spot, rel: str, prefix: str, mut done: Materialized) needs { std.sys.Fs } fails { CloneError } {
+    for e in try { std.sys.Fs.list(dirs.from)? } catch { x => { fail disk(x) } } {
+        let spot = Spot { from: "${dirs.from}/${e.name}", to: "${dirs.to}/${e.name}" }
+        let here = if rel.len() == 0 { e.name.clone() } else { "${rel}/${e.name}" }
         match e.kind {
             std.sys.FileKind.Dir => {
-                std.sys.Fs.make_dir_all(to)?
+                try { std.sys.Fs.make_dir_all(spot.to)? } catch { x => { fail disk(x) } }
                 done.dirs = done.dirs + 1
-                clone_tree(from, to, mut done)?
+                clone_tree(spot, here, prefix, mut done)?
             },
-            std.sys.FileKind.File => {
-                let linked = try { std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))?; true } catch { std.sys.IoError { .. } => false }
-                if linked { done.hard_links = done.hard_links + 1 } else {
-                    let _ = std.sys.Fs.copy_file(from, to)?
-                    done.copies = done.copies + 1
-                }
-            },
+            std.sys.FileKind.File => { place_file(spot, here, prefix, mut done)? },
             std.sys.FileKind.Symlink => {
-                std.sys.Fs.symlink(std.sys.Fs.read_link(from)?, to)?
+                try { std.sys.Fs.symlink(std.sys.Fs.read_link(spot.from)?, spot.to)? } catch { x => { fail disk(x) } }
                 done.symlinks = done.symlinks + 1
             },
             _ => {},
@@ -56,7 +98,7 @@ fn clone_tree(src: str, dst: str, mut done: Materialized) needs { std.sys.Fs } f
 pub fn materialize(prefix: str, entry: str, name: decant.core.ValidName, version: decant.core.PkgVersion) -> Materialized needs { std.sys.Fs } fails { CellarError } {
     let src = "${entry}/${name.token()}/${version.raw()}"
     let dest = keg_dir(prefix, name, version)
-    let none = Materialized { dirs: 0, hard_links: 0, copies: 0, symlinks: 0 }
+    let none = Materialized { dirs: 0, hard_links: 0, copies: 0, symlinks: 0, relocated: 0 }
     let there = try { std.sys.Fs.exists(dest)? } catch { e => { fail CellarError.Io { what: io_what(e) } } }
     if there { return none }
     let present = try { std.sys.Fs.exists(src)? } catch { e => { fail CellarError.Io { what: io_what(e) } } }
@@ -66,12 +108,26 @@ pub fn materialize(prefix: str, entry: str, name: decant.core.ValidName, version
     try {
         if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove_tree(tmp)? }
         std.sys.Fs.make_dir_all(tmp)?
-        clone_tree(src, tmp, mut done)?
+    } catch { e => { fail CellarError.Io { what: io_what(e) } } }
+    try { clone_tree(Spot { from: src.clone(), to: tmp.clone() }, "", prefix, mut done)? } catch {
+        CloneError.Disk { what } => { remove_work(tmp, "${prefix}/Cellar/${name.token()}"); fail CellarError.Io { what } },
+        CloneError.Reloc { path, why } => { remove_work(tmp, "${prefix}/Cellar/${name.token()}"); fail CellarError.Relocate { path, why } },
+        CloneError.Big { path } => { remove_work(tmp, "${prefix}/Cellar/${name.token()}"); fail CellarError.TooLarge { path } },
+    }
+    try {
         sync_tree(tmp)?
         std.sys.Fs.rename(tmp, dest)?
         sync_dir("${prefix}/Cellar/${name.token()}")?
     } catch { e => { fail CellarError.Io { what: io_what(e) } } }
     done
+}
+
+/// A half-built keg is not kept: the next attempt starts clean, and `doctor` would otherwise report it.
+fn remove_work(tmp: str, formula_dir: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(tmp)?
+        if std.sys.Fs.exists(formula_dir)? && std.sys.Fs.list(formula_dir)?.len() == 0 { std.sys.Fs.remove_tree(formula_dir)? }
+    } catch { std.sys.IoError { .. } => { let _ = dbg("could not remove a half-built keg") } }
 }
 
 /// Everything under `dir`, relative to it, directories before their contents, names in order.

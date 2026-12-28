@@ -11,7 +11,7 @@ test "render: text from the network cannot carry terminal control bytes" {
     let evil = "x\u{1b}]0;owned\u{7}y"
     let a = render_error(UseError.Catalog { why: CatalogError.Net { name: "t", why: decant.core.NetError.Transport { what: evil } } })
     assert a == "could not fetch the formula t: x\\x1b]0;owned\\x07y"
-    let b = render_error(UseError.Fetch { name: "t", why: FetchError.NeedsRelocation { name: "t", path: "bin/\u{1b}[31m" } })
+    let b = render_error(UseError.Fetch { name: "t", why: FetchError.Io { what: "bin/\u{1b}[31m" } })
     assert !b.contains("\u{1b}")
     let c = render_error(UseError.Io { what: "\r" })
     assert c == "\\x0d"

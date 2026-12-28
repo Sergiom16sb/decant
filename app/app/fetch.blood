@@ -8,8 +8,6 @@ pub enum FetchError {
     Net { why: decant.core.NetError },
     Store { why: decant.store.StoreError },
     Io { what: str },
-    /// The bottle holds `@@HOMEBREW_` text; without relocation (K5) it cannot be installed.
-    NeedsRelocation { name: str, path: str },
 }
 
 fn fio(e: std.sys.IoError) -> FetchError { FetchError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } }
@@ -30,11 +28,5 @@ fn download_and_publish(store: decant.store.Store, tmp: str, step: decant.core.S
     let _ = try { decant.core.Registry.download(step.formula, step.file, blob)? } catch { e => { fail FetchError.Net { why: e } } }
     let verified = try { decant.store.verify_blob(blob, digest)? } catch { e => { fail FetchError.Store { why: e } } }
     let _ = try { decant.store.ingest(store, verified, step.formula.name, step.formula.version, decant.store.Limits.standard())? } catch { e => { fail FetchError.Store { why: e } } }
-    let entry = store.entry(digest)
-    let hits = try { decant.store.find_placeholders(entry)? } catch { e => { fail fio(e) } }
-    if hits.len() > 0 {
-        decant.store.remove_quiet(entry)
-        fail FetchError.NeedsRelocation { name: step.formula.name.token(), path: hits[0].clone() }
-    }
     digest.clone()
 }

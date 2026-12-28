@@ -33,15 +33,34 @@ test "layout: only name and name/version are allowed at the top" {
     assert !in_layout("hello/other", "hello", "2.12.3")
 }
 
-test "links: relative targets inside the archive are fine, escaping or absolute ones are not" {
+test "links: relative targets inside the prefix are fine, escaping or absolute ones are not" {
     assert link_stays_inside("hello/2.12.3/lib/libx.so", "libx.so.1")
     assert link_stays_inside("hello/2.12.3/lib/libx.so", "../share/x")
     assert link_stays_inside("hello/2.12.3/lib/libx.so", "../../../opt/other/lib/x")
-    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "../../../../etc")
+    // out of the keg, into the prefix: sibling kegs and etc
+    assert link_stays_inside("binutils/2.47/etc/ld.so.conf", "../../../../etc/ld.so.conf")
+    assert link_stays_inside("certifi/2026/lib/python3.12/site-packages/certifi/core.py", "../../../python3.15/site-packages/certifi/core.py")
+    assert link_stays_inside("hello/2.12.3/lib/libx.so", "../../../../etc")
+    // above the prefix
+    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "../../../../../etc")
+    assert !link_stays_inside("binutils/2.47/etc/ld.so.conf", "../../../../../etc/passwd")
     assert !link_stays_inside("hello/2.12.3/lib/libx.so", "/etc/passwd")
     assert !link_stays_inside("hello/2.12.3/lib/libx.so", "")
-    assert !link_stays_inside("top", "..")
+    assert !link_stays_inside("top", "../..")
     assert link_stays_inside("top", "other")
-    assert link_stays_inside("hello/2.12.3/lib/libx.so", "a/../b")
+}
+
+test "links: a .. after a name is refused, so two links cannot add up to an escape" {
+    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "a/../b")
+    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "up/..")
     assert !link_stays_inside("hello/2.12.3/lib/libx.so", "a/../../../../../b")
+    assert !link_stays_inside("hello/2.12.3/lib/libx.so", "current/../x")
+    assert link_stays_inside("hello/2.12.3/lib/libx.so", "./current/Makefile.inc")
+    assert link_stays_inside("hello/2.12.3/lib/libx.so", "../lib/./libx.so.1")
+}
+
+test "fold_ascii: only ASCII capitals change" {
+    assert fold_ascii("OPENSSL_Version.3ssl.gz") == "openssl_version.3ssl.gz"
+    assert fold_ascii("ÉA") == "Éa"
+    assert fold_ascii("") == ""
 }

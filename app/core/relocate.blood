@@ -1,0 +1,260 @@
+namespace decant.core
+
+// Relocation: what a bottle needs before it can live in a prefix of our own (docs/adr/0009).
+// Homebrew writes `@@HOMEBREW_PREFIX@@` and `@@HOMEBREW_CELLAR@@` where the prefix goes. Measured on 14 real
+// Linux bottles (docs/K4-findings.md, K5-findings.md) the marker sits in exactly three places:
+//   - text files (pkg-config files, `*-config` scripts)                       -> replaced, any length
+//   - the ELF interpreter string (`PT_INTERP`)                                -> replaced in place
+//   - the ELF RPATH and RUNPATH strings (`DT_RPATH`, `DT_RUNPATH` in .dynstr) -> replaced in place
+// A string in an ELF file never grows: the new text is written over the old one and the rest is
+// padded with NUL, so no offset in the file moves. If it would not fit, the file is refused.
+//
+// Pinned bottles (docs/K5-findings.md) also carry the build prefix `/home/linuxbrew/.linuxbrew` as plain C
+// strings in `.rodata`, and static archives carry them too. Those are replaced at the SAME WIDTH: the new prefix
+// followed by enough `/` to fill the old text (`/tmp/dt` + slashes + `/Cellar/...`). A path with repeated
+// slashes names the same file, and no byte after the string moves, so it is safe for any string layout (C or
+// length-prefixed). A marker left anywhere after the rewrite (another placeholder) is a refusal, so a
+// half-relocated program is never installed. Pure bytes in, bytes out: the store does the I/O.
+
+pub const PH_PREFIX: str = "@@HOMEBREW_PREFIX@@"
+pub const PH_CELLAR: str = "@@HOMEBREW_CELLAR@@"
+/// The prefix Homebrew builds Linux bottles under; pinned bottles hold it as it is.
+pub const PH_LITERAL: str = "/home/linuxbrew/.linuxbrew"
+/// Every Homebrew placeholder starts with this.
+pub const PH_ANY: str = "@@HOMEBREW_"
+
+const DT_RPATH: i64 = 15
+const DT_RUNPATH: i64 = 29
+const DT_STRTAB: i64 = 5
+const DT_STRSZ: i64 = 10
+const DYN_ENTRY_BYTES: u64 = 16
+const MAX_DYN_ENTRIES: u64 = 4096
+
+@derive(Eq, Show)
+pub enum RelocError {
+    /// Starts with the ELF magic but is not an ELF64 little-endian file this code reads.
+    NotElf,
+    /// A rewritten string would be longer than the space it has in the file.
+    TooLong { what: str },
+    /// A marker is still there after the rewrite.
+    Leftover { what: str },
+    /// A header points outside the file.
+    Malformed { what: str },
+}
+
+fn matches_at(data: [u8], i: u64, pat: [u8]) -> bool {
+    if i + pat.len() > data.len() { return false }
+    std.bytes.eq(data[i..i + pat.len()], pat)
+}
+
+/// Whether `data` holds the start of a Homebrew placeholder or the build prefix itself.
+pub fn has_placeholder(data: [u8]) -> bool {
+    let pat = std.bytes.of_str(PH_ANY)
+    let lit = std.bytes.of_str(PH_LITERAL)
+    let i: u64 = 0
+    loop {
+        if i >= data.len() { return false }
+        if data[i] == 64u8 && matches_at(data, i, pat.view_of()) { return true }
+        if data[i] == 47u8 && matches_at(data, i, lit.view_of()) { return true }
+        i = i + 1
+    }
+}
+
+/// `data` with `@@HOMEBREW_PREFIX@@` and the build prefix replaced by `prefix`, and `@@HOMEBREW_CELLAR@@` by
+/// `prefix/Cellar`. Other placeholders stay, so the caller can see them.
+pub fn fill_placeholders(data: [u8], prefix: str) -> Vec<u8> {
+    let p = std.bytes.of_str(PH_PREFIX)
+    let c = std.bytes.of_str(PH_CELLAR)
+    let l = std.bytes.of_str(PH_LITERAL)
+    let pre = std.bytes.of_str(prefix)
+    let cel = std.bytes.of_str("${prefix}/Cellar")
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    loop {
+        if i >= data.len() { break }
+        if data[i] == 64u8 {
+            if matches_at(data, i, p.view_of()) {
+                for b in pre.view_of() { out.push(b) }
+                i = i + p.len()
+                continue
+            }
+            if matches_at(data, i, c.view_of()) {
+                for b in cel.view_of() { out.push(b) }
+                i = i + c.len()
+                continue
+            }
+        }
+        if data[i] == 47u8 && matches_at(data, i, l.view_of()) {
+            for b in pre.view_of() { out.push(b) }
+            i = i + l.len()
+            continue
+        }
+        out.push(data[i])
+        i = i + 1
+    }
+    out
+}
+
+fn push_slashes(mut out: Vec<u8>, n: u64) { let k: u64 = 0; while k < n { out.push(47u8); k = k + 1 } }
+
+/// Same-width replacement for binary files: `data` as long as before, each marker replaced by the prefix and
+/// as many `/` as fill the old text (after the prefix; for the Cellar marker before `/Cellar`).
+pub fn fill_padded(data: [u8], prefix: str) -> Result<Vec<u8>, RelocError> {
+    let pre = std.bytes.of_str(prefix)
+    // marker, and what follows the prefix in its replacement
+    let table: Vec<(str, str)> = [(PH_PREFIX, ""), (PH_CELLAR, "/Cellar"), (PH_LITERAL, "")]
+    let pats: Vec<Vec<u8>> = []
+    let tails: Vec<Vec<u8>> = []
+    for t in table { pats.push(std.bytes.of_str(t.0)); tails.push(std.bytes.of_str(t.1)) }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    loop {
+        if i >= data.len() { break }
+        let hit = marker_at(data, i, pats)
+        if hit >= pats.len() {
+            out.push(data[i])
+            i = i + 1
+            continue
+        }
+        let width = pats[hit].len()
+        let used = pre.len() + tails[hit].len()
+        if used > width { return .Err(RelocError.TooLong { what: std.text.from_utf8_lossy(pats[hit].view_of()) }) }
+        for b in pre.view_of() { out.push(b) }
+        push_slashes(mut out, width - used)
+        for b in tails[hit].view_of() { out.push(b) }
+        i = i + width
+    }
+    .Ok(out)
+}
+
+/// Which of `pats` starts at `data[i]`, or `pats.len()` when none does.
+fn marker_at(data: [u8], i: u64, pats: Vec<Vec<u8>>) -> u64 {
+    let k: u64 = 0
+    while k < pats.len() {
+        if matches_at(data, i, pats[k].view_of()) { return k }
+        k = k + 1
+    }
+    k
+}
+
+/// A text file: every known placeholder replaced; `Leftover` if another one remains.
+pub fn relocate_text(data: [u8], prefix: str) -> Result<Vec<u8>, RelocError> {
+    let out = fill_placeholders(data, prefix)
+    if has_placeholder(out.view_of()) { return .Err(RelocError.Leftover { what: "text" }) }
+    .Ok(out)
+}
+
+pub fn is_elf(data: [u8]) -> bool {
+    data.len() >= 4 && data[0] == 127u8 && data[1] == 69u8 && data[2] == 76u8 && data[3] == 70u8
+}
+
+/// A NUL-terminated string in the file: where it starts and how many bytes it has before the NUL.
+@derive(Eq, Show, Copy)
+struct Slot { at: u64, len: u64 }
+
+fn slot_at(bytes: [u8], at: u64, limit: u64) -> Result<Slot, RelocError> {
+    if limit > bytes.len() || at >= limit { return .Err(RelocError.Malformed { what: "string outside the file" }) }
+    let end = std.bytes.find_byte(bytes, at, limit, 0u8)
+    if end >= limit { return .Err(RelocError.Malformed { what: "string without a terminator" }) }
+    .Ok(Slot { at, len: end - at })
+}
+
+/// The strings an ELF file keeps a prefix in: the interpreter and the RPATH and RUNPATH entries.
+fn path_slots(bytes: [u8], file: binfmt.Elf64File) -> Result<Vec<Slot>, RelocError> {
+    let out: Vec<Slot> = []
+    match binfmt.find_phdr(file, binfmt.PT_INTERP) {
+        .Some(ph) => {
+            if ph.p_offset > bytes.len() || ph.p_filesz > bytes.len() - ph.p_offset { return .Err(RelocError.Malformed { what: "interpreter outside the file" }) }
+            out.push(slot_at(bytes, ph.p_offset, ph.p_offset + ph.p_filesz)?)
+        },
+        .None => {},
+    }
+    let dynamic = match binfmt.find_phdr(file, binfmt.PT_DYNAMIC) { .Some(ph) => ph, .None => { return .Ok(out) } }
+    if dynamic.p_offset > bytes.len() || dynamic.p_filesz > bytes.len() - dynamic.p_offset { return .Err(RelocError.Malformed { what: "dynamic table outside the file" }) }
+    let dyn_info = read_dynamic(bytes, dynamic)
+    if dyn_info.names.len() == 0 { return .Ok(out) }
+    let vaddr = match dyn_info.strtab { .Some(v) => v, .None => { return .Err(RelocError.Malformed { what: "no string table" }) } }
+    let base = match binfmt.vaddr_to_offset(file, vaddr) { .Some(o) => o, .None => { return .Err(RelocError.Malformed { what: "string table outside the file" }) } }
+    let strsz = dyn_info.strsz
+    if strsz == 0 || base > bytes.len() || strsz > bytes.len() - base { return .Err(RelocError.Malformed { what: "string table size" }) }
+    for v in dyn_info.names {
+        if v >= strsz { return .Err(RelocError.Malformed { what: "RPATH outside the string table" }) }
+        out.push(slot_at(bytes, base + v, base + strsz)?)
+    }
+    .Ok(out)
+}
+
+/// What the dynamic table says about strings: where the string table is, how big, and the offsets of the
+/// RPATH and RUNPATH entries in it.
+struct DynInfo { strtab: Option<u64>, strsz: u64, names: Vec<u64> }
+
+fn read_dynamic(bytes: [u8], dynamic: binfmt.Phdr) -> DynInfo {
+    let info = DynInfo { strtab: .None, strsz: 0, names: [] }
+    let n = dynamic.p_filesz / DYN_ENTRY_BYTES
+    let k: u64 = 0
+    loop {
+        if k >= n || k >= MAX_DYN_ENTRIES { break }
+        let at = dynamic.p_offset + k * DYN_ENTRY_BYTES
+        let tag = std.bytes.load_u64_le(bytes, at).to_i64()
+        let val = std.bytes.load_u64_le(bytes, at + 8)
+        if tag == 0 { break }
+        if tag == DT_STRTAB { info.strtab = .Some(val) }
+        else if tag == DT_STRSZ { info.strsz = val }
+        else if tag == DT_RPATH || tag == DT_RUNPATH { info.names.push(val) }
+        k = k + 1
+    }
+    info
+}
+
+/// Rewrite the interpreter and RPATH strings of an ELF64 image in place; the length never changes.
+/// Nothing is written unless every string fits. If a marker is left afterwards the image is already
+/// changed and the caller must throw it away (the store writes to a new file and removes it).
+pub fn relocate_elf(mut image: Vec<u8>, prefix: str) -> Result<(), RelocError> {
+    let file = match binfmt.parse_elf64(image.view_of()) { .Some(f) => f, .None => { return .Err(RelocError.NotElf) } }
+    let slots = path_slots(image.view_of(), file)?
+    let edits: Vec<(u64, Vec<u8>)> = []
+    let seen: Set<u64> = Set.new()
+    for s in slots {
+        if seen.contains(s.at) { continue }
+        seen.insert(s.at)
+        let old = image.view_of()[s.at..s.at + s.len]
+        if !has_placeholder(old) { continue }
+        let new = fill_placeholders(old, prefix)
+        if new.len() > s.len { return .Err(RelocError.TooLong { what: std.text.from_utf8_lossy(old) }) }
+        // the same width as before, so no offset in the file moves
+        new.reserve(s.len - new.len())
+        while new.len() < s.len { new.push(0u8) }
+        edits.push((s.at, new))
+    }
+    for e in edits { binfmt.patch_write(mut image, e.0, e.1.view_of()) }
+    // what is left (strings in .rodata, other sections) is replaced at the same width
+    if has_placeholder(image.view_of()) {
+        let padded = fill_padded(image.view_of(), prefix)?
+        let at: u64 = 0
+        while at < padded.len() { image[at] = padded[at]; at = at + 1 }
+    }
+    if has_placeholder(image.view_of()) { return .Err(RelocError.Leftover { what: "elf" }) }
+    .Ok(())
+}
+
+/// A file bigger than this is not relocated: it is read whole.
+pub const MAX_RELOCATE_BYTES: u64 = 268_435_456
+
+/// Relocate one file's bytes: an ELF64 file through its path strings, any other file as text, which
+/// it must be (a NUL byte in a non-ELF file that holds a marker is a refusal: changing its length
+/// would corrupt it).
+pub fn relocate_file(move data: Vec<u8>, prefix: str) -> Result<Vec<u8>, RelocError> {
+    if is_elf(data.view_of()) {
+        relocate_elf(mut data, prefix)?
+        return .Ok(data)
+    }
+    for b in data.view_of() {
+        if b == 0u8 {
+            // a binary file that is not ELF (a static archive, say): same width, or a refusal
+            let padded = fill_padded(data.view_of(), prefix)?
+            if has_placeholder(padded.view_of()) { return .Err(RelocError.Leftover { what: "a binary file that is not ELF" }) }
+            return .Ok(padded)
+        }
+    }
+    relocate_text(data.view_of(), prefix)
+}

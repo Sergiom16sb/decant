@@ -91,7 +91,7 @@ State machine words used below: **staged** (in `tmp/`), **published** (in `store
 2. Choose a bottle per formula from `Platform.host().tags` (R02) and run the pour check against the prefix length (R03). A formula with no usable bottle stops the whole plan with a clear message; there is no source build (ADR-0002).
 3. Take the global lock `db/decant.lock` with a timeout and the PID written (R14).
 4. For each bottle, in parallel and bounded: if `store/<sha>` exists, skip the download. Otherwise stream to `tmp/<pid>-<n>/blob` while hashing, compare to the metadata digest, and only then extract (R06, R25). Extract with limits into `tmp/<pid>-<n>/tree`, then publish with one rename to `store/<sha>` (R09, R10). A rival that published first is not an error.
-5. In dependency order, serially: materialize into `Cellar/<name>/<pkg_version>.tmp`, relocate, verify, rename into place (R11, R18).
+5. In dependency order, serially: materialize into `Cellar/<name>/<pkg_version>.tmp`, relocating on the way (a file with a marker is written as a relocated copy, any other is hard-linked; K5-findings F9), and rename into place (R11, R18). Before the first keg, `<prefix>/lib/ld.so` is linked to the machine's loader.
 6. Stage (the keg in the Cellar and the ledger, unlinked) and link are two commits; a crash between them leaves a staged keg, which a retry links. Link phase in one SQLite transaction: check for conflicts with files we do not own, create symlinks, write ledger rows, create `opt/<name>`, record the keg (R12, R13). If any step fails, remove what this transaction created and leave the previous state.
 7. Report `post_install` formulae as "not run" (ADR-0002).
 

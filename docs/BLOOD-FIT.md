@@ -89,3 +89,7 @@ See [K4-findings](K4-findings.md).
 | Host CPU | `std.os.host_arch()` (not in `blood guide std`) |
 | Binary output | `blood build -o` gives a 7 MB native executable; `dbg` is removed from it (P20) |
 | Crash sweeps over a whole command | `std.sim.sim_fs_cut_sweep` handles 149 edges and 4 784 checks in about 60 s with `@timeout(ms: 600000)` on the test |
+
+## What K5 showed (2026-12-28, Blood 0.0.25, branch `feat/k5-relocation`)
+
+See [K5-findings](K5-findings.md). `pkg/binfmt` parses ELF64 and gives program headers and virtual-address translation, but `patch_elf64_image` only patches executable segments, so the interpreter and RPATH rewrite is our own 100 lines on top of it (unknown 4: partly). `pkg/tar` in `Members.Extract` mode refuses three shapes that real Homebrew bottles contain (case aliases, a link through a later symlink, a link above the archive root); `Options.raw()` plus our own checks accepts them.

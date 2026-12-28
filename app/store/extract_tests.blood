@@ -106,12 +106,12 @@ test "S05: the entry, size and expansion caps stop the extraction" {
     }
     provide { std.sys.MemFs } {
         let big = file("hello/2.12.3/big", std.text.repeat("a", 5000))
-        let lim = Limits { total_bytes: 1000, entry_bytes: 1_000_000, entries: 50 }
+        let lim = Limits { total_bytes: 1000, entry_bytes: 1_000_000, entries: 50, fold_case: true }
         assert run_with([dir("hello"), dir("hello/2.12.3"), big], lim)? == .Err(ExtractError.TooBig)
     }
     provide { std.sys.MemFs } {
         let big = file("hello/2.12.3/big", std.text.repeat("a", 5000))
-        let lim = Limits { total_bytes: 1_000_000, entry_bytes: 1000, entries: 50 }
+        let lim = Limits { total_bytes: 1_000_000, entry_bytes: 1000, entries: 50, fold_case: true }
         assert run_with([dir("hello"), dir("hello/2.12.3"), big], lim)? == .Err(ExtractError.TooBig)
     }
     provide { std.sys.MemFs } {
@@ -119,7 +119,7 @@ test "S05: the entry, size and expansion caps stop the extraction" {
         let zeros: Vec<u8> = []
         for i in 0..8_388_608 { zeros.push(0u8) }
         sandbox(std.compress.gzip.compress(zeros.view_of()))?
-        let lim = Limits { total_bytes: 65_536, entry_bytes: 65_536, entries: 10 }
+        let lim = Limits { total_bytes: 65_536, entry_bytes: 65_536, entries: 10, fold_case: true }
         assert run_blob(lim)? == .Err(ExtractError.TooBig)
         assert contained()?
     }
@@ -161,5 +161,72 @@ test "on a real filesystem: executable bit, plain mode, hard link and symlink co
         assert (plain.mode & 73) == 0
         assert run.nlink == 2
         assert ln == "plain"
+    }
+}
+
+fn case_pair() -> Vec<Ent> {
+    [dir("hello"), dir("hello/2.12.3"), file("hello/2.12.3/data.gz", "t"), sym("hello/2.12.3/OPENSSL_VERSION.gz", "data.gz"), sym("hello/2.12.3/openssl_version.gz", "data.gz")]
+}
+
+test "case: names that differ only in case are refused when folding is on" {
+    provide { std.sys.MemFs } {
+        let on = Limits { total_bytes: 65_536, entry_bytes: 65_536, entries: 50, fold_case: true }
+        assert match run_with(case_pair(), on)? { .Err(_) => true, .Ok(_) => false }
+        assert contained()?
+    }
+}
+
+test "case: the same names are extracted when folding is off (Linux), and standard limits do not fold" {
+    provide { std.sys.MemFs } {
+        let off = Limits { total_bytes: 65_536, entry_bytes: 65_536, entries: 50, fold_case: false }
+        assert match run_with(case_pair(), off)? { .Ok(_) => true, .Err(_) => false }
+        assert std.sys.Fs.read_link("${DEST}/hello/2.12.3/OPENSSL_VERSION.gz")? == "data.gz"
+        assert std.sys.Fs.read_link("${DEST}/hello/2.12.3/openssl_version.gz")? == "data.gz"
+        assert Limits.standard().fold_case == false
+    }
+}
+
+fn plain_dirs() -> Vec<Ent> { [dir("hello"), dir("hello/2.12.3"), dir("hello/2.12.3/lib"), dir("hello/2.12.3/lib/icu"), dir("hello/2.12.3/etc")] }
+
+test "S04: a link to a link declared later (Homebrew's icu4c shape) and a link out of the keg into the prefix are extracted" {
+    provide { std.sys.MemFs } {
+        let es = plain_dirs()
+        es.push(sym("hello/2.12.3/lib/icu/Makefile.inc", "current/Makefile.inc"))
+        es.push(sym("hello/2.12.3/lib/icu/current", "79.1"))
+        es.push(dir("hello/2.12.3/lib/icu/79.1"))
+        es.push(file("hello/2.12.3/lib/icu/79.1/Makefile.inc", "x"))
+        es.push(sym("hello/2.12.3/etc/ld.so.conf", "../../../../etc/ld.so.conf"))
+        es.push(sym("hello/2.12.3/lib/libz.so", "../../../zlib/1.3/lib/libz.so"))
+        let r = run_with(es, small())?
+        let _ = dbg(r.clone())
+        assert match r { .Ok(_) => true, .Err(_) => false }
+        assert std.sys.Fs.read_link("${DEST}/hello/2.12.3/etc/ld.so.conf")? == "../../../../etc/ld.so.conf"
+    }
+}
+
+test "S04: a symlink ladder, or a link above the prefix, is refused and nothing is written outside" {
+    provide { std.sys.MemFs } {
+        let ladder = plain_dirs()
+        ladder.push(sym("hello/2.12.3/up", ".."))
+        ladder.push(sym("hello/2.12.3/lib/x", "../up/.."))
+        assert match run_with(ladder, small())? { .Err(ExtractError.UnsafeLink { .. }) => true, _ => false }
+        assert contained()?
+    }
+    provide { std.sys.MemFs } {
+        let high = plain_dirs()
+        high.push(sym("hello/2.12.3/etc/passwd", "../../../../../etc/passwd"))
+        assert match run_with(high, small())? { .Err(ExtractError.UnsafeLink { .. }) => true, _ => false }
+        assert contained()?
+    }
+}
+
+test "S04: a hard link whose source path runs through a symlink declared earlier is refused" {
+    provide { std.sys.MemFs } {
+        let es = plain_dirs()
+        es.push(file("hello/2.12.3/real", "x"))
+        es.push(sym("hello/2.12.3/lib/up", ".."))
+        es.push(hard("hello/2.12.3/lib/copy", "hello/2.12.3/lib/up/real"))
+        assert match run_with(es, small())? { .Err(ExtractError.UnsafeLink { .. }) => true, _ => false }
+        assert contained()?
     }
 }
