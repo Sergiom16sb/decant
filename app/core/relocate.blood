@@ -366,8 +366,10 @@ fn resign(original: [u8], move rewritten: Vec<u8>) -> Result<Vec<u8>, RelocError
     .Ok(signed.image)
 }
 
-/// A file bigger than this is not relocated: it is read whole.
-pub const MAX_RELOCATE_BYTES: u64 = 268_435_456
+/// A file bigger than this is not relocated: it is read whole, and relocation may hold a second copy
+/// (peak memory of the whole install, measured 2026-12-29: pandoc, a 322 MiB file, 347 MB; argocd, 270 MiB, 569 MB; terracognita,
+/// 449 MiB, 475 MB). Extraction allows entries of 2 GiB.
+pub const MAX_RELOCATE_BYTES: u64 = 536_870_912
 
 /// Relocate one file's bytes: an ELF64 file through its path strings, any other file as text, which
 /// it must be (a NUL byte in a non-ELF file that holds a marker is a refusal: changing its length

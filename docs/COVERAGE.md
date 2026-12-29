@@ -24,7 +24,7 @@ What happens when decant installs formulae nobody picked to suit it. Run twice o
 
 | formulae | what happened | whose |
 |---|---|---|
-| `mise`, `pandoc`, `argocd` | a file over 256 MiB that holds the build prefix is refused (`MAX_RELOCATE_BYTES`, K5-findings): 358, 322 and 270 MiB | decant's limit |
+| `pandoc`, `argocd`, `mise` | a file over 256 MiB that holds the build prefix was refused (`MAX_RELOCATE_BYTES`): 322, 270 and 358 MiB | decant's limit, raised to 512 MiB afterwards: `pandoc` and `argocd` install and run (`pandoc 3.15`, `argocd: v3.6.7`), and so does `terracognita` (449 MiB, K5's example). `mise` still fails, for another reason: its binary holds the names of Homebrew's placeholders as data (`@@HOMEBREW_PREFIX@@@@HOMEBREW_CELLAR@@@@HOMEBREW_REPOSITORY@@...`), and decant refuses a file that keeps one it cannot replace at the same width (`Leftover`) |
 | `btrfs-progs` | `e2fsprogs` and `krb5` link the same files (`compile_et`, `com_err.h`); `krb5` is there because `curl` needs it (ADR-0016). neither declares `conflicts_with`, and both are keg-only only on macOS; whether `brew link` stops on the same files was not run `[INFERENCE]` | a conflict between formulae |
 | `spek` | `qalculate-gtk` and `spek` both ship `share/icons/hicolor/icon-theme.cache` | decant: Homebrew does not link that file; fixed, see 5 below |
 | `postgresql@16`, `@17`, `@18` | the post-install `initdb --locale=en_US.UTF-8` fails: the container has no such locale | the machine; Homebrew's formula asks the same |

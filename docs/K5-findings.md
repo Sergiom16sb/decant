@@ -35,7 +35,7 @@ Gate at this point: `blood check` ok, `blood test` 211 of 211, `blood lint` 0 fi
 
 - **Relocation stays in the Cellar copy.** The store entry is immutable (ADR-0006).
 - **Same-width slashes in binaries are a trade, not a trick without a cost**: output shows long runs of `/`, and a program that compares a path with the prefix as a string could see the difference. `[INFERENCE]` none of the 57 installed formulae was checked for that, because none was run.
-- **Files over 256 MiB that hold a marker are refused** (`MAX_RELOCATE_BYTES`): they are read whole. `terracognita` (449 MB), `spidermonkey@140` and `julia` are such cases (F14).
+- **Files over 512 MiB that hold a marker are refused** (`MAX_RELOCATE_BYTES`, 256 MiB until 2026-12-29, raised after `pandoc`, `argocd` and `terracognita` installed and ran with it, docs/COVERAGE.md): they are read whole. At 256 MiB `terracognita` (449 MB), `spidermonkey@140` and `julia` were such cases (F14); `terracognita` installs with the new limit, the other two were not run again.
 - **Symlink targets that contain a marker are not relocated.** None was found in the samples.
 - **Keg-only formulae are linked under `opt/` only** (F11). A dependent finds them through the RPATH Homebrew wrote; a program that looks for them on `PATH` does not, as in Homebrew.
 - `aarch64` ran in CI only (F13); Ubuntu 22.04 (glibc 2.35) is not covered in CI; the container run of 2026-12-29 is in P23 and P29.

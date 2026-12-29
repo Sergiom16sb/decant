@@ -46,7 +46,7 @@ On such a host the bottles are built against glibc 2.39 and libstdc++ 6.0.33, wh
 
 - `SIGINT` and `SIGTERM` are handled by `install` and `upgrade` only (docs/INTERRUPTS.md). A second signal, or any signal during the other commands, ends the process at once and can leave a `tmp/` directory that the next command sweeps.
 - The stress test aimed at a race (`app/app/stress_tests.blood`, `.github/stress.sh`) found nothing in 300 rounds, under ThreadSanitizer and with two real processes (docs/CONCURRENCY.md 4.2); it has not run in CI, on arm64 or on macOS, and one earlier run stopped once with a stack trace that was not reproduced. The bottles of an install are fetched 4 at a time and the files of a store entry are synced 64 at a time on the real pool. Kegs, links and the ledger are serial by design.
-- Files over 256 MiB that hold a marker are refused (`spidermonkey@140`, `julia`).
+- Files over 512 MiB that hold a marker are refused (at 256 MiB: `spidermonkey@140`, `julia`; not run again with 512 MiB).
 - Post-install steps run without a sandbox (ADR-0014, S10 in docs/SECURITY.md): a bottle's `run` step is code started as the user at install time. They were checked on real bottles of 12 formulae on Linux x86_64 and by tests; the macOS-only steps and the comparison with the tree `brew install` leaves have not run (docs/POST-INSTALL.md section 3).
 - Version ordering is an approximation of Homebrew's.
 - The tar reader runs raw with decant's own checks (K5-findings F6); an outside review of that code has not happened.
