@@ -107,7 +107,7 @@ Why these three: malt is the most complete and has the best written architecture
 | Z | Apache-2.0 or MIT (choose either) | keep the copyright notice and licence text, mark the file as derived, state that it was changed (Apache-2.0 section 4) | credit in this document; no licence transfer |
 | M | MIT | keep the copyright and permission notice in a copy or substantial portion | credit |
 | N | Apache-2.0 | as for Z under Apache | credit |
-| H (formula JSON, fixtures, bottle formats) | BSD-2-Clause | reproduce the notice for redistributed fixtures (Z carries it in `LICENSE-HOMEBREW`, copied) | none |
+| H (formula JSON, fixtures, bottle formats) | BSD-2-Clause | reproduce the notice for redistributed fixtures (Z carries it in `LICENSE-HOMEBREW`; `NOTICE` carries ours) | none |
 
 Derived files get this header and the licence is added to `NOTICE`:
 
@@ -115,4 +115,4 @@ Derived files get this header and the licence is added to `NOTICE`:
 // Derived from <repo>@<sha> <path> (<licence>), changed: <what>.
 ```
 
-Bottles installed by the tool are third-party software under each formula's own licence (SPDX `license` field in the JSON); decant's licence does not apply to them. The project licence is an open decision ([ADR-0012](adr/0012-licensing-and-attribution.md)).
+Bottles installed by the tool are third-party software under each formula's own licence (SPDX `license` field in the JSON); decant's licence does not apply to them. The project licence is MIT OR Apache-2.0 ([ADR-0012](adr/0012-licensing-and-attribution.md)).

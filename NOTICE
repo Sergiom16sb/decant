@@ -1,10 +1,51 @@
-decant is a design study in Blood of a Homebrew-compatible bottle client.
+decant
+Copyright (c) 2026 Sergiom16sb
+Licensed under MIT OR Apache-2.0, at your option (LICENSE-MIT, LICENSE-APACHE).
 
-No upstream source code has been translated into `app/` yet (it does not exist). The designs below inform the documents in `docs/`; copies of the files we read are in `reference/` with their own licences.
+decant is a design study in Blood of a Homebrew-compatible bottle client. It is not affiliated with Homebrew.
 
-- zerobrew, https://github.com/zerobrewhq/zerobrew, commit 52094783e2cc, Apache-2.0 or MIT. Includes a Homebrew notice (`reference/zerobrew/LICENSE-HOMEBREW`).
-- malt, https://github.com/indaco/malt, commit 73e5d7b957b6, MIT.
-- nanobrew, https://github.com/justrach/nanobrew, commit 3e46aad58547, Apache-2.0.
-- Homebrew (formats, API, documentation), BSD-2-Clause.
+Design sources. No upstream source code has been translated into `app/`; the ideas, rules and numbers below
+informed the documents in `docs/` and are credited where they are used (`docs/REFERENCES.md`). The upstream files
+that were read are kept on the author's disk only (`reference/`, not in git; `docs/REFERENCE-COPIES.md`).
+
+- zerobrew, https://github.com/zerobrewhq/zerobrew, commit 52094783e2cc, Apache-2.0 or MIT. Includes a Homebrew notice.
+- malt, https://github.com/indaco/malt, commit 73e5d7b957b6, MIT, Copyright (c) 2026 indaco (Mirco Veltri).
+- nanobrew, https://github.com/justrach/nanobrew, commit 3e46aad58547, Apache-2.0, Copyright 2026 Rach Pradhan.
+
+Homebrew. The formula API and the bottle formats are Homebrew's. The test fixtures in `app/core/formula_tests.blood`
+are trimmed records of the `hello` and `wget` formulae from formulae.brew.sh (BSD-2-Clause):
+
+    BSD 2-Clause License
+    
+    Copyright (c) 2009-present, Homebrew contributors
+    All rights reserved.
+    
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+    
+    * Redistributions of source code must retain the above copyright notice, this
+      list of conditions and the following disclaimer.
+    
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+    
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Blood. decant is built with the Blood compiler and packages (MIT, Copyright (c) 2026 Anomaly). A binary built from
+this source contains parts of them: ship Blood's `LICENSE` and the relevant parts of its `THIRD-PARTY-NOTICES.md`
+with every release binary.
+
+Bottles that decant installs are third-party software under each formula's own licence; the licence of decant does
+not apply to them.
 
 When a file in `app/` translates upstream code it gets a header `// Derived from <repo>@<sha> <path> (<licence>), changed: <what>.` and an entry here.
