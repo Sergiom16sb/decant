@@ -17,6 +17,10 @@ Milestone K6 ([PLAN](PLAN.md)): macOS adapter, Apple silicon. Blood **0.0.25**, 
 | F9 | **The keg stage is slow on macOS**: `plan 1552 ms, fetch 4540 ms, keg 6555 ms` for those 37 kegs on a 3-core runner, where Linux makes `wget` and `git` kegs in 1.8 s. `[INFERENCE]` the cost is `fsync` on APFS (Blood's `Fs.sync` may ask for a full flush); not measured. | `time:` line of the run |
 | F10 | **The sample of 100 random formulae installs on macOS.** Seed 20261228 (the seed of K5's Linux sample), a pool of 7 090 formulae that have a bottle for one of the tags of macOS 15 and no `post_install`: 100 of 100 installed with their dependencies, and none had a Mach-O file that fails `codesign --verify --strict` where the bottle's own copy passes. The job took 10.8 minutes. The log does not say how many Mach-O files were checked (the detection was tried on the `jq` and `python@3.13` bottles on Linux: it finds 2 and 81); the sample does not run the programs. The run is not the Linux sample: macOS has no `shuf`, so the 100 are a hash order of the pool, not K5's 100. | run 52408910227, job `sample (macOS arm64)` |
 
+## Regression check on Linux
+
+The same seed on Linux after the performance, SIGINT and K6 changes (run 1000 3 90 948 954 959 980 982 983 985 989 992 995 998 1000cat /tmp/rid)): 100 of 100 installed on x86_64 (pool 7 087) and on arm64 (pool 7 078). K5 had 99 of 100 on each; the two formulae it refused for holding a marker in a file over 256 MiB are not in this draw of the pool. `sample.sh` had counted every install as failed since the `time:` line was added to stderr; it ignores that line now, so no Linux sample between the two commits is valid.
+
 ## What was built
 
 - `macos_host(arch, major, prefix)`: the tag of the release, every older one with bottles (a bottle for macOS 14 runs on 15), then `all`; `arm64_golden_gate` (27), `tahoe` (26), `sequoia` (15), `sonoma`, `ventura`, `monterey`, `big_sur`. The names are from the formulae API of 2026-12-28 and from Homebrew's documentation. Intel gives none: Blood has no x86_64 macOS toolchain.
