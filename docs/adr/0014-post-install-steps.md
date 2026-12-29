@@ -35,6 +35,8 @@ The owner's goal is full parity with `brew`.
 
 ## Consequences
 
+- The gap with Homebrew's sandbox is item R1 of [ROADMAP](../ROADMAP.md).
+
 - The security statement of the project changes from "no package script runs" to "a formula's declared steps run, confined as above". `AGENTS.md`, `README.md`, `docs/SECURITY.md` (S10), `docs/ARCHITECTURE.md`, `docs/PRODUCTION.md` and `docs/REFERENCES.md` are changed with this ADR.
 - `decant.app` gains a service and a ledger rule, `decant.cli` a command (`postinstall`) and a flag (`--no-post-install`), and the workspace a package and a dependency (`regex`, for the steps that substitute text with a Ruby regular expression).
 - The comparisons of speed with malt (docs/PERFORMANCE.md step 9) were not like for like: malt runs the steps and decant did not. They have to be measured again.

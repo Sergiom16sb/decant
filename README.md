@@ -64,6 +64,16 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 
 On a 2-CPU Linux runner, cold installs took 166 ms (`tree`), 335 ms (`jq`), 3.9 s (`wget`, 9 formulae) and 4.6 s (`git`) against 3.0 s, 4.6 s, 39.7 s and 74.5 s for `brew`; zerobrew and nanobrew are in [PERFORMANCE](docs/PERFORMANCE.md). That run is from 2026-12-28 and is **out of date**: since then decant installs more dependencies and runs post-install steps. `brew` was timed with `--skip-post-install`. Four formulae on one machine are not a benchmark of Homebrew.
 
+## Roadmap
+
+[docs/ROADMAP.md](docs/ROADMAP.md) is the plan for **parity with Homebrew**, in functionality and in security, with the evidence for each row. What comes first:
+
+1. **A sandbox for post-install programs on Linux** (Landlock, as Homebrew does). Today decant confines what a step writes and which program may start, not what the program does once started.
+2. **Signed metadata:** verify the JWS of `formula.jws.json`, then bottle attestations. Today the digest and the bottle come over the same kind of connection.
+3. **The commands and flags decant lacks:** `info`, `outdated`, `deps`, `uses`, `leaves`, `link`, `pin`, `reinstall`, `shellenv`, `--force`, `--only-dependencies` and more; `vulns` against OSV.dev.
+4. **A full analysis of Homebrew** (`docs/PARITY.md`) to replace the first pass in the roadmap, and a CI job that compares the prefix after `brew install` with the prefix after `decant install`.
+5. **Run what was only run once:** arm64 and macOS in CI again, once GitHub Actions is available.
+
 ## Scope
 
 In: formulae with a bottle for the host, their dependencies (including Homebrew's `uses_from_macos` entries on Linux, [ADR-0016](docs/adr/0016-uses-from-macos.md)), and the commands above.

@@ -18,6 +18,7 @@ Tests first for anything on the S-list. Then the smallest code. Then the gate (`
 
 ## Out of the plan
 
+The plan for what comes after K6 and the N-series is [ROADMAP](ROADMAP.md). 
 Casks, services, source builds, scripts, taps beyond homebrew-core, TUI, self-update, Windows. Adding any of them is a new ADR and a new row in [REFERENCES](REFERENCES.md) section 3.
 
 ## Next, proposed on 2026-12-28 (after K6)
