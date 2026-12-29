@@ -141,11 +141,61 @@ fn next_marker(data: [u8], pats: Vec<Vec<u8>>, mut next: Vec<u64>, from: u64) ->
     (at, hit)
 }
 
-/// A text file: every known placeholder replaced; `Leftover` if another one remains.
+/// A text file: every known placeholder replaced; `Leftover` if another one remains. A file of PHP's `serialize`
+/// (`pear.conf`, the `.registry/*.reg` files of PEAR) has each string's length written in front of it, counted for
+/// the prefix of the build, so its lengths are written again.
 pub fn relocate_text(data: [u8], prefix: str, built_for: str) -> Result<Vec<u8>, RelocError> {
     let out = fill_placeholders(data, prefix, built_for)
     if has_placeholder(out.view_of(), built_for) { return .Err(RelocError.Leftover { what: "text" }) }
+    if is_php_serialized(data) && has_placeholder(data, built_for) { return .Ok(fix_serialized_lengths(out.view_of())) }
     .Ok(out)
+}
+
+/// The number written at `at`, and the index after its digits (`at` itself when there is none).
+fn digits_at(data: [u8], at: u64) -> (u64, u64) {
+    let n: u64 = 0
+    let i = at
+    while i < data.len() && is_digit(data[i]) && i - at < 18 { n = n * 10 + (data[i] - 48u8).to_u64(); i = i + 1 }
+    (n, i)
+}
+
+/// Whether `data` is what PHP's `serialize` wrote: `a:COUNT:{`, after the `#PEAR_Config` line when it has one.
+pub fn is_php_serialized(data: [u8]) -> bool {
+    let at: u64 = 0
+    let head = std.bytes.of_str("#PEAR_Config")
+    if std.bytes.find(data, 0, data.len(), head.view_of()) == 0 {
+        at = std.bytes.find(data, 0, data.len(), std.bytes.of_str("\n").view_of()) + 1
+    }
+    if at + 4 >= data.len() || data[at] != 97u8 || data[at + 1] != 58u8 { return false }
+    let n = digits_at(data, at + 2)
+    n.1 > at + 2 && n.1 + 1 < data.len() && data[n.1] == 58u8 && data[n.1 + 1] == 123u8
+}
+
+/// `s:LENGTH:"text";` with LENGTH the number of bytes of `text`, for every string of a serialized file: the end of a
+/// string is the next `";`, which paths and settings do not contain.
+pub fn fix_serialized_lengths(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(data.len() + 64)
+    let close = std.bytes.of_str("\";")
+    let i: u64 = 0
+    while i < data.len() {
+        let starts = data[i] == 115u8 && i + 2 < data.len() && data[i + 1] == 58u8 && (i == 0 || data[i - 1] == 59u8 || data[i - 1] == 123u8 || data[i - 1] == 10u8)
+        if starts {
+            let d = digits_at(data, i + 2)
+            if d.1 > i + 2 && d.1 + 1 < data.len() && data[d.1] == 58u8 && data[d.1 + 1] == 34u8 {
+                let from = d.1 + 2
+                let end = std.bytes.find(data, from, data.len(), close.view_of())
+                if end < data.len() {
+                    out.push_bytes(std.bytes.of_str("s:${end - from}:\"").view_of())
+                    out.push_bytes(data[from..end])
+                    i = end
+                    continue
+                }
+            }
+        }
+        out.push_byte(data[i])
+        i = i + 1
+    }
+    std.bytes.Bytes.into_vec(move out)
 }
 
 pub fn is_elf(data: [u8]) -> bool {

@@ -341,3 +341,18 @@ test "markers: the jumping loops give the same bytes as the loops that compare e
     }
     assert seen_hits > 200
 }
+
+test "relocate: a PHP serialized file (pear.conf) gets the lengths of its strings written again for the new prefix" {
+    let src = std.bytes.of_str("#PEAR_Config 0.9\na:3:{s:7:\"php_dir\";s:58:\"@@HOMEBREW_CELLAR@@/php/8.6.1/share/php/pear\";s:5:\"cache\";s:30:\"/var/tmp/s-XNvCcUWV/pear/cache\";s:3:\"num\";i:0;}")
+    let want = "/tmp/dt/Cellar/php/8.6.1/share/php/pear"
+    assert std.text.from_utf8_lossy(relocate_text(src.view_of(), "/tmp/dt", BUILT_FOR_LINUX)?.view_of()) == "#PEAR_Config 0.9\na:3:{s:7:\"php_dir\";s:${want.len()}:\"${want}\";s:5:\"cache\";s:30:\"/var/tmp/s-XNvCcUWV/pear/cache\";s:3:\"num\";i:0;}"
+    let reg = std.bytes.of_str("a:1:{s:4:\"path\";s:70:\"-I@@HOMEBREW_PREFIX@@/include\";}")
+    assert std.text.from_utf8_lossy(relocate_text(reg.view_of(), "/tmp/dt", BUILT_FOR_LINUX)?.view_of()) == "a:1:{s:4:\"path\";s:17:\"-I/tmp/dt/include\";}"
+}
+
+test "relocate: text that only looks like serialized strings, and a serialized file with nothing to fill, are left as they are" {
+    let note = std.bytes.of_str("x=1;s:9:\"abc\"; in @@HOMEBREW_PREFIX@@")
+    assert std.text.from_utf8_lossy(relocate_text(note.view_of(), "/tmp/dt", BUILT_FOR_LINUX)?.view_of()) == "x=1;s:9:\"abc\"; in /tmp/dt"
+    let plain = std.bytes.of_str("a:1:{s:9:\"abc\";i:1;}")
+    assert std.text.from_utf8_lossy(relocate_text(plain.view_of(), "/tmp/dt", BUILT_FOR_LINUX)?.view_of()) == "a:1:{s:9:\"abc\";i:1;}"
+}
