@@ -19,7 +19,7 @@ Milestone K6 ([PLAN](PLAN.md)): macOS adapter, Apple silicon. Blood **0.0.25**, 
 
 ## Regression check on Linux
 
-The same seed on Linux after the performance, SIGINT and K6 changes (run 52411339949)): 100 of 100 installed on x86_64 (pool 7 087) and on arm64 (pool 7 078). K5 had 99 of 100 on each; the two formulae it refused for holding a marker in a file over 256 MiB are not in this draw of the pool. `sample.sh` had counted every install as failed since the `time:` line was added to stderr; it ignores that line now, so no Linux sample between the two commits is valid.
+The same seed on Linux after the performance, SIGINT and K6 changes (run 52411339949): 100 of 100 installed on x86_64 (pool 7 087) and on arm64 (pool 7 078). K5 had 99 of 100 on each; the two formulae it refused for holding a marker in a file over 256 MiB are not in this draw of the pool. `sample.sh` had counted every install as failed since the `time:` line was added to stderr; it ignores that line now, so no Linux sample between the two commits is valid.
 
 ## What was built
 
