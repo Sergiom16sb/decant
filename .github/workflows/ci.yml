@@ -297,3 +297,60 @@ jobs:
         run: blood build -o "$RUNNER_TEMP/decant"
       - name: Sample
         run: .github/sample.sh "$RUNNER_TEMP/decant" 100 20261228
+
+  ab:
+    # V4 of docs/PLAN.md: the head against the base, built here, on the same machine, alternated; fails when the keg
+    # stage of `git` is more than 10 % slower and the ranges do not overlap. It runs on every push and ends at once
+    # when nothing under app/ changed between the base (the previous tip of the branch, or its fork point from main)
+    # and the head. `[ab base=REF head=REF]` in the commit message compares two chosen commits instead.
+    name: ab (x86_64)
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      MESSAGE: ${{ github.event.head_commit.message }}
+      BEFORE: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose the base and the head
+        id: pick
+        run: |
+          base=$(grep -oP '\[ab[^]]*base=\K[0-9A-Za-z._/-]+' <<<"$MESSAGE" || true)
+          head=$(grep -oP '\[ab[^]]*head=\K[0-9A-Za-z._/-]+' <<<"$MESSAGE" || true)
+          explicit=no; if [ -n "$base$head" ]; then explicit=yes; fi
+          head=$(git rev-parse "${head:-$GITHUB_SHA}")
+          if [ -z "$base" ]; then
+            if [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE
+            else base=$(git merge-base origin/main "$head"); fi
+          fi
+          base=$(git rev-parse "$base")
+          echo "base $base, head $head"
+          if [ "$explicit" = no ] && ! git diff --name-only "$base" "$head" | grep -q '^app/'; then
+            echo "nothing under app/ changed: nothing to compare"; echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"; echo "head=$head" >> "$GITHUB_OUTPUT"
+      - name: Install Blood (SHA-256 checked)
+        if: steps.pick.outputs.skip != 'true'
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+      - name: Build the base and the head
+        if: steps.pick.outputs.skip != 'true'
+        env:
+          BASE: ${{ steps.pick.outputs.base }}
+          HEAD: ${{ steps.pick.outputs.head }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/ab-base" "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/ab-head" "$HEAD"
+          for w in base head; do
+            (cd "$RUNNER_TEMP/ab-$w/app" && blood pkg fetch && cd cli && blood build -o "$RUNNER_TEMP/decant-$w")
+          done
+      - name: Warm store of git
+        if: steps.pick.outputs.skip != 'true'
+        run: |
+          "$RUNNER_TEMP/decant-head" --prefix /tmp/dt install git
+          mkdir "$RUNNER_TEMP/warm" && cp -a /tmp/dt/store /tmp/dt/cache "$RUNNER_TEMP/warm/"
+      - name: Compare, alternating
+        if: steps.pick.outputs.skip != 'true'
+        run: .github/ab.sh "$RUNNER_TEMP/decant-base" "$RUNNER_TEMP/decant-head" "$RUNNER_TEMP/warm"

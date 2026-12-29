@@ -11,15 +11,16 @@ set -uo pipefail
 DECANT=$1 RUNS=$2 FORMULAE=$3
 DT=/tmp/dt
 ZB_ROOT=$HOME/zb/root ZB_PREFIX=$HOME/zb/prefix
-BREW=/home/linuxbrew/.linuxbrew/bin/brew
+if [ "$(uname -s)" = Darwin ]; then BREW=/opt/homebrew/bin/brew; else BREW=/home/linuxbrew/.linuxbrew/bin/brew; fi
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
 OUT=${BENCH_OUT:-/tmp/bench}
 mkdir -p "$OUT"
 
+now_ms() { local t=${EPOCHREALTIME/./}; echo $(( t / 1000 )); }   # bash 5 (macOS ships 3.2: run this script with Homebrew's bash)
 ms_of() { # command... -> prints wall ms; returns the command's status
   local s e rc
-  s=$(date +%s%N); "$@" >"$OUT/last.log" 2>&1; rc=$?; e=$(date +%s%N)
-  echo $(( (e - s) / 1000000 )); return $rc
+  s=$(now_ms); "$@" >"$OUT/last.log" 2>&1; rc=$?; e=$(now_ms)
+  echo $(( e - s )); return $rc
 }
 median() { sort -n | awk '{a[NR]=$1} END { if (NR == 0) print "n/a"; else print a[int((NR + 1) / 2)] }'; }
 
@@ -56,7 +57,13 @@ nb_install() { nb install "$@"; }
 nb_reset_cold() { rm -rf /opt/nanobrew/* /opt/nanobrew/.[!.]* 2>/dev/null; cp -a "$OUT/nb-empty/." /opt/nanobrew/; }
 nb_have() { command -v nb >/dev/null; }
 
+# malt (macOS only): it installs into /opt/malt, which the job creates and gives to the runner user.
+mt_install() { malt install "$@"; }
+mt_reset_cold() { rm -rf /opt/malt/* /opt/malt/.[!.]* 2>/dev/null; cp -a "$OUT/mt-empty/." /opt/malt/; }
+mt_have() { command -v malt >/dev/null && [ -d /opt/malt ]; }
+
 nb_have && { rm -rf "$OUT/nb-empty"; cp -a /opt/nanobrew "$OUT/nb-empty"; }
+mt_have && { rm -rf "$OUT/mt-empty"; cp -a /opt/malt "$OUT/mt-empty"; }
 declare -A TIMES R
 # median (min-max) of the lines on stdin
 stat() { sort -n | awk '{a[NR]=$1} END { if (NR == 0) print "n/a"; else printf "%d (%d-%d)", a[int((NR + 1) / 2)], a[1], a[NR] }'; }
@@ -65,13 +72,13 @@ measure() { # tool formula mode: one timed install, recorded under tool|formula|
   local tool=$1 f=$2 mode=$3 t
   if t=$(ms_of "${tool}_install" $f); then TIMES["$tool|$f|$mode"]+="$t"$'\n'
   else echo "  $tool $f $mode failed: $(tail -2 "$OUT/last.log" | tr '\n' ' ' | cut -c1-200)" >&2; fi
-  case $tool in decant|dns|base|mid) grep 'time:' "$OUT/last.log" > "$OUT/$tool-$f-$mode.phases" 2>/dev/null;; esac
+  case $tool in decant|dns|base|mid) grep 'time:' "$OUT/last.log" > "$OUT/$tool-$f-$mode.phases" 2>/dev/null || true;; esac
 }
 
 # Rounds are alternated: every round runs every tool once, starting from a different tool, so a runner that
 # slows down or speeds up during the job affects all of them alike. Homebrew is 10 times slower and runs
 # BREW_RUNS rounds only.
-TOOLS=(); for t in decant mid base dns brew zb nb; do "${t}_have" && TOOLS+=("$t"); done
+TOOLS=(); for t in decant mid base dns brew zb nb mt; do "${t}_have" && TOOLS+=("$t"); done
 BREW_RUNS=${BREW_RUNS:-3}
 rotated() { local n=${#TOOLS[@]} k=$(( ($1 - 1) % ${#TOOLS[@]} )) j; for ((j = 0; j < n; j++)); do echo "${TOOLS[$(( (j + k) % n ))]}"; done; }
 
@@ -109,11 +116,11 @@ brew_have && L_brew_version=$(lat "$BREW" --version) && L_brew_list=$(lat "$BREW
 {
   echo "### Install, median (min-max) of $RUNS alternated rounds, ms (lower is better; Homebrew: $BREW_RUNS rounds)"
   echo
-  echo "| formula | mode | decant | decant, sync only | decant on main | decant, fsync off (eatmydata) | brew | zerobrew | nanobrew |"
-  echo "|---|---|---:|---:|---:|---:|---:|---:|---:|"
+  echo "| formula | mode | decant | decant, sync only | decant on main | decant, fsync off (eatmydata) | brew | zerobrew | nanobrew | malt |"
+  echo "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"
   for f in $FORMULAE; do
     for mode in cold warm noop; do
-      echo "| $f | $mode | ${R[decant|$f|$mode]:--} | ${R[mid|$f|$mode]:--} | ${R[base|$f|$mode]:--} | ${R[dns|$f|$mode]:--} | ${R[brew|$f|$mode]:--} | ${R[zb|$f|$mode]:--} | ${R[nb|$f|$mode]:--} |"
+      echo "| $f | $mode | ${R[decant|$f|$mode]:--} | ${R[mid|$f|$mode]:--} | ${R[base|$f|$mode]:--} | ${R[dns|$f|$mode]:--} | ${R[brew|$f|$mode]:--} | ${R[zb|$f|$mode]:--} | ${R[nb|$f|$mode]:--} | ${R[mt|$f|$mode]:--} |"
     done
   done
   echo
@@ -131,7 +138,11 @@ brew_have && L_brew_version=$(lat "$BREW" --version) && L_brew_list=$(lat "$BREW
   echo "| list | $L_decant_list | ${L_brew_list:--} |"
   echo "| install --dry-run jq (plan, with the network) | $L_decant_dry | - |"
   echo
-  echo "Runner: $(nproc) CPUs, $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -m), glibc $(ldd --version | head -1 | awk '{print $NF}')."
+  if [ "$(uname -s)" = Darwin ]; then
+    echo "Runner: $(getconf _NPROCESSORS_ONLN) CPUs, $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, $(uname -m), macOS $(sw_vers -productVersion). Homebrew $("$BREW" --version | head -1), zerobrew $(zb --version 2>&1 | head -1), nanobrew $(nb version 2>&1 | head -1), malt $(malt version 2>&1 | head -1)."
+  else
+    echo "Runner: $(nproc) CPUs, $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -m), glibc $(ldd --version | head -1 | awk '{print $NF}')."
+  fi
 } | tee "$OUT/bench.md"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$OUT/bench.md" >> "$GITHUB_STEP_SUMMARY"
 true
