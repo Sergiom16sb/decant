@@ -42,6 +42,21 @@ test "exec: a program of the formula runs with the arguments, the environment an
     }
 }
 
+test "exec: a program that is a link to a program of the keg runs (gtk+3's gtk3-update-icon-cache is one)" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/libexec/real", "#!/bin/sh\necho ran > \"$$HOMEBREW_PREFIX/var/ran\"\n", 493)?
+        std.sys.Fs.symlink("real", "${root}/Cellar/tool/1.0/libexec/alias")?
+        std.sys.Fs.make_dir_all("${root}/var")?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[{"type":"run","command":{"base":"libexec","path":"alias"}}]"#)?
+        assert verdict(r) == ""
+        assert text_at(root, "var/ran")? == "ran\n"
+    }
+}
+
 test "exec: a program outside the prefix, a bare name, a link out of the prefix, a directory and a file that is not executable are all refused" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?

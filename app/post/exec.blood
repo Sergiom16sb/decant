@@ -63,7 +63,7 @@ pub fn check_program(c: Ctx, program: str) needs { std.sys.Fs } fails { PostErro
     if !exists_follow(program)? { fail failed("${decant.core.printable(program)} is not there") }
     let real = try { std.sys.Fs.resolve(program)? } catch { e => { fail io_failure(e) } }
     if !decant.core.inside(c.real_prefix, real) { fail PostError.Path { why: decant.core.PathError.Outside { path: real } } }
-    let st = try { std.sys.Fs.stat(program)? } catch { e => { fail io_failure(e) } }
+    let st = try { std.sys.Fs.stat(real)? } catch { e => { fail io_failure(e) } }
     if st.kind != std.sys.FileKind.File { fail failed("${decant.core.printable(program)} is not a file") }
     if (st.mode.to_u32() & 73) == 0 { fail failed("${decant.core.printable(program)} is not executable") }
 }
