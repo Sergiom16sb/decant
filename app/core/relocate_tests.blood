@@ -376,3 +376,94 @@ test "relocate: text that only looks like serialized strings, and a serialized f
     let plain = std.bytes.of_str("a:1:{s:9:\"abc\";i:1;}")
     assert std.text.from_utf8_lossy(relocate_text(plain.view_of(), "/tmp/dt", BUILT_FOR_LINUX)?.view_of()) == "a:1:{s:9:\"abc\";i:1;}"
 }
+
+/// An x86-64 image whose executable segment ends in `code`; the offset where `code` starts.
+fn elf_with_code(code: Vec<u8>) -> (Vec<u8>, u64) {
+    let img = elf_of(parts("/lib64/ld-linux-x86-64.so.2", "/usr/lib"))
+    let start = img.len()
+    for b in code { img.push(b) }
+    let w: Vec<u8> = []
+    put64(mut w, img.len())
+    binfmt.patch_write(mut img, 96, w.view_of())    // p_filesz of the PT_LOAD
+    binfmt.patch_write(mut img, 104, w.view_of())   // p_memsz
+    (img, start)
+}
+
+/// `movabs $imm, %rax` (REX.W, B8) with the eight bytes of `imm`.
+fn movabs(imm: str) -> Vec<u8> {
+    let v: Vec<u8> = [72u8, 184u8]
+    for b in std.bytes.of_str(imm).view_of() { v.push(b) }
+    v
+}
+
+fn store_rbx(disp: u8) -> Vec<u8> { if disp == 0u8 { [72u8, 137u8, 3u8] } else { [72u8, 137u8, 67u8, disp] } }
+
+fn cat(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { for b in p { out.push(b) } }
+    out
+}
+
+test "elf: a prefix that the compiler wrote as successive movabs operands is rewritten at its width, as Homebrew does" {
+    // what the poppler bottle holds: /home/linuxbrew/.linuxbrew/Cella... one 8-byte operand per store
+    let code = cat([movabs("/home/li"), store_rbx(0u8), movabs("nuxbrew/"), store_rbx(8u8), movabs(".linuxbr"), store_rbx(16u8), movabs("ew/Cella"), store_rbx(24u8)])
+    let built = elf_with_code(code)
+    let img = built.0
+    relocate_elf(mut img, "/tmp/dt", BUILT_FOR_LINUX)?
+    let want = cat([movabs("/tmp/dt/"), store_rbx(0u8), movabs("////////"), store_rbx(8u8), movabs("////////"), store_rbx(16u8), movabs("///Cella"), store_rbx(24u8)])
+    assert img.view_of()[built.1..img.len()].to_vec() == want
+}
+
+test "elf: movabs operands that are not the whole prefix, or that are not in a chain, are left alone" {
+    let other = movabs("ABCDEFGH")
+    let cases: Vec<Vec<u8>> = [
+        // the second operand is not the prefix
+        cat([movabs("/home/li"), store_rbx(0u8), movabs("nuxbrewX"), store_rbx(8u8), movabs(".linuxbr"), store_rbx(16u8), movabs("ew/Cella"), store_rbx(24u8)]),
+        // another movabs between two operands
+        cat([movabs("/home/li"), store_rbx(0u8), other.clone(), store_rbx(8u8), movabs("nuxbrew/"), store_rbx(16u8), movabs(".linuxbr"), movabs("ew/Cella")]),
+        // the prefix without the slash that ends it: /home/linuxbrew/.linuxbrew then something else
+        cat([movabs("/home/li"), movabs("nuxbrew/"), movabs(".linuxbr"), movabs("ewX/Cell")]),
+        // a gap of more than 32 bytes
+        cat([movabs("/home/li"), [144u8; 40].to_vec(), movabs("nuxbrew/"), movabs(".linuxbr"), movabs("ew/Cella")]),
+    ]
+    for c in cases {
+        let built = elf_with_code(c)
+        let img = built.0
+        relocate_elf(mut img, "/tmp/dt", BUILT_FOR_LINUX)?
+        assert img.view_of()[built.1..img.len()].to_vec() == c
+    }
+}
+
+test "elf: a gap of up to 32 bytes of other instructions is allowed, a prefix longer than the build prefix is not written" {
+    let gap = [144u8; 32].to_vec()
+    let code = cat([movabs("/home/li"), gap.clone(), movabs("nuxbrew/"), movabs(".linuxbr"), movabs("ew/Cella")])
+    let built = elf_with_code(code)
+    let img = built.0
+    relocate_elf(mut img, "/tmp/dt", BUILT_FOR_LINUX)?
+    let want = cat([movabs("/tmp/dt/"), gap, movabs("////////"), movabs("////////"), movabs("///Cella")])
+    assert img.view_of()[built.1..img.len()].to_vec() == want
+    let longer = elf_with_code(code)
+    let big = longer.0
+    relocate_elf(mut big, "/a/prefix/longer/than/the/build/prefix/by/far", BUILT_FOR_LINUX)?
+    assert big.view_of()[longer.1..big.len()].to_vec() == code
+}
+
+test "elf: the movabs rewrite is for x86-64 code in an executable segment only" {
+    let code = cat([movabs("/home/li"), movabs("nuxbrew/"), movabs(".linuxbr"), movabs("ew/Cella")])
+    // aarch64 (e_machine 183): the same bytes are not instructions
+    let arm = elf_with_code(code)
+    let a = arm.0
+    let m: Vec<u8> = []
+    put16(mut m, 183)
+    binfmt.patch_write(mut a, 18, m.view_of())
+    relocate_elf(mut a, "/tmp/dt", BUILT_FOR_LINUX)?
+    assert a.view_of()[arm.1..a.len()].to_vec() == code
+    // a segment that is read-only (PT_LOAD flags R): data, not code
+    let ro = elf_with_code(code)
+    let r = ro.0
+    let fl: Vec<u8> = []
+    put32(mut fl, 4)
+    binfmt.patch_write(mut r, 68, fl.view_of())
+    relocate_elf(mut r, "/tmp/dt", BUILT_FOR_LINUX)?
+    assert r.view_of()[ro.1..r.len()].to_vec() == code
+}

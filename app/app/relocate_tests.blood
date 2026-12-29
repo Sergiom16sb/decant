@@ -145,3 +145,29 @@ test "relocation: on a real disk the relocated file is a copy, the rest are hard
         assert std.sys.Fs.read_text("${top}/bin/tool-config")? == "#!/bin/sh\necho @@HOMEBREW_PREFIX@@\n"
     }
 }
+
+test "relocation: a program that holds the build prefix only as movabs operands is relocated into a copy, not linked" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        let top = "${PREFIX}/store/${std.text.repeat("d", 64)}/code/1.0"
+        let img = small_elf("/lib64/ld-linux-x86-64.so.2", "/usr/lib")
+        let start = img.len()
+        for imm in ["/home/li", "nuxbrew/", ".linuxbr", "ew/Cella"] {
+            img.push(72u8); img.push(184u8)
+            for b in std.bytes.of_str(imm).view_of() { img.push(b) }
+        }
+        let w: Vec<u8> = []
+        e64(mut w, img.len())
+        for i in 0..8 { img[96 + i] = w[i]; img[104 + i] = w[i] }
+        put_exec(top, "bin/code", img)?
+        let db = open_db()?
+        defer decant.db.State.close(move db)
+        let r = install(mut db, "d", "code", "1.0")?
+        assert match r { .Ok(_) => true, .Err(_) => false }
+        let got = std.sys.Fs.read("${PREFIX}/Cellar/code/1.0/bin/code")?
+        assert got.len() == img.len()
+        assert got[start + 2] == 47u8 && got[start + 3] == 100u8 && got[start + 4] == 116u8 && got[start + 5] == 47u8
+        // the store entry keeps what was downloaded
+        let kept = std.sys.Fs.read("${top}/bin/code")?
+        assert kept[start + 3] == 104u8
+    }
+}

@@ -78,6 +78,12 @@ After the limit of 512 MiB, the icon cache, the binary placeholders (ADR-0017) a
 
 The two left: `btrfs-progs` (the real conflict with `krb5`, above) and `mariadb@11.8` (its `chown` to another user is refused to a user who is not root: the container). `postgresql@16`, `@17`, `@18`, `gcc`, `mise`, `pandoc`, `argocd`, `qalculate-gtk` and `spek` all install now. 40 GB on disk.
 
+## What it did not look for, and the scan that found something
+
+The 247 above were checked for libraries and for programs that start. They were not checked for the build prefix written as machine code
+(`movabs` operands, ADR-0018). A scan of 272 bottles found it in 14 of them (`poppler`, `glib`, `graphviz`, `mysql` and others); decant
+now rewrites it as Homebrew does.
+
 ## Repeating it
 
 ```

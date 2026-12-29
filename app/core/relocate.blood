@@ -332,6 +332,7 @@ pub fn relocate_elf(mut image: Vec<u8>, prefix: str, built_for: str) -> Result<(
         edits.push((s.at, new))
     }
     for e in edits { binfmt.patch_write(mut image, e.0, e.1.view_of()) }
+    patch_movabs(mut image, file, prefix, built_for)
     // what is left (strings in .rodata, other sections) is replaced at the same width
     if has_placeholder(image.view_of(), built_for) {
         let padded = fill_padded(image.view_of(), prefix, built_for)?
@@ -340,6 +341,82 @@ pub fn relocate_elf(mut image: Vec<u8>, prefix: str, built_for: str) -> Result<(
     }
     if refuses_binary(image.view_of(), built_for) { return .Err(RelocError.Leftover { what: "elf" }) }
     .Ok(())
+}
+
+/// What a file holds of the build prefix when a compiler copied the path into code with 8-byte immediates (`movabs`): the
+/// first eight bytes. `materialize` looks for it as it does for a placeholder, so a file with only that is relocated too
+/// (docs/adr/0018). Linux only; the other build prefix is read as text.
+pub fn movabs_probe(built_for: str) -> str {
+    if built_for == BUILT_FOR_LINUX { built_for[0..8].clone() } else { built_for.clone() }
+}
+
+fn is_movabs(d: [u8], at: u64) -> bool {
+    at + 1 < d.len() && (d[at] == 72u8 || d[at] == 73u8) && d[at + 1] >= 184u8 && d[at + 1] <= 191u8
+}
+
+fn bytes_are(d: [u8], at: u64, want: [u8]) -> bool {
+    if at + want.len() > d.len() { return false }
+    for i in 0..want.len() { if d[at + i] != want[i] { return false } }
+    true
+}
+
+/// Where the operands of a path copied by successive `movabs` instructions are, for the movabs at `start`: one operand
+/// per eight bytes of `old`, with at most 32 bytes of other instructions between two of them and no other movabs.
+/// Empty when `old` does not follow. (`keg_relocate.rb`, `replace_x86_64_prefix!`.)
+fn movabs_chain(d: [u8], start: u64, limit: u64, old: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = start
+    let k: u64 = 0
+    while k * 8 < old.len() {
+        let upto = if k * 8 + 8 < old.len() { k * 8 + 8 } else { old.len() }
+        let want = old[k * 8..upto]
+        let q = at
+        let found = false
+        while q <= at + 32 && q + 10 <= limit {
+            if is_movabs(d, q) { found = bytes_are(d, q + 2, want); break }
+            q = q + 1
+        }
+        if !found { return [] }
+        out.push(q + 2)
+        at = q + 10
+        k = k + 1
+    }
+    out
+}
+
+/// The writes that turn every chain of `movabs` operands holding `old` into `new`, within the bytes `lo..hi` of `d`.
+fn movabs_edits(d: [u8], lo: u64, hi: u64, old: [u8], new: [u8]) -> Vec<(u64, Vec<u8>)> {
+    let out: Vec<(u64, Vec<u8>)> = []
+    let from = lo + 2
+    while from < hi {
+        let i = std.bytes.find(d, from, hi, old[0..8])
+        if i >= hi { break }
+        let chain: Vec<u64> = if is_movabs(d, i - 2) { movabs_chain(d, i - 2, hi, old) } else { [] }
+        if chain.len() == 0 { from = i + 1; continue }
+        for k in 0..chain.len() {
+            let upto = if k * 8 + 8 < old.len() { k * 8 + 8 } else { old.len() }
+            out.push((chain[k], new[k * 8..upto].to_vec()))
+        }
+        from = chain[chain.len() - 1] + 8
+    }
+    out
+}
+
+/// Rewrite the build prefix where x86-64 code builds it from immediates, in the executable segments, at the width it had
+/// (the new prefix padded with `/`), as Homebrew does. Nothing is changed when the new prefix is longer than the old one.
+fn patch_movabs(mut image: Vec<u8>, file: binfmt.Elf64File, prefix: str, built_for: str) {
+    if file.ehdr.e_machine != 62u16 || prefix.len() > built_for.len() || built_for.len() < 8 { return }
+    let old = std.bytes.of_str("${built_for}/")
+    let fresh = prefix.clone()
+    while fresh.len() < built_for.len() { fresh = "${fresh}/" }
+    let new = std.bytes.of_str("${fresh}/")
+    let edits: Vec<(u64, Vec<u8>)> = []
+    for ph in file.phdrs {
+        if ph.p_type != 1u32 || (ph.p_flags & 1u32) == 0u32 { continue }
+        let hi = if ph.p_offset + ph.p_filesz < image.len() { ph.p_offset + ph.p_filesz } else { image.len() }
+        for e in movabs_edits(image.view_of(), ph.p_offset, hi, old.view_of(), new.view_of()) { edits.push(e.clone()) }
+    }
+    for e in edits { binfmt.patch_write(mut image, e.0, e.1.view_of()) }
 }
 
 /// The interpreter of an ELF64 image, and where it is kept: `(offset, room, text)`, `room` counting the NUL. `head` may be

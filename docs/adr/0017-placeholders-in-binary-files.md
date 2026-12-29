@@ -28,4 +28,4 @@ In an ELF file and in any other file with a NUL byte:
 ## Consequences
 
 - `mise` installs and runs (`2026.12.21 linux-x64`), `doctor` clean. A binary that really used `@@HOMEBREW_PERL@@` as a path would now fail when run (ENOENT) instead of at install; Homebrew behaves the same, and none of the 247 formulae does.
-- What Homebrew does and decant does not, found while reading `keg_relocate.rb`: when a compiler copies the build prefix with 8-byte immediates (`movabs` in x86-64 code) Homebrew patches the instruction operands (`replace_x86_64_prefix!`); decant looks at strings only. No program of the 247 was seen to depend on it `[INFERENCE]`: it was not looked for.
+- The `movabs` case (a compiler copies the build prefix with 8-byte immediates in x86-64 code, which Homebrew patches) was found to exist in real bottles and is done: ADR-0018.

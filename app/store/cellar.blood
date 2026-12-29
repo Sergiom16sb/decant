@@ -64,7 +64,7 @@ fn write_relocated(spot: Spot, rel: str, prefix: str, built_for: str, mut done: 
 
 /// One regular file: relocated into a copy if it holds a marker, else hard-linked, else copied.
 fn place_file(spot: Spot, rel: str, prefix: str, built_for: str, mut done: Materialized) needs { std.sys.Fs } fails { CloneError } {
-    let marked = try { file_has_any(spot.from, [decant.core.PH_ANY, built_for.clone()])? } catch { x => { fail disk(x) } }
+    let marked = try { file_has_any(spot.from, [decant.core.PH_ANY, built_for.clone(), decant.core.movabs_probe(built_for)])? } catch { x => { fail disk(x) } }
     if marked {
         write_relocated(spot, rel, prefix, built_for, mut done)?
         done.relocated = done.relocated + 1
