@@ -1,0 +1,373 @@
+namespace decant.post
+
+// The toolchain actions (gcc, glibc, clang, php), against a real prefix with `#!/bin/sh` scripts standing in for the
+// compiler, `localedef`, `php-config` and `pear`.
+
+fn tctx(root: str, name: str, version: str, macos: bool, arch: str, passthrough: Vec<(str, str)>) -> Ctx needs { std.sys.Fs } fails { PostError } {
+    let e = env_for(root)
+    e.name = name.clone()
+    e.version = version.clone()
+    e.macos = macos
+    e.arch = arch.clone()
+    e.macos_version = "14"
+    context(e, passthrough)?
+}
+
+fn link_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read_link(path)? }
+
+fn mode_bits(path: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode.to_u32() & 4095 }
+
+const GCC: str = "#!/bin/sh\necho \"$$*\" >> \"$$HOMEBREW_PREFIX/var/gcc.log\"\ncase \"$$1\" in\n-print-libgcc-file-name) echo \"$$HOMEBREW_PREFIX/Cellar/gcc/12.2.0/lib/gcc/12/libgcc.a\";;\n-print-multiarch) echo x86_64-linux-gnu;;\n-dumpspecs) printf 'A %%o B\\n';;\nesac\n"
+
+fn gcc_layout(root: str, with_glibc: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(root, "Cellar/gcc/12.2.0/bin/gcc-12", GCC, 493)?
+    std.sys.Fs.make_dir_all("${root}/var")?
+    std.sys.Fs.make_dir_all("${root}/Cellar/gcc/12.2.0/lib/gcc/12")?
+    if with_glibc {
+        put(root, "Cellar/glibc/2.39/lib/crt1.o", "", 420)?
+        put(root, "Cellar/glibc/2.39/lib/crti.o", "", 420)?
+        put(root, "Cellar/glibc/2.39/lib/Scrt1.o", "", 420)?
+        put(root, "Cellar/glibc/2.39/lib/libc.so", "", 420)?
+        put(root, "Cellar/glibc/2.39/lib/crt.o", "", 420)?
+        std.sys.Fs.symlink("../Cellar/glibc/2.39", "${root}/opt/glibc")?
+    }
+}
+
+test "action configure_gcc_runtime: with glibc installed the start files are linked beside libgcc and the specs file has exactly Homebrew's text" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("${root}/opt")?
+        gcc_layout(root, true)?
+        let lg = "${root}/Cellar/gcc/12.2.0/lib/gcc/12"
+        put(lg, "crt1.o", "old", 420)?
+        put(lg, "specs", "stale", 420)?
+        put(lg, "specs.orig", "stale", 420)?
+        let c = tctx(root, "gcc", "12.2.0", false, "x86_64", [])?
+        let notes: Vec<str> = []
+        configure_gcc_runtime(c, "gcc", mut notes)?
+        assert notes == ["Creating the GCC specs file: ${lg}/specs"]
+        assert link_text("${lg}/crt1.o")? == "${root}/opt/glibc/lib/crt1.o"
+        assert link_text("${lg}/crti.o")? == "${root}/opt/glibc/lib/crti.o"
+        assert link_text("${lg}/Scrt1.o")? == "${root}/opt/glibc/lib/Scrt1.o"
+        assert !std.sys.Fs.exists("${lg}/libc.so")? && !std.sys.Fs.exists("${lg}/crt.o")?
+        assert text_at(lg, "specs.orig")? == "A %o B\n"
+        let want = "A %o %(homebrew_rpath) B\n*cpp_unique_options:\n+ -isysroot ${root}/nonexistent -idirafter ${root}/include -idirafter ${root}/opt/glibc/include\n\n*link_libgcc:\n-nostdlib -L${lg} -L${root}/opt/glibc/lib -L${root}/lib/gcc/current -L${root}/lib\n\n*link:\n+ --dynamic-linker ${root}/lib/ld.so -rpath ${root}/lib/gcc/current\n\n*homebrew_rpath:\n-rpath ${root}/lib\n\n"
+        assert text_at(lg, "specs")? == want
+        assert text_at(root, "var/gcc.log")? == "-print-libgcc-file-name\n-dumpspecs\n"
+        // The versioned formula (gcc@12) points at lib/gcc/12.
+        let w = gcc_specs_addition(GccDirs { prefix: "/p", libgcc: "/l", libdir: "/p/lib/gcc/12", glibc_lib: "/g" }, true, ["/p/include"], true)
+        assert w.contains("-L/p/lib/gcc/12 -L/p/lib\n")
+    }
+}
+
+test "action configure_gcc_runtime: before GCC 11 there is no homebrew_rpath spec, -rpath is in the link spec, and without glibc the system headers and `+` are used" {
+    let old = gcc_specs_addition(GccDirs { prefix: "/p", libgcc: "/l", libdir: "/p/lib/gcc/10", glibc_lib: "/g" }, false, ["/p/include", "/usr/include/x86_64-linux-gnu", "/usr/include"], false)
+    assert old == "*cpp_unique_options:\n+ -isysroot /p/nonexistent -idirafter /p/include -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include\n\n*link_libgcc:\n+ -L/p/lib/gcc/10 -L/p/lib\n\n*link:\n+ --dynamic-linker /p/lib/ld.so -rpath /p/lib/gcc/10 -rpath /p/lib\n\n\n"
+}
+
+test "action configure_gcc_runtime: without glibc the host's cc names the start files and the multiarch headers are used" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        if std.sys.Fs.exists("/usr/bin/cc")? {
+            std.sys.Fs.make_dir_all("${root}/opt")?
+            gcc_layout(root, false)?
+            let c = tctx(root, "gcc", "12.2.0", false, "x86_64", [])?
+            let notes: Vec<str> = []
+            configure_gcc_runtime(c, "gcc", mut notes)?
+            let lg = "${root}/Cellar/gcc/12.2.0/lib/gcc/12"
+            let specs = text_at(lg, "specs")?
+            assert specs.contains("-idirafter ${root}/include -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include\n")
+            assert specs.contains("*link_libgcc:\n+ -L${root}/lib/gcc/current")
+            assert text_at(root, "var/gcc.log")? == "-print-libgcc-file-name\n-print-multiarch\n-dumpspecs\n"
+        }
+    }
+}
+
+test "action configure_gcc_runtime: macOS does nothing; a failing gcc stops the step and is named; a libgcc outside the prefix is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        std.sys.Fs.make_dir_all("${root}/opt")?
+        gcc_layout(root, true)?
+        let notes: Vec<str> = []
+        let mac = tctx(root, "gcc", "12.2.0", true, "arm64", [])?
+        configure_gcc_runtime(mac, "gcc", mut notes)?
+        assert notes.len() == 0 && !std.sys.Fs.exists("${root}/var/gcc.log")?
+        // A gcc that fails.
+        let c = tctx(root, "gcc", "12.2.0", false, "x86_64", [])?
+        std.sys.Fs.remove("${root}/Cellar/gcc/12.2.0/bin/gcc-12")?
+        put(root, "Cellar/gcc/12.2.0/bin/gcc-12", "#!/bin/sh\necho no >&2\nexit 2\n", 493)?
+        let err = try { configure_gcc_runtime(c, "gcc", mut notes)?; "" } catch { e => e.text() }
+        assert err.contains("gcc-12") && err.contains("status 2") && err.contains("no")
+        assert !std.sys.Fs.exists("${root}/Cellar/gcc/12.2.0/lib/gcc/12/specs")?
+        // A libgcc elsewhere: the start files are not linked there.
+        std.sys.Fs.remove("${root}/Cellar/gcc/12.2.0/bin/gcc-12")?
+        put(root, "Cellar/gcc/12.2.0/bin/gcc-12", "#!/bin/sh\ncase \"$$1\" in\n-print-libgcc-file-name) echo ${tmp.path()}/outside/libgcc.a;;\nesac\n", 493)?
+        std.sys.Fs.make_dir_all("${tmp.path()}/outside")?
+        let out = try { configure_gcc_runtime(c, "gcc", mut notes)?; PostError.Failed { what: "it did not fail" } } catch { e => e }
+        assert is_outside(out)
+        assert !std.sys.Fs.exists("${tmp.path()}/outside/crt1.o")?
+    }
+}
+
+const LOCALEDEF: str = "#!/bin/sh\nprintf '%s|' \"$$@\" >> \"$$HOMEBREW_PREFIX/var/localedef.log\"\necho >> \"$$HOMEBREW_PREFIX/var/localedef.log\"\n"
+
+fn glibc_layout(root: str, name: str, version: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(root, "Cellar/${name}/${version}/bin/localedef", LOCALEDEF, 493)?
+    std.sys.Fs.make_dir_all("${root}/var")?
+    std.sys.Fs.make_dir_all("${root}/etc")?
+    std.sys.Fs.make_dir_all("${root}/Cellar/${name}/${version}/share")?
+}
+
+test "action configure_glibc_runtime: the locales of the environment are built once each, sorted, with C skipped and a charmap spelled UTF-8; unplain names are skipped" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        glibc_layout(root, "glibc", "2.39")?
+        let env: Vec<(str, str)> = [("LANG", "de_DE.utf8"), ("LC_ALL", "C"), ("HOMEBREW_LANG", "fr_FR.UTF-8"), ("LC_CTYPE", "bad;rm -rf"), ("LC_TIME", "POSIX"), ("LC_NUMERIC", "de_DE.utf8"), ("TERM", "xterm")]
+        let c = tctx(root, "glibc", "2.39", false, "x86_64", env)?
+        let notes: Vec<str> = []
+        configure_glibc_runtime(c, "glibc", mut notes)?
+        assert is_dir("${root}/Cellar/glibc/2.39/lib/locale")?
+        assert text_at(root, "var/localedef.log")? == "-i|POSIX|POSIX|\n-i|de_DE|-f|UTF-8|de_DE.utf8|\n-i|en_US|-f|UTF-8|en_US.UTF-8|\n-i|fr_FR|-f|UTF-8|fr_FR.UTF-8|\n"
+        assert notes[0] == "Skipping the locale bad;rm -rf: its name is not plain"
+        assert notes[1] == "Installing locale data for POSIX de_DE.utf8 en_US.UTF-8 fr_FR.UTF-8"
+        assert notes.len() == 2
+    }
+}
+
+test "action configure_glibc_runtime: a formula that is not glibc ignores HOMEBREW_LANG and skips C.*; the time zone links are made only when the source is there and the target is not" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        glibc_layout(root, "glibc@2.13", "2.13")?
+        put(root, "etc/localtime", "mine", 420)?
+        let env: Vec<(str, str)> = [("LANG", "C.UTF-8"), ("HOMEBREW_LANG", "fr_FR.UTF-8"), ("LC_ALL", "es_ES")]
+        let c = tctx(root, "glibc@2.13", "2.13", false, "x86_64", env)?
+        let notes: Vec<str> = []
+        configure_glibc_runtime(c, "glibc@2.13", mut notes)?
+        assert text_at(root, "var/localedef.log")? == "-i|en_US|-f|UTF-8|en_US.UTF-8|\n-i|es_ES|es_ES|\n"
+        assert notes[0] == "Installing locale data for en_US.UTF-8 es_ES"
+        // The existing target stays a file.
+        assert !is_symlink("${root}/etc/localtime")? && text_at(root, "etc/localtime")? == "mine"
+        if std.sys.Fs.exists("/usr/share/zoneinfo")? {
+            assert link_text("${root}/Cellar/glibc@2.13/2.13/share/zoneinfo")? == "/usr/share/zoneinfo"
+        } else {
+            assert !is_symlink("${root}/Cellar/glibc@2.13/2.13/share/zoneinfo")?
+        }
+        // And without the existing target, /etc/localtime is linked when the host has one.
+        std.sys.Fs.remove("${root}/etc/localtime")?
+        let again: Vec<str> = []
+        configure_glibc_runtime(c, "glibc@2.13", mut again)?
+        if std.sys.Fs.exists("/etc/localtime")? { assert link_text("${root}/etc/localtime")? == "/etc/localtime" }
+    }
+}
+
+test "action configure_glibc_runtime: a failing localedef stops the step and is named; a lib directory that leads out of the prefix is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        glibc_layout(root, "glibc", "2.39")?
+        std.sys.Fs.remove("${root}/Cellar/glibc/2.39/bin/localedef")?
+        put(root, "Cellar/glibc/2.39/bin/localedef", "#!/bin/sh\necho \"$$*\" >> \"$$HOMEBREW_PREFIX/var/calls\"\nexit 1\n", 493)?
+        let c = tctx(root, "glibc", "2.39", false, "x86_64", [("LANG", "de_DE.UTF-8")])?
+        let notes: Vec<str> = []
+        let err = try { configure_glibc_runtime(c, "glibc", mut notes)?; "" } catch { e => e.text() }
+        assert err.contains("localedef") && err.contains("status 1")
+        assert text_at(root, "var/calls")? == "-i de_DE -f UTF-8 de_DE.UTF-8\n"
+        // lib is a link to a directory outside.
+        let tmp2 = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp2) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root2 = "${tmp2.path()}/prefix"
+        glibc_layout(root2, "glibc", "2.39")?
+        std.sys.Fs.make_dir_all("${tmp2.path()}/elsewhere")?
+        std.sys.Fs.symlink("${tmp2.path()}/elsewhere", "${root2}/Cellar/glibc/2.39/lib")?
+        let c2 = tctx(root2, "glibc", "2.39", false, "x86_64", [])?
+        let out = try { configure_glibc_runtime(c2, "glibc", mut notes)?; PostError.Failed { what: "it did not fail" } } catch { e => e }
+        assert is_outside(out)
+        assert !std.sys.Fs.exists("${tmp2.path()}/elsewhere/locale")?
+    }
+}
+
+test "action configure_clang_system: the file names and the text for each arch and system, in order, with the unversioned SDK when the macOS version is blank" {
+    let f = clang_config_files("23", "14", "arm64")
+    let names: Vec<str> = []
+    for x in f { names.push(x.0.clone()) }
+    assert names == ["arm64-apple-darwin23.cfg", "x86_64-apple-darwin23.cfg", "aarch64-apple-darwin23.cfg", "arm64-apple-macosx14.cfg", "x86_64-apple-macosx14.cfg", "aarch64-apple-macosx14.cfg"]
+    assert f[0].1 == "-isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX14.sdk\n"
+    assert clang_config_files("23", "14", "aarch64").len() == 6
+    assert clang_config_files("23", "14", "riscv64").len() == 8
+    assert clang_config_files("23", "", "x86_64")[0].1 == "-isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk\n"
+    assert clang_arch("aarch64") == "arm64" && clang_arch("x86_64") == "x86_64"
+}
+
+test "action configure_clang_system: files are written to etc/clang unless all are there; Linux does nothing and a host without the Darwin kernel version fails on sysctl" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        std.sys.Fs.make_dir_all(root)?
+        let c = tctx(root, "llvm", "18.1.0", true, "aarch64", [])?
+        write_clang_configs(c, "23")?
+        let dir = "${root}/etc/clang"
+        assert text_at(dir, "arm64-apple-darwin23.cfg")? == "-isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX14.sdk\n"
+        assert text_at(dir, "x86_64-apple-macosx14.cfg")? == "-isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX14.sdk\n"
+        assert std.sys.Fs.exists("${dir}/aarch64-apple-macosx14.cfg")?
+        // Everything is there: a changed file is left alone.
+        std.sys.Fs.remove("${dir}/arm64-apple-darwin23.cfg")?
+        put(dir, "arm64-apple-darwin23.cfg", "mine\n", 420)?
+        write_clang_configs(c, "23")?
+        assert text_at(dir, "arm64-apple-darwin23.cfg")? == "mine\n"
+        // One is missing: all are written again.
+        std.sys.Fs.remove("${dir}/x86_64-apple-darwin23.cfg")?
+        write_clang_configs(c, "23")?
+        assert text_at(dir, "arm64-apple-darwin23.cfg")?.starts_with("-isysroot")
+        assert std.sys.Fs.exists("${dir}/x86_64-apple-darwin23.cfg")?
+        // Not macOS: nothing.
+        let linux = tctx(root, "llvm", "18.1.0", false, "x86_64", [])?
+        configure_clang_system(linux)?
+        // macOS flagged on a host whose sysctl has no kern.osrelease: the step fails and names sysctl.
+        let err = try { configure_clang_system(c)?; "" } catch { e => e.text() }
+        assert err.contains("sysctl")
+    }
+}
+
+test "action configure_clang_system: the config directory may not lead out of the prefix" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        std.sys.Fs.make_dir_all("${root}/etc")?
+        std.sys.Fs.make_dir_all("${tmp.path()}/elsewhere")?
+        std.sys.Fs.symlink("${tmp.path()}/elsewhere", "${root}/etc/clang")?
+        let c = tctx(root, "llvm", "18.1.0", true, "arm64", [])?
+        let out = try { write_clang_configs(c, "23")?; PostError.Failed { what: "it did not fail" } } catch { e => e }
+        assert is_outside(out)
+        assert std.sys.Fs.list("${tmp.path()}/elsewhere")?.len() == 0
+    }
+}
+
+const PHP_CONFIG: str = "#!/bin/sh\necho /somewhere/lib/php/20240924\n"
+const PEAR: str = "#!/bin/sh\nprintf '%s|' \"$$@\" >> \"$$HOMEBREW_PREFIX/var/pear.log\"\necho >> \"$$HOMEBREW_PREFIX/var/pear.log\"\n"
+
+fn php_layout(root: str, name: str, version: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let keg = "${root}/Cellar/${name}/${version}"
+    put(keg, "bin/php-config", PHP_CONFIG, 493)?
+    put(keg, "bin/pear", PEAR, 493)?
+    std.sys.Fs.make_dir_all("${root}/var")?
+    let pear = "${keg}/share/${name}/pear"
+    put(pear, ".depdblock", "a", 384)?
+    put(pear, ".filemap", "a", 384)?
+    put(pear, ".lock", "a", 384)?
+    put(pear, ".channels/pecl.php.net.reg", "a", 384)?
+    put(pear, ".channels/.alias/pear.txt", "a", 384)?
+    put(pear, "Archive/Tar.php", "<?php\n", 384)?
+    std.sys.Fs.make_dir_all("${pear}/.channels/.alias")?
+}
+
+test "action configure_php: modes are fixed, pecl is linked, PEAR is copied and every setting goes to pear config-set in order" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        php_layout(root, "php", "8.4.1")?
+        let keg = "${root}/Cellar/php/8.4.1"
+        let c = tctx(root, "php", "8.4.1", false, "x86_64", [])?
+        let pear = "${keg}/share/php/pear"
+        set_mode(c, "${pear}/.channels", 448)?
+        set_mode(c, "${pear}/.channels/.alias", 448)?
+        let notes: Vec<str> = []
+        configure_php(c, "php", mut notes)?
+        assert mode_bits("${pear}/.channels")? == 493 && mode_bits("${pear}/.channels/.alias")? == 493
+        assert mode_bits("${pear}/.depdblock")? == 420 && mode_bits("${pear}/.lock")? == 420 && mode_bits("${pear}/.filemap")? == 420
+        assert mode_bits("${pear}/.channels/pecl.php.net.reg")? == 420 && mode_bits("${pear}/.channels/.alias/pear.txt")? == 420
+        assert link_text("${keg}/pecl")? == "${root}/lib/php/pecl"
+        assert is_dir("${root}/lib/php/pecl/20240924")?
+        let P = "${root}/share/pear"
+        assert text_at(P, "Archive/Tar.php")? == "<?php\n" && text_at(P, ".channels/.alias/pear.txt")? == "a" && text_at(P, ".depdblock")? == "a"
+        let want = "config-set|php_ini|${root}/etc/php/8.4/php.ini|system|\nconfig-set|php_dir|${P}|system|\nconfig-set|doc_dir|${P}/doc|system|\nconfig-set|ext_dir|${root}/lib/php/pecl/20240924|system|\nconfig-set|bin_dir|${root}/opt/php/bin|system|\nconfig-set|data_dir|${P}/data|system|\nconfig-set|cfg_dir|${P}/cfg|system|\nconfig-set|www_dir|${P}/htdocs|system|\nconfig-set|man_dir|${root}/share/man|system|\nconfig-set|test_dir|${P}/test|system|\nconfig-set|php_bin|${root}/opt/php/bin/php|system|\nupdate-channels|\n"
+        assert text_at(root, "var/pear.log")? == want
+        for d in ["doc", "data", "cfg", "htdocs", "test"] { assert is_dir("${P}/${d}")? }
+        assert !std.sys.Fs.exists("${root}/opt/php/bin")? && !std.sys.Fs.exists("${root}/share/man")?
+        assert is_dir("${root}/etc/php/8.4/conf.d")?
+        assert !std.sys.Fs.exists("${root}/etc/php/8.4/conf.d/ext-opcache.ini")?
+        // A symlink pecl that is already there is replaced; a versioned formula uses pear@MAJOR.MINOR.
+        php_layout(root, "php@8.3", "8.3.2")?
+        let c2 = tctx(root, "php@8.3", "8.3.2", false, "x86_64", [])?
+        std.sys.Fs.symlink("/nonexistent", "${root}/Cellar/php@8.3/8.3.2/pecl")?
+        configure_php(c2, "php@8.3", mut notes)?
+        assert link_text("${root}/Cellar/php@8.3/8.3.2/pecl")? == "${root}/lib/php/pecl"
+        assert text_at("${root}/share/pear@8.3", "Archive/Tar.php")? == "<?php\n"
+        assert text_at(root, "var/pear.log")?.contains("config-set|php_dir|${root}/share/pear@8.3|system|\n")
+    }
+}
+
+test "action configure_php: OPcache as an extension is enabled by a new ini, or by replacing the zend_extension line of the existing one" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        php_layout(root, "php", "8.4.1")?
+        put(root, "opt/php/lib/php/20240924/opcache.so", "", 493)?
+        let c = tctx(root, "php", "8.4.1", false, "x86_64", [])?
+        let notes: Vec<str> = []
+        configure_php(c, "php", mut notes)?
+        let ini = "etc/php/8.4/conf.d/ext-opcache.ini"
+        let line = "zend_extension=\"${root}/opt/php/lib/php/20240924/opcache.so\""
+        assert text_at(root, ini)? == "[opcache]\n${line}\n"
+        std.sys.Fs.remove("${root}/${ini}")?
+        put(root, ini, "[opcache]\n  zend_extension = /old/opcache.so\nopcache.enable=1\n", 420)?
+        configure_php(c, "php", mut notes)?
+        assert text_at(root, ini)? == "[opcache]\n${line}\nopcache.enable=1\n"
+        // No zend_extension line: the audit of Homebrew's inreplace fails the step.
+        std.sys.Fs.remove("${root}/${ini}")?
+        put(root, ini, "[opcache]\n", 420)?
+        let err = try { configure_php(c, "php", mut notes)?; "" } catch { e => e.text() }
+        assert err.contains("inreplace failed")
+    }
+}
+
+test "action configure_php: a failing pear stops the steps and is named; a php-config that names no directory and a pecl directory that leaves the prefix are refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        php_layout(root, "php", "8.4.1")?
+        let keg = "${root}/Cellar/php/8.4.1"
+        std.sys.Fs.remove("${keg}/bin/pear")?
+        put(keg, "bin/pear", "#!/bin/sh\necho \"$$*\" >> \"$$HOMEBREW_PREFIX/var/pear.log\"\necho broken >&2\nexit 5\n", 493)?
+        let c = tctx(root, "php", "8.4.1", false, "x86_64", [])?
+        let notes: Vec<str> = []
+        let err = try { configure_php(c, "php", mut notes)?; "" } catch { e => e.text() }
+        assert err.contains("pear") && err.contains("status 5") && err.contains("broken")
+        assert text_at(root, "var/pear.log")? == "config-set php_ini ${root}/etc/php/8.4/php.ini system\n"
+        assert !std.sys.Fs.exists("${root}/etc/php/8.4/conf.d")?
+        // php-config names the directory `..`.
+        std.sys.Fs.remove("${keg}/bin/php-config")?
+        put(keg, "bin/php-config", "#!/bin/sh\necho /x/..\n", 493)?
+        let err2 = try { configure_php(c, "php", mut notes)?; "" } catch { e => e.text() }
+        assert err2.contains("php-config")
+        // lib/php leads out of the prefix.
+        std.sys.Fs.remove("${keg}/bin/php-config")?
+        put(keg, "bin/php-config", PHP_CONFIG, 493)?
+        std.sys.Fs.make_dir_all("${tmp.path()}/elsewhere")?
+        std.sys.Fs.remove_tree("${root}/lib/php")?
+        std.sys.Fs.symlink("${tmp.path()}/elsewhere", "${root}/lib/php")?
+        let out = try { configure_php(c, "php", mut notes)?; PostError.Failed { what: "it did not fail" } } catch { e => e }
+        assert is_outside(out)
+        assert std.sys.Fs.list("${tmp.path()}/elsewhere")?.len() == 0
+    }
+}
+
+test "action configure_glibc_runtime: only plain locale names reach localedef" {
+    assert locale_is_plain("en_US.UTF-8") && locale_is_plain("sr_RS@latin") && locale_is_plain("de_DE.ISO-8859-1")
+    assert !locale_is_plain("-i") && !locale_is_plain("") && !locale_is_plain("a b") && !locale_is_plain("a;b") && !locale_is_plain("a/b") && !locale_is_plain("$$(x)")
+}

@@ -1,0 +1,102 @@
+namespace decant.post
+
+// `bootstrap_cpython` and the helpers it shares with `bootstrap_pypy`: `Homebrew::InstallSteps::FormulaActions#run_bootstrap_cpython`.
+// `PYTHONPATH` is not in the environment decant builds for a program, so `ENV.delete("PYTHONPATH")` has nothing to do.
+
+/// A path in the prefix as a step names it.
+fn abs_spec(path: str) -> decant.core.PathSpec { decant.core.PathSpec { base: decant.core.Base.Absolute, path: path.clone(), formula: .None } }
+
+/// `Pathname#install_symlink` of `source` as `name` in `dir`: the directory made, a relative link that replaces what is there (`ln_sf`).
+pub fn install_link(c: Ctx, dir: str, source: str, name: str) needs { std.sys.Fs } fails { PostError } {
+    install_link_text(c, dir, relative_to(dir, source), name)?
+}
+
+/// The same, with the link's text given (a link to a sibling is just its name).
+pub fn install_link_text(c: Ctx, dir: str, text: str, name: str) needs { std.sys.Fs } fails { PostError } {
+    mkdir_p(c, dir)?
+    let to = join(dir, name)
+    confine(c, to)?
+    if present(to)? && !is_dir(to)? { remove_path(c, to, false)? }
+    try { std.sys.Fs.symlink(text, to)? } catch { e => { fail io_failure(e) } }
+}
+
+/// `FileUtils.mv from, to` (a directory `to` takes `from` inside it; a file or link at the destination is replaced).
+pub fn move_over(c: Ctx, from: str, to: str) needs { std.sys.Fs } fails { PostError } {
+    do_move(c, abs_spec(from), abs_spec(to), .Some(true), true, false)?
+}
+
+/// `FileUtils.rm_r Dir[pattern], force: true`.
+fn rm_matches(c: Ctx, pattern: str) needs { std.sys.Fs } fails { PostError } {
+    for p in expand_glob(pattern, true)? { remove_path(c, p, true)? }
+}
+
+fn only_match(pattern: str) -> str needs { std.sys.Fs } fails { PostError } {
+    let found = expand_glob(pattern, true)?
+    if found.len() != 1 { fail failed("CPython bootstrap wheel must match exactly one path: ${decant.core.printable(pattern)}") }
+    found[0].clone()
+}
+
+/// Run one of the formula's programs, its output shown; a failure stops the steps.
+fn run_shown(c: Ctx, name: str, program: str, args: Vec<str>, cwd: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let ran = run_in_prefix(c, program, args, cwd, [], .None)?
+    for l in ran.shown(name, Echo.Both) { notes.push(l.clone()) }
+    if !ran.ok { fail ran.failure("${decant.core.printable(program)}") }
+}
+
+/// `FileUtils.chmod "u+w", lib_cellar.glob("venv/scripts/**/*").select(&:file?)`.
+pub fn make_cpython_venv_activation_scripts_writable(c: Ctx, lib_cellar: str) needs { std.sys.Fs } fails { PostError } {
+    for p in expand_glob("${lib_cellar}/venv/scripts/**/*", true)? {
+        if !exists_follow(p)? || is_dir_follow(p)? { continue }
+        set_mode(c, p, mode_of(p)? | 128)?
+    }
+}
+
+pub fn bootstrap_cpython(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let vmm = c.env.version_major_minor()
+    if vmm == "" { fail failed("CPython bootstrap requires a version") }
+    let prefix = c.env.prefix.clone()
+    let keg = c.env.keg()
+    let site_packages = "${prefix}/lib/python${vmm}/site-packages"
+    let lib_cellar = if c.macos() { "${keg}/Frameworks/Python.framework/Versions/${vmm}/lib/python${vmm}" } else { "${keg}/lib/python${vmm}" }
+    let site_packages_cellar = "${lib_cellar}/site-packages"
+    let bin = "${keg}/bin"
+    let libexec = "${keg}/libexec"
+    mkdir_p(c, site_packages)?
+    remove_path(c, site_packages_cellar, true)?
+    install_link(c, lib_cellar, site_packages, "site-packages")?
+    rm_matches(c, "${site_packages}/sitecustomize.py[co]")?
+    for package in ["setuptools", "distribute", "pip", "wheel"] {
+        rm_matches(c, "${site_packages}/${package}[-_.][0-9]*")?
+        rm_matches(c, "${site_packages}/${package}")?
+    }
+
+    let python = "${bin}/python${vmm}"
+    run_shown(c, name, python, ["-Im", "ensurepip"], c.env.temp, mut notes)?
+    let bundled = "${lib_cellar}/ensurepip/_bundled"
+    let wheels: Vec<str> = [only_match("${bundled}/setuptools-*-py3-none-any.whl")?, only_match("${bundled}/pip-*-py3-none-any.whl")?, only_match("${libexec}/wheel-*-py3-none-any.whl")?]
+    let args: Vec<str> = ["-Im", "pip", "install", "-v", "--no-deps", "--no-index", "--upgrade", "--isolated", "--target=${site_packages}"]
+    for w in wheels { args.push(w.clone()) }
+    run_shown(c, name, python, args, c.env.temp, mut notes)?
+    for e in names_in("${site_packages}/bin")? { move_over(c, join("${site_packages}/bin", e.name), bin)? }
+    remove_path(c, "${site_packages}/bin", true)?
+    for p in expand_glob("${bin}/pip{,3}", true)? { remove_path(c, p, true)? }
+    move_over(c, "${bin}/wheel", "${bin}/wheel${vmm}")?
+    let shorts: Vec<(str, str)> = [("pip", "pip${vmm}"), ("pip3", "pip${vmm}"), ("wheel", "wheel${vmm}"), ("wheel3", "wheel${vmm}")]
+    for s in shorts {
+        let real = try { std.sys.Fs.resolve("${bin}/${s.1}")? } catch { e => { fail io_failure(e) } }
+        install_link(c, "${libexec}/bin", real, s.0)?
+    }
+    install_link(c, "${prefix}/bin", "${bin}/wheel${vmm}", "wheel${vmm}")?
+    install_link(c, "${prefix}/bin", "${bin}/pip${vmm}", "pip${vmm}")?
+    make_cpython_venv_activation_scripts_writable(c, lib_cellar)?
+    if vmm != "3.9" { return }
+
+    let include_dirs = "${prefix}/include:${prefix}/opt/openssl@3/include:${prefix}/opt/sqlite/include"
+    let library_dirs = "${prefix}/lib:${prefix}/opt/openssl@3/lib:${prefix}/opt/sqlite/lib"
+    let cfg = "${lib_cellar}/distutils/distutils.cfg"
+    mkdir_p(c, parent_of(cfg))?
+    let mode: u32 = if exists_follow(cfg)? { mode_of(cfg)? } else { 420 }
+    let text = "[install]\nprefix=${prefix}\n[build_ext]\ninclude_dirs=${include_dirs}\nlibrary_dirs=${library_dirs}\n"
+    rewrite_file(c, cfg, std.bytes.of_str(text).view_of(), mode)?
+    do_inreplace(c, abs_spec("${site_packages}/setuptools/_distutils/command/_framework_compat.py"), "^(\\s+homebrew_prefix\\s+=\\s+).*", "\\1'${prefix}'", true, 0, false, true)?
+}

@@ -1,0 +1,56 @@
+namespace decant.post
+
+// `Runner#run_configure_clang_system` and `Utils::Clang.write_system_config_files`: on macOS, the clang config files
+// that give `-isysroot` to the command line tools' SDK, for each architecture and each of the two system names.
+
+const CLT_PATH: str = "/Library/Developer/CommandLineTools"
+
+/// The architecture as Homebrew spells it.
+pub fn clang_arch(arch: str) -> str { if arch == "aarch64" || arch == "arm64" { "arm64" } else { arch.clone() } }
+
+/// `[:arm64, :x86_64, :aarch64, arch].uniq`.
+fn clang_arches(arch: str) -> Vec<str> {
+    let out: Vec<str> = ["arm64", "x86_64", "aarch64"]
+    let have = false
+    for a in out { if a == arch { have = true } }
+    if !have { out.push(arch.clone()) }
+    out
+}
+
+/// The file names and their text, in the order Homebrew writes them: `darwin<kernel>` for every arch, then `macosx<version>`.
+pub fn clang_config_files(kernel: str, macos_version: str, arch: str) -> Vec<(str, str)> {
+    let sysroot = if macos_version == "" { "${CLT_PATH}/SDKs/MacOSX.sdk" } else { "${CLT_PATH}/SDKs/MacOSX${macos_version}.sdk" }
+    let systems: Vec<str> = ["darwin${kernel}", "macosx${macos_version}"]
+    let out: Vec<(str, str)> = []
+    for s in systems {
+        for a in clang_arches(clang_arch(arch)) { out.push(("${a}-apple-${s}.cfg", "-isysroot ${sysroot}\n")) }
+    }
+    out
+}
+
+/// The config directory step of the Ruby: nothing is written when every file is already there.
+pub fn write_clang_configs(c: Ctx, kernel: str) needs { std.sys.Fs } fails { PostError } {
+    let dir = "${c.env.prefix}/etc/clang"
+    let files = clang_config_files(kernel, c.env.macos_version, c.env.arch)
+    let all = true
+    for f in files { if !exists_follow(join(dir, f.0))? { all = false } }
+    if all { return }
+    mkdir_p(c, dir)?
+    for f in files { rewrite_file(c, join(dir, f.0), std.bytes.of_str(f.1).view_of(), 420)? }
+}
+
+pub fn configure_clang_system(c: Ctx) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    if !c.macos() { return }
+    let ran = run_system(c, "/usr/sbin/sysctl", ["-n", "kern.osrelease"], c.env.prefix)?
+    if !ran.ok { fail ran.failure("/usr/sbin/sysctl") }
+    let release = std.text.trim(ran.stdout)
+    let kernel = release.clone()
+    let dot = release.find(".") catch { std.NotFound { .. } => { 0 } }
+    if release.contains(".") { kernel = release[0..dot].clone() }
+    if kernel == "" { fail failed("Clang system configuration requires a kernel version") }
+    for i in 0..kernel.len() {
+        let b = kernel.byte(i)
+        if b < 48u8 || b > 57u8 { fail failed("the kernel version ${decant.core.printable(kernel)} is not a number") }
+    }
+    write_clang_configs(c, kernel)?
+}

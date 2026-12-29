@@ -1,0 +1,51 @@
+namespace decant.post
+
+// Test builders: a prefix in a temporary directory on the real file system (links, hard links, modes and programs
+// are what is under test, so a memory file system would prove nothing), a keg for a formula `tool 1.0` with the
+// layout of a bottle, and steps decoded from JSON text exactly as the API gives them.
+
+pub const NAME: str = "tool"
+pub const VERSION: str = "1.0"
+
+pub fn env_for(root: str) -> decant.core.StepEnv {
+    decant.core.StepEnv { prefix: root.clone(), name: NAME, version: VERSION, user: "tester", arch: "x86_64", macos: false, macos_version: "", home: "${root}/tmp/post-tool/home", temp: "${root}/tmp/post-tool" }
+}
+
+pub fn ctx_for(root: str) -> Ctx needs { std.sys.Fs } fails { PostError } { context(env_for(root), [("LANG", "C.UTF-8"), ("SECRET_TOKEN", "hunter2")])? }
+
+
+/// Make `rel` below the prefix a file with `text` (directories made), executable when `mode` says so.
+pub fn put(root: str, rel: str, text: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${root}/${rel}"
+    std.sys.Fs.make_dir_all(parent_of(path))?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str(text).view_of())?
+    std.sys.set_file_mode(fd, mode)?
+}
+
+pub fn text_at(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("${root}/${rel}")? }
+
+pub fn steps_of(json: str) -> Vec<decant.core.PostStep> fails { decant.core.StepError } {
+    let v = std.json.decode_value_bytes(std.bytes.of_str(json).view_of(), 32) catch { std.json.Bad { .. } => { fail decant.core.StepError.NotAnObject } }
+    decant.core.decode_steps(v)?
+}
+
+/// Run the steps given as JSON; the failure, if any, comes back as a value.
+pub fn run_json(c: Ctx, json: str) -> Result<PostReport, PostFailure> needs { std.sys.Fs, std.sys.Process } fails { decant.core.StepError } {
+    let steps = steps_of(json)?
+    try { Result.Ok(run_steps(c, steps)?) } catch { e => Result.Err(e) }
+}
+
+pub fn failed_why(r: Result<PostReport, PostFailure>) -> PostError {
+    match r { .Ok(_) => PostError.Failed { what: "it did not fail" }, .Err(f) => f.why.clone() }
+}
+
+pub fn is_outside(e: PostError) -> bool {
+    match e { PostError.Path { why } => match why { decant.core.PathError.Outside { .. } => true, _ => false }, _ => false }
+}
+
+/// "" when the run went through, else where it stopped and why: for `assert verdict(r) == ""`, whose failure shows the text.
+pub fn verdict(r: Result<PostReport, PostFailure>) -> str {
+    match r { .Ok(_) => "", .Err(f) => "step ${f.index} (${f.kind}): ${f.why.text()}" }
+}

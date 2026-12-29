@@ -1,0 +1,252 @@
+namespace decant.post
+
+// File steps against a real prefix. Every test decodes its steps from the JSON the API uses, so the decoder, the
+// resolver and the runner are exercised together.
+
+test "files: mkdir_p, touch, write, copy, move and remove do what Homebrew's runner does, under var and etc" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/libexec/html/index.html", "<h1>hi</h1>", 420)?
+        put(root, "Cellar/tool/1.0/share/tool/conf.default", "a=1\n", 420)?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[
+            {"type":"mkdir_p","path":{"base":"var","path":"lib/tool/data"}},
+            {"type":"touch","path":{"base":"var","path":"log/tool/tool.log"}},
+            {"type":"write","path":{"base":"etc","path":"tool/tool.conf"},"content":"user={{user}}\nprefix={{HOMEBREW_PREFIX}}\n"},
+            {"type":"write","path":{"base":"etc","path":"tool/tool.conf"},"content":"never\n"},
+            {"type":"copy","source":{"base":"pkgshare","path":"conf.default"},"target":{"base":"etc","path":"tool/conf.default"}},
+            {"type":"move","source":{"path":"{{libexec}}/html"},"target":{"path":"{{var}}/www"},"overwrite":true,"guards":[{"path":"{{var}}/www","condition":"unless_exists","id":"1"}]},
+            {"type":"warn","message":"look at {{etc}}/tool"}
+        ]"#)?
+        let rep = r.unwrap_or(PostReport { ran: 99, skipped: 0, notes: [] })
+        assert rep.ran == 7
+        assert rep.notes == ["Warning: look at ${root}/etc/tool"]
+        assert std.sys.Fs.exists("${root}/var/lib/tool/data")?
+        assert std.sys.Fs.stat("${root}/var/log/tool/tool.log")?.len == 0
+        assert text_at(root, "etc/tool/tool.conf")? == "user=tester\nprefix=${root}\n"
+        assert text_at(root, "etc/tool/conf.default")? == "a=1\n"
+        assert text_at(root, "var/www/index.html")? == "<h1>hi</h1>"
+        assert !std.sys.Fs.exists("${root}/Cellar/tool/1.0/libexec/html")?
+    }
+}
+
+test "files: a guard is asked once per block, so every step of a block runs; a block with another id sees the new state" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[
+            {"type":"mkdir_p","path":{"base":"var","path":"www"},"guards":[{"path":"{{var}}/www","condition":"unless_exists","id":"1"}]},
+            {"type":"touch","path":{"base":"var","path":"www/first"},"guards":[{"path":"{{var}}/www","condition":"unless_exists","id":"1"}]},
+            {"type":"touch","path":{"base":"var","path":"www/second"},"guards":[{"path":"{{var}}/www","condition":"unless_exists","id":"2"}]},
+            {"type":"touch","path":{"base":"var","path":"mac"},"guards":[{"condition":"on","value":"macos","id":"3"}]},
+            {"type":"touch","path":{"base":"var","path":"linux"},"guards":[{"condition":"on","value":"linux","id":"4"}]},
+            {"type":"touch","path":{"base":"var","path":"there"},"guards":[{"path":"{{HOMEBREW_PREFIX}}/{nonexistent-decant,tmp}","condition":"if_exists","id":"5"}]}
+        ]"#)?
+        let rep = r.unwrap_or(PostReport { ran: 99, skipped: 0, notes: [] })
+        assert rep.ran == 4
+        assert rep.skipped == 2
+        assert std.sys.Fs.exists("${root}/var/www/first")?
+        assert !std.sys.Fs.exists("${root}/var/www/second")?
+        assert !std.sys.Fs.exists("${root}/var/mac")?
+        assert std.sys.Fs.exists("${root}/var/linux")?
+    }
+}
+
+test "files: nothing is written outside the prefix: a path, a way up, and a link that leads out are all refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        std.sys.Fs.make_dir_all(root)?
+        let outside = "${tmp.path()}/outside"
+        put(tmp.path(), "outside/canary", "keep", 420)?
+        let c = ctx_for(root)?
+        let direct = run_json(c, "[{\"type\":\"write\",\"path\":{\"path\":\"${outside}/canary\"},\"content\":\"gone\",\"overwrite\":true}]")?
+        assert is_outside(failed_why(direct))
+        // A link made by an earlier step, then a write through it.
+        let through = run_json(c, "[{\"type\":\"symlink\",\"source\":{\"path\":\"${outside}\"},\"target\":{\"base\":\"var\",\"path\":\"escape\"}},{\"type\":\"write\",\"path\":{\"base\":\"var\",\"path\":\"escape/canary\"},\"content\":\"gone\",\"overwrite\":true}]")?
+        assert is_outside(failed_why(through))
+        let removing = run_json(c, "[{\"type\":\"remove\",\"paths\":[{\"base\":\"var\",\"path\":\"escape/canary\"}],\"recursive\":true}]")?
+        assert is_outside(failed_why(removing))
+        let chmod = run_json(c, "[{\"type\":\"set_permissions\",\"paths\":[{\"base\":\"var\",\"path\":\"escape/canary\"}],\"permissions\":\"0777\"}]")?
+        assert is_outside(failed_why(chmod))
+        assert text_at(tmp.path(), "outside/canary")? == "keep"
+        assert std.sys.Fs.stat("${outside}/canary")?.mode.to_u32() & 511 == 420
+        // The link itself may be made and removed: it is inside.
+        let gone = run_json(c, "[{\"type\":\"remove\",\"paths\":[{\"base\":\"var\",\"path\":\"escape\"}]}]")?
+        assert verdict(gone) == ""
+        assert std.sys.Fs.exists(outside)?
+        // A way up is refused by the decoder, before anything runs.
+        let up = try steps_of("[{\"type\":\"touch\",\"path\":{\"base\":\"var\",\"path\":\"../x\"}}]")
+        assert up.is_err()
+    }
+}
+
+test "files: the prefix and its first level are never removed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/bin/tool", "x", 493)?
+        let c = ctx_for(root)?
+        for target in ["{{HOMEBREW_PREFIX}}", "{{HOMEBREW_PREFIX}}/Cellar", "{{HOMEBREW_PREFIX}}/*"] {
+            let r = run_json(c, "[{\"type\":\"remove\",\"paths\":[{\"path\":\"${target}\"}],\"recursive\":true}]")?
+            assert !r.is_ok()
+        }
+        assert std.sys.Fs.exists("${root}/Cellar/tool/1.0/bin/tool")?
+    }
+}
+
+test "files: a file of the keg that is a hard link to the store is never changed in place: inreplace, write, chmod and move leave the store alone" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "store/abc/tool/1.0/etc/tool.conf", "user=@@HOMEBREW-USER@@\n", 292)?
+        put(root, "store/abc/tool/1.0/share/data", "x", 292)?
+        put(root, "store/abc/tool/1.0/libexec/page", "page", 292)?
+        std.sys.Fs.make_dir_all("${root}/Cellar/tool/1.0/etc")?
+        std.sys.Fs.make_dir_all("${root}/Cellar/tool/1.0/share")?
+        std.sys.Fs.make_dir_all("${root}/Cellar/tool/1.0/libexec")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("${root}/store/abc/tool/1.0/etc/tool.conf"), std.path.OsPath.from_str("${root}/Cellar/tool/1.0/etc/tool.conf"))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("${root}/store/abc/tool/1.0/share/data"), std.path.OsPath.from_str("${root}/Cellar/tool/1.0/share/data"))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("${root}/store/abc/tool/1.0/libexec/page"), std.path.OsPath.from_str("${root}/Cellar/tool/1.0/libexec/page"))?
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/etc/tool.conf")?.nlink == 2
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[
+            {"type":"inreplace","path":{"path":"{{prefix}}/etc/tool.conf"},"before":"@@HOMEBREW-USER@@","after":"{{user}}","skip_audit":true},
+            {"type":"set_permissions","paths":[{"base":"share","path":"data"}],"permissions":"u+w"},
+            {"type":"move","source":{"base":"libexec","path":"page"},"target":{"base":"var","path":"www/page"},"overwrite":true}
+        ]"#)?
+        assert verdict(r) == ""
+        assert text_at(root, "Cellar/tool/1.0/etc/tool.conf")? == "user=tester\n"
+        assert text_at(root, "store/abc/tool/1.0/etc/tool.conf")? == "user=@@HOMEBREW-USER@@\n"
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/etc/tool.conf")?.nlink == 1
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/share/data")?.mode.to_u32() & 511 == 420
+        assert std.sys.Fs.stat("${root}/store/abc/tool/1.0/share/data")?.mode.to_u32() & 511 == 292
+        assert std.sys.Fs.stat("${root}/var/www/page")?.nlink == 1
+        assert std.sys.Fs.stat("${root}/store/abc/tool/1.0/libexec/page")?.nlink == 1
+        // The mode of the file was kept by the rewrite.
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/etc/tool.conf")?.mode.to_u32() & 511 == 292
+    }
+}
+
+test "files: inreplace with a Ruby-style regexp: ^ is a line anchor, the first match only when asked, captures in the replacement; and a miss fails when audited" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "etc/nagios.cfg", "# nagios_user=old\nnagios_user=nagios\nnagios_group=nagios\nnagios_user=again\n", 420)?
+        put(root, "etc/racket.rktd", "dir /tmp/Cellar/minimal-racket/8.1/x and /tmp/Cellar/minimal-racket/8.1/y", 420)?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[
+            {"type":"inreplace","path":{"base":"etc","path":"nagios.cfg"},"before":"^nagios_user=.*","after":"nagios_user={{user}}","regexp":true,"skip_audit":true},
+            {"type":"inreplace","path":{"base":"etc","path":"racket.rktd"},"before":"/Cellar/minimal-racket/([0-9.]+)/","after":"/opt/racket-\\1/","regexp":true,"first_only":true}
+        ]"#)?
+        assert verdict(r) == ""
+        assert text_at(root, "etc/nagios.cfg")? == "# nagios_user=old\nnagios_user=tester\nnagios_group=nagios\nnagios_user=tester\n"
+        assert text_at(root, "etc/racket.rktd")? == "dir /tmp/opt/racket-8.1/x and /tmp/Cellar/minimal-racket/8.1/y"
+        let miss = run_json(c, r#"[{"type":"inreplace","path":{"base":"etc","path":"nagios.cfg"},"before":"zzz","after":"y"}]"#)?
+        assert !miss.is_ok()
+        let quiet = run_json(c, r#"[{"type":"inreplace","path":{"base":"etc","path":"nagios.cfg"},"before":"zzz","after":"y","skip_audit":true}]"#)?
+        assert verdict(quiet) == ""
+        let broken = run_json(c, r#"[{"type":"inreplace","path":{"base":"etc","path":"nagios.cfg"},"before":"(unclosed","after":"y","regexp":true,"skip_audit":true}]"#)?
+        assert !broken.is_ok()
+    }
+}
+
+test "files: symlink, link_dir and link_children make relative or absolute links as Homebrew does and replace only what they own" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/include/postgresql/pg.h", "h", 420)?
+        put(root, "Cellar/tool/1.0/include/postgresql/server/s.h", "s", 420)?
+        put(root, "Cellar/tool/1.0/bin/psql", "p", 493)?
+        put(root, "Cellar/tool/1.0/bin/pg_dump", "d", 493)?
+        put(root, "include/tool/old.h", "stale", 420)?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[
+            {"type":"link_dir","source":{"base":"prefix","path":"include/postgresql"},"target":{"base":"homebrew_prefix","path":"include/{{formula_name}}"}},
+            {"type":"link_children","source":{"base":"prefix","path":"bin"},"target":{"base":"homebrew_prefix","path":"bin"},"suffix":"-{{version.major}}"},
+            {"type":"symlink","source":{"path":"{{bin}}/psql"},"target":{"path":"{{var}}/lib/tool/psql"},"force":true},
+            {"type":"symlink","source":{"path":"{{bin}}/psql"},"target":{"path":"{{var}}/lib/tool/psql"},"force":true},
+            {"type":"symlink","source":{"base":"relative","path":"../psql"},"target":{"base":"var","path":"rel/link"}}
+        ]"#)?
+        assert verdict(r) == ""
+        assert std.sys.Fs.read_link("${root}/include/tool/pg.h")? == "../../Cellar/tool/1.0/include/postgresql/pg.h"
+        assert std.sys.Fs.read_link("${root}/include/tool/server/s.h")? == "../../../Cellar/tool/1.0/include/postgresql/server/s.h"
+        assert std.sys.Fs.read_link("${root}/bin/psql-1")? == "../Cellar/tool/1.0/bin/psql"
+        assert std.sys.Fs.read_link("${root}/bin/pg_dump-1")? == "../Cellar/tool/1.0/bin/pg_dump"
+        assert std.sys.Fs.read_link("${root}/var/lib/tool/psql")? == "${root}/Cellar/tool/1.0/bin/psql"
+        assert std.sys.Fs.read_link("${root}/var/rel/link")? == "../psql"
+        assert text_at(root, "include/tool/pg.h")? == "h"
+        // Without `force` a link that is there is an error, and so is a directory in the way.
+        let again = run_json(c, r#"[{"type":"symlink","source":{"path":"{{bin}}/psql"},"target":{"path":"{{var}}/lib/tool/psql"}}]"#)?
+        assert !again.is_ok()
+        let dir = run_json(c, r#"[{"type":"symlink","source":{"path":"{{bin}}/psql"},"target":{"path":"{{var}}/rel"},"force":true}]"#)?
+        assert !dir.is_ok()
+    }
+}
+
+test "files: set_permissions follows chmod -R but leaves links inside the tree alone; a glob with ** reaches the files below" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/lib/py/venv/scripts/a/x.sh", "x", 292)?
+        put(root, "Cellar/tool/1.0/lib/py/venv/scripts/y.sh", "y", 292)?
+        put(root, "Cellar/tool/1.0/lib/py/venv/scripts/.hidden", "h", 292)?
+        put(root, "etc/tool/secret", "s", 420)?
+        std.sys.Fs.symlink("${root}/etc/tool/secret", "${root}/etc/tool/link")?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[
+            {"type":"set_permissions","paths":[{"base":"lib","path":"py/venv/scripts/**/*"}],"permissions":"u+w","non_recursive":true},
+            {"type":"set_permissions","paths":[{"base":"etc","path":"tool"}],"permissions":"0750"}
+        ]"#)?
+        assert verdict(r) == ""
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/lib/py/venv/scripts/a/x.sh")?.mode.to_u32() & 511 == 420
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/lib/py/venv/scripts/y.sh")?.mode.to_u32() & 511 == 420
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/lib/py/venv/scripts/.hidden")?.mode.to_u32() & 511 == 292
+        assert std.sys.Fs.stat("${root}/etc/tool")?.mode.to_u32() & 511 == 488
+        assert std.sys.Fs.stat("${root}/etc/tool/secret")?.mode.to_u32() & 511 == 488
+    }
+}
+
+test "files: copy recursive replaces, copy without overwrite refuses, and a source glob must match exactly one path" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/libexec/lib/node_modules/npm/bin/npm-cli.js", "new", 493)?
+        put(root, "Cellar/tool/1.0/libexec/lib/node_modules/npm/package.json", "{}", 420)?
+        put(root, "lib/node_modules/npm/old-file", "old", 420)?
+        put(root, "Cellar/tool/1.0/share/cracklib-words-2.9", "w", 420)?
+        put(root, "Cellar/tool/1.0/share/cracklib-words-3.0", "w", 420)?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[
+            {"type":"mkdir_p","path":{"path":"{{HOMEBREW_PREFIX}}/lib/node_modules"}},
+            {"type":"remove","paths":[{"path":"{{HOMEBREW_PREFIX}}/lib/node_modules/npm"}],"recursive":true,"guards":[{"path":"{{HOMEBREW_PREFIX}}/lib/node_modules/npm","condition":"if_exists","id":"1"}]},
+            {"type":"copy","source":{"path":"{{libexec}}/lib/node_modules/npm"},"target":{"path":"{{HOMEBREW_PREFIX}}/lib/node_modules"},"recursive":true}
+        ]"#)?
+        assert verdict(r) == ""
+        assert text_at(root, "lib/node_modules/npm/bin/npm-cli.js")? == "new"
+        assert !std.sys.Fs.exists("${root}/lib/node_modules/npm/old-file")?
+        assert std.sys.Fs.stat("${root}/lib/node_modules/npm/bin/npm-cli.js")?.mode.to_u32() & 511 == 493
+        assert std.sys.Fs.stat("${root}/lib/node_modules/npm/bin/npm-cli.js")?.nlink == 1
+        let twice = run_json(c, r#"[{"type":"copy","source":{"path":"{{libexec}}/lib/node_modules/npm/package.json"},"target":{"path":"{{HOMEBREW_PREFIX}}/lib/node_modules/npm/package.json"},"overwrite":false}]"#)?
+        assert !twice.is_ok()
+        let two = run_json(c, r#"[{"type":"copy","source":{"base":"share","path":"cracklib-words-*"},"target":{"base":"var","path":"cracklib/words"},"source_glob":true}]"#)?
+        assert !two.is_ok()
+        let none = run_json(c, r#"[{"type":"copy","source":{"base":"share","path":"nothing-*"},"target":{"base":"var","path":"cracklib/words"},"source_glob":true}]"#)?
+        assert !none.is_ok()
+        let one = run_json(c, r#"[{"type":"copy","source":{"base":"share","path":"cracklib-words-2*"},"target":{"base":"var","path":"cracklib/words"},"source_glob":true}]"#)?
+        assert verdict(one) == ""
+        assert text_at(root, "var/cracklib/words")? == "w"
+    }
+}
+

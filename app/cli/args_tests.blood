@@ -3,10 +3,10 @@ namespace decant.cli
 fn parsed(a: Vec<str>) -> Result<Parsed, UsageError> { parse_args(a) }
 
 test "args: each command and its flags" {
-    assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false } })
-    assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true } })
+    assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, post: true } })
+    assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true } })
     assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true } })
-    assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [] } })
+    assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true } })
     assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" } })
     assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.List })
     assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true } })
@@ -34,4 +34,12 @@ test "args: misuse is named" {
 test "args: a name that looks like a flag is never taken as a name" {
     assert parsed(["install", "-rf"]) == .Err(UsageError.UnknownFlag { flag: "-rf" })
     assert parsed(["install", "--prefix=/x", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--prefix=/x" })
+}
+
+test "args: --no-post-install turns the steps off for install and upgrade, and postinstall takes names" {
+    assert parsed(["install", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: false } })
+    assert parsed(["upgrade", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: ["jq"], post: false } })
+    assert parsed(["postinstall", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq", "wget"] } })
+    assert parsed(["postinstall"]) == .Err(UsageError.MissingName { cmd: "postinstall" })
+    assert parsed(["postinstall", "--force", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }

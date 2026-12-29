@@ -1,0 +1,516 @@
+namespace decant.core
+
+// The `post_install_steps` of a formula, as Homebrew publishes them in the formula API (the declarative
+// replacement of the Ruby `post_install` method; Library/Homebrew/install_steps.rb). The JSON is untrusted
+// network input: it is decoded here into closed types, strictly. A step type or a field this decoder does
+// not know is an error, never skipped, so a formula whose steps decant cannot run is reported and none of its
+// steps is started (docs/adr/0014, docs/SECURITY.md S10).
+//
+// Nothing here runs anything and nothing here touches a path: `stepctx.blood` resolves paths and
+// `decant.post` acts.
+
+pub const MAX_STEPS: u64 = 256
+pub const MAX_GUARDS: u64 = 16
+pub const MAX_PATHS: u64 = 64
+pub const MAX_ARGS: u64 = 128
+pub const MAX_STEP_TEXT: u64 = 262_144
+
+@derive(Eq, Show)
+pub enum StepError {
+    NotAnObject,
+    TooMany,
+    /// A `type` decant has no code for.
+    UnknownType { kind: str },
+    /// A field decant has no meaning for; skipping it could skip a condition.
+    UnknownField { kind: str, field: str },
+    Missing { kind: str, field: str },
+    WrongType { kind: str, field: str },
+    BadValue { kind: str, field: str },
+    /// A step that needs the user's privileges (`sudo`) or the macOS keychain: decant never escalates.
+    Privileged { kind: str },
+}
+
+/// Where a path of a step is rooted. `Absolute` is a path that is absolute after its `{{tokens}}` are
+/// expanded; `Relative` is the text as it is (a link target).
+@derive(Eq, Show, Copy)
+pub enum Base {
+    Absolute, Relative, HomebrewPrefix, Prefix, OptPrefix, Bin, Sbin, Lib, Libexec, Share, Pkgshare, Include,
+    Frameworks, Var, Etc, Pkgetc, Temp, Home, Man, Doc, Info, BashCompletion, ZshCompletion, FishCompletion,
+    PwshCompletion, FormulaPkgetc, FormulaOptPrefix,
+}
+
+@derive(Eq, Show)
+pub struct PathSpec { base: Base, path: str, formula: Option<ValidName> }
+
+/// `id` names the `if_path_exists { }` block the guard came from: the answer is given once per block (see `decant.post.run_steps`).
+@derive(Eq, Show)
+pub enum Guard { IfExists { spec: PathSpec, id: str }, UnlessExists { spec: PathSpec, id: str }, OnMacos, OnLinux }
+
+/// `chmod` as the steps spell it: an octal number, or `[ugoa]*[+-=][rwxX]*` clauses separated by commas.
+@derive(Eq, Show)
+pub struct ModeSpec { text: str }
+
+@derive(Eq, Show)
+pub enum Action {
+    Mkdir { path: PathSpec },
+    MkdirP { path: PathSpec },
+    Touch { path: PathSpec },
+    Move { source: PathSpec, target: PathSpec, overwrite: Option<bool>, force: bool, source_glob: bool },
+    MoveChildren { source: PathSpec, target: PathSpec },
+    Copy { source: PathSpec, target: PathSpec, recursive: bool, overwrite: bool, source_glob: bool },
+    Remove { paths: Vec<PathSpec>, recursive: bool, symlink_target_contains: Option<str>, content_contains: Option<str> },
+    Inreplace { path: PathSpec, before: str, after: str, regexp: bool, regexp_options: u64, first_only: bool, audit: bool },
+    LinkDir { source: PathSpec, target: PathSpec },
+    LinkChildren { source: PathSpec, target: PathSpec, prefix: str, suffix: str },
+    Symlink { source: PathSpec, target: PathSpec, force: bool, source_glob: bool },
+    Write { path: PathSpec, content: str, overwrite: bool },
+    InitDataDir { path: PathSpec, using: str, locale: str },
+    SetPermissions { paths: Vec<PathSpec>, mode: ModeSpec, non_recursive: bool },
+    Run { command: PathSpec, args: Vec<str>, env: Vec<(str, str)>, chdir: Option<PathSpec>, stdin_path: Option<PathSpec>, stdout_path: Option<PathSpec>, allow_failure: bool, print_stdout: bool, suppress_stderr: bool },
+    TerminateProcess { name: str, full: bool, attempts: u64, must_succeed: bool, notices: Vec<str>, failure_message: Option<str> },
+    ChangeDylibId { source: PathSpec, id: str, resolve_source: bool },
+    Warn { message: str },
+    ConfigureGccRuntime,
+    InstallGzippedExecutable { source: PathSpec, target: PathSpec },
+    ConfigureGlibcRuntime,
+    ConfigureClangSystem,
+    ConfigurePhp,
+    BootstrapCpython,
+    BootstrapPypy { abi_version: str },
+    CompileGsettingsSchemas { path: PathSpec },
+    GioQuerymodules { path: PathSpec },
+    GdkPixbufQueryLoaders,
+    GtkUpdateIconCache { path: PathSpec },
+    UpdateMimeDatabase { path: PathSpec },
+    UpdateDesktopDatabase { path: PathSpec },
+}
+
+@derive(Eq, Show)
+pub struct PostStep { guards: Vec<Guard>, action: Action }
+
+/// What the formula API says about a formula's post-install work.
+@derive(Eq, Show)
+pub enum PostInstall {
+    /// Nothing to do.
+    Nothing,
+    /// The steps, in order.
+    Steps { steps: Vec<PostStep> },
+    /// The formula still has a Ruby `post_install` (`post_install_defined`) and no steps: decant cannot run Ruby.
+    Ruby,
+    /// The steps exist and decant cannot decode them.
+    Unsupported { why: StepError },
+}
+
+pub fn PostInstall.is_none(p: PostInstall) -> bool { match p { .Nothing => true, _ => false } }
+
+fn bad(kind: str, field: str) -> StepError { StepError.BadValue { kind: kind.clone(), field: field.clone() } }
+fn wrong(kind: str, field: str) -> StepError { StepError.WrongType { kind: kind.clone(), field: field.clone() } }
+
+/// The value of `key`, or `None` when it is absent or null.
+fn field_of(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let x = v.get(key) catch { std.NotFound { .. } => { return .None } }
+    if x.is_null() { return .None }
+    .Some(x)
+}
+
+fn need_field(kind: str, v: std.json.Value, key: str) -> Result<std.json.Value, StepError> {
+    match field_of(v, key) { .Some(x) => .Ok(x), .None => .Err(StepError.Missing { kind: kind.clone(), field: key.clone() }) }
+}
+
+fn str_of(kind: str, v: std.json.Value, key: str) -> Result<str, StepError> {
+    let x = need_field(kind, v, key)?
+    let s = match x.as_str() { .Some(s) => s, .None => { return .Err(wrong(kind, key)) } }
+    if s.len() > MAX_STEP_TEXT { return .Err(bad(kind, key)) }
+    .Ok(s)
+}
+
+fn opt_str_of(kind: str, v: std.json.Value, key: str) -> Result<Option<str>, StepError> {
+    match field_of(v, key) {
+        .None => .Ok(.None),
+        .Some(x) => {
+            let s = match x.as_str() { .Some(s) => s, .None => { return .Err(wrong(kind, key)) } }
+            if s.len() > MAX_STEP_TEXT { return .Err(bad(kind, key)) }
+            .Ok(.Some(s))
+        },
+    }
+}
+
+fn str_or(kind: str, v: std.json.Value, key: str, fallback: str) -> Result<str, StepError> {
+    match opt_str_of(kind, v, key)? { .Some(s) => .Ok(s), .None => .Ok(fallback.clone()) }
+}
+
+/// An absent flag is `fallback`. A `sudo` string such as `if_needed` is not a flag: see `no_sudo`.
+fn flag_of(kind: str, v: std.json.Value, key: str, fallback: bool) -> Result<bool, StepError> {
+    match field_of(v, key) {
+        .None => .Ok(fallback),
+        .Some(x) => match x.as_bool() { .Some(b) => .Ok(b), .None => .Err(wrong(kind, key)) },
+    }
+}
+
+fn opt_flag_of(kind: str, v: std.json.Value, key: str) -> Result<Option<bool>, StepError> {
+    match field_of(v, key) {
+        .None => .Ok(.None),
+        .Some(x) => match x.as_bool() { .Some(b) => .Ok(.Some(b)), .None => .Err(wrong(kind, key)) },
+    }
+}
+
+fn count_of(kind: str, v: std.json.Value, key: str, fallback: u64) -> Result<u64, StepError> {
+    match field_of(v, key) {
+        .None => .Ok(fallback),
+        .Some(x) => match x.as_u64() { .Some(n) => .Ok(n), .None => .Err(wrong(kind, key)) },
+    }
+}
+
+/// Every key of the step is one of `allowed`.
+fn only_fields(kind: str, v: std.json.Value, allowed: Vec<str>) -> Result<(), StepError> {
+    match v {
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                let known = false
+                for a in allowed { if a == keys[i] { known = true } }
+                if !known { return .Err(StepError.UnknownField { kind: kind.clone(), field: keys[i].clone() }) }
+            }
+        },
+        _ => { return .Err(StepError.NotAnObject) },
+    }
+    .Ok(())
+}
+
+/// `sudo` is refused unless it is absent or false: decant never asks for privileges.
+fn no_sudo(kind: str, v: std.json.Value) -> Result<(), StepError> {
+    match field_of(v, "sudo") {
+        .None => .Ok(()),
+        .Some(x) => match x.as_bool() { .Some(b) => { if b { .Err(StepError.Privileged { kind: kind.clone() }) } else { .Ok(()) } }, .None => .Err(StepError.Privileged { kind: kind.clone() }) },
+    }
+}
+
+fn base_of(kind: str, text: str) -> Result<Base, StepError> {
+    match text {
+        "absolute" => .Ok(Base.Absolute),
+        "relative" => .Ok(Base.Relative),
+        "homebrew_prefix" => .Ok(Base.HomebrewPrefix),
+        "prefix" => .Ok(Base.Prefix),
+        "opt_prefix" => .Ok(Base.OptPrefix),
+        "bin" => .Ok(Base.Bin),
+        "sbin" => .Ok(Base.Sbin),
+        "lib" => .Ok(Base.Lib),
+        "libexec" => .Ok(Base.Libexec),
+        "share" => .Ok(Base.Share),
+        "pkgshare" => .Ok(Base.Pkgshare),
+        "include" => .Ok(Base.Include),
+        "frameworks" => .Ok(Base.Frameworks),
+        "var" => .Ok(Base.Var),
+        "etc" => .Ok(Base.Etc),
+        "pkgetc" => .Ok(Base.Pkgetc),
+        "temp" => .Ok(Base.Temp),
+        "home" => .Ok(Base.Home),
+        "man" => .Ok(Base.Man),
+        "doc" => .Ok(Base.Doc),
+        "info" => .Ok(Base.Info),
+        "bash_completion" => .Ok(Base.BashCompletion),
+        "zsh_completion" => .Ok(Base.ZshCompletion),
+        "fish_completion" => .Ok(Base.FishCompletion),
+        "pwsh_completion" => .Ok(Base.PwshCompletion),
+        "formula_pkgetc" => .Ok(Base.FormulaPkgetc),
+        "formula_opt_prefix" => .Ok(Base.FormulaOptPrefix),
+        _ => .Err(bad(kind, "base")),
+    }
+}
+
+/// A path spec: `{path, base?, formula?}`. A guard also carries `condition`, `value` and `id`.
+fn decode_spec(kind: str, field: str, v: std.json.Value, extra: Vec<str>) -> Result<PathSpec, StepError> {
+    if !v.is_object() { return .Err(wrong(kind, field)) }
+    let allowed: Vec<str> = ["path", "base", "formula"]
+    for e in extra { allowed.push(e.clone()) }
+    only_fields("${kind}.${field}", v, allowed)?
+    let path = str_of("${kind}.${field}", v, "path")?
+    let base = match opt_str_of("${kind}.${field}", v, "base")? { .Some(b) => base_of(kind, b)?, .None => Base.Absolute }
+    let formula: Option<ValidName> = .None
+    match opt_str_of("${kind}.${field}", v, "formula")? {
+        .Some(f) => { match ValidName.parse(f) { .Ok(n) => { formula = .Some(n) }, .Err(_) => { return .Err(bad(kind, "formula")) } } },
+        .None => {},
+    }
+    if path.len() == 0 { return .Err(bad(kind, field)) }
+    // A byte that cannot be in a path of a Unix file system, or a way up: both are refused before anything resolves.
+    for i in 0..path.len() { if path.byte(i) == 0u8 { return .Err(bad(kind, field)) } }
+    // The text of a link (`relative`) is only ever written into a link, so it may climb; every other path may not.
+    if base != Base.Relative && has_dotdot(path) { return .Err(bad(kind, field)) }
+    .Ok(PathSpec { base, path, formula })
+}
+
+/// `..` as a whole segment anywhere in `p`, also inside a `{a,b}` alternative (the text is split at `/`, `{`, `,` and `}`).
+pub fn has_dotdot(p: str) -> bool {
+    let start: u64 = 0
+    for i in 0..p.len() + 1 {
+        let cut = i == p.len() || p.byte(i) == 47u8 || p.byte(i) == 123u8 || p.byte(i) == 44u8 || p.byte(i) == 125u8
+        if cut {
+            if i - start == 2 && p.byte(start) == 46u8 && p.byte(start + 1) == 46u8 { return true }
+            start = i + 1
+        }
+    }
+    false
+}
+
+fn spec_field(kind: str, v: std.json.Value, key: str) -> Result<PathSpec, StepError> {
+    decode_spec(kind, key, need_field(kind, v, key)?, [])
+}
+
+fn opt_spec_field(kind: str, v: std.json.Value, key: str) -> Result<Option<PathSpec>, StepError> {
+    match field_of(v, key) { .None => .Ok(.None), .Some(x) => .Ok(.Some(decode_spec(kind, key, x, [])?)) }
+}
+
+fn specs_field(kind: str, v: std.json.Value, key: str) -> Result<Vec<PathSpec>, StepError> {
+    let list = need_field(kind, v, key)?
+    if !list.is_array() { return .Err(wrong(kind, key)) }
+    if list.len() > MAX_PATHS { return .Err(StepError.TooMany) }
+    let out: Vec<PathSpec> = []
+    for i in 0..list.len() {
+        let item = list.at(i) catch { e => { return .Err(bad(kind, key)) } }
+        out.push(decode_spec(kind, key, item, [])?)
+    }
+    .Ok(out)
+}
+
+fn strings_field(kind: str, v: std.json.Value, key: str, max: u64) -> Result<Vec<str>, StepError> {
+    let out: Vec<str> = []
+    let list = match field_of(v, key) { .Some(l) => l, .None => { return .Ok(out) } }
+    if !list.is_array() { return .Err(wrong(kind, key)) }
+    if list.len() > max { return .Err(StepError.TooMany) }
+    for i in 0..list.len() {
+        let item = list.at(i) catch { e => { return .Err(bad(kind, key)) } }
+        match item.as_str() { .Some(s) => out.push(s), .None => { return .Err(wrong(kind, key)) } }
+    }
+    .Ok(out)
+}
+
+fn decode_guard(kind: str, v: std.json.Value) -> Result<Guard, StepError> {
+    if !v.is_object() { return .Err(wrong(kind, "guards")) }
+    let condition = str_of("guard", v, "condition")?
+    if condition == "on" {
+        only_fields("guard", v, ["condition", "value", "id"])?
+        let value = str_of("guard", v, "value")?
+        if value == "macos" { return .Ok(Guard.OnMacos) }
+        if value == "linux" { return .Ok(Guard.OnLinux) }
+        return .Err(bad("guard", "value"))
+    }
+    let spec = decode_spec("guard", "path", v, ["condition", "id"])?
+    let id = str_or("guard", v, "id", "")?
+    if condition == "if_exists" { return .Ok(Guard.IfExists { spec, id }) }
+    if condition == "unless_exists" { return .Ok(Guard.UnlessExists { spec, id }) }
+    .Err(bad("guard", "condition"))
+}
+
+fn decode_guards(kind: str, v: std.json.Value) -> Result<Vec<Guard>, StepError> {
+    let out: Vec<Guard> = []
+    let list = match field_of(v, "guards") { .Some(l) => l, .None => { return .Ok(out) } }
+    if !list.is_array() { return .Err(wrong(kind, "guards")) }
+    if list.len() > MAX_GUARDS { return .Err(StepError.TooMany) }
+    for i in 0..list.len() {
+        let item = list.at(i) catch { e => { return .Err(bad(kind, "guards")) } }
+        out.push(decode_guard(kind, item)?)
+    }
+    .Ok(out)
+}
+
+fn mode_ok(text: str) -> bool {
+    if text.len() == 0 || text.len() > 64 { return false }
+    let all_octal = true
+    for i in 0..text.len() { let b = text.byte(i); if b < 48u8 || b > 55u8 { all_octal = false } }
+    if all_octal { return text.len() <= 4 }
+    // symbolic: clauses of [ugoa]* [+-=] [rwxXst]*
+    for clause in text.split(",") {
+        let i: u64 = 0
+        while i < clause.len() && (clause.byte(i) == 117u8 || clause.byte(i) == 103u8 || clause.byte(i) == 111u8 || clause.byte(i) == 97u8) { i = i + 1 }
+        if i >= clause.len() { return false }
+        let op = clause.byte(i)
+        if op != 43u8 && op != 45u8 && op != 61u8 { return false }
+        i = i + 1
+        while i < clause.len() {
+            let b = clause.byte(i)
+            if b != 114u8 && b != 119u8 && b != 120u8 && b != 88u8 && b != 115u8 && b != 116u8 { return false }
+            i = i + 1
+        }
+    }
+    true
+}
+
+fn decode_env(kind: str, v: std.json.Value) -> Result<Vec<(str, str)>, StepError> {
+    let out: Vec<(str, str)> = []
+    let e = match field_of(v, "env") { .Some(e) => e, .None => { return .Ok(out) } }
+    match e {
+        std.json.Value.Object { keys, values } => {
+            if keys.len() > MAX_ARGS { return .Err(StepError.TooMany) }
+            for i in 0..keys.len() {
+                let val = match values[i].as_str() { .Some(s) => s, .None => { return .Err(wrong(kind, "env")) } }
+                // A name the C library accepts as is: no `=`, no NUL, and not empty.
+                let name = keys[i].clone()
+                if name.len() == 0 { return .Err(bad(kind, "env")) }
+                for j in 0..name.len() { if name.byte(j) == 61u8 || name.byte(j) == 0u8 { return .Err(bad(kind, "env")) } }
+                out.push((name, val))
+            }
+        },
+        _ => { return .Err(wrong(kind, "env")) },
+    }
+    .Ok(out)
+}
+
+fn flag_fields() -> Vec<str> { ["type", "guards"] }
+
+fn with_common(more: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = flag_fields()
+    for m in more { out.push(m.clone()) }
+    out
+}
+
+fn decode_action(kind: str, v: std.json.Value) -> Result<Action, StepError> {
+    match kind {
+        "mkdir" => { only_fields(kind, v, with_common(["path"]))?; .Ok(Action.Mkdir { path: spec_field(kind, v, "path")? }) },
+        "mkdir_p" => { only_fields(kind, v, with_common(["path"]))?; .Ok(Action.MkdirP { path: spec_field(kind, v, "path")? }) },
+        "touch" => { only_fields(kind, v, with_common(["path"]))?; .Ok(Action.Touch { path: spec_field(kind, v, "path")? }) },
+        "move" => {
+            only_fields(kind, v, with_common(["source", "target", "force", "overwrite", "source_glob"]))?
+            .Ok(Action.Move { source: spec_field(kind, v, "source")?, target: spec_field(kind, v, "target")?, overwrite: opt_flag_of(kind, v, "overwrite")?, force: flag_of(kind, v, "force", false)?, source_glob: flag_of(kind, v, "source_glob", false)? })
+        },
+        "move_children" | "move_contents" => {
+            only_fields(kind, v, with_common(["source", "target"]))?
+            .Ok(Action.MoveChildren { source: spec_field(kind, v, "source")?, target: spec_field(kind, v, "target")? })
+        },
+        "copy" => {
+            only_fields(kind, v, with_common(["source", "target", "recursive", "overwrite", "source_glob"]))?
+            .Ok(Action.Copy { source: spec_field(kind, v, "source")?, target: spec_field(kind, v, "target")?, recursive: flag_of(kind, v, "recursive", false)?, overwrite: flag_of(kind, v, "overwrite", true)?, source_glob: flag_of(kind, v, "source_glob", false)? })
+        },
+        "remove" => {
+            only_fields(kind, v, with_common(["paths", "recursive", "sudo", "symlink_target_contains", "content_contains"]))?
+            no_sudo(kind, v)?
+            .Ok(Action.Remove { paths: specs_field(kind, v, "paths")?, recursive: flag_of(kind, v, "recursive", false)?, symlink_target_contains: opt_str_of(kind, v, "symlink_target_contains")?, content_contains: opt_str_of(kind, v, "content_contains")? })
+        },
+        "inreplace" => {
+            only_fields(kind, v, with_common(["path", "before", "after", "regexp", "regexp_options", "skip_audit", "first_only"]))?
+            .Ok(Action.Inreplace { path: spec_field(kind, v, "path")?, before: str_of(kind, v, "before")?, after: str_of(kind, v, "after")?, regexp: flag_of(kind, v, "regexp", false)?, regexp_options: count_of(kind, v, "regexp_options", 0)?, first_only: flag_of(kind, v, "first_only", false)?, audit: !flag_of(kind, v, "skip_audit", false)? })
+        },
+        "link_dir" => { only_fields(kind, v, with_common(["source", "target"]))?; .Ok(Action.LinkDir { source: spec_field(kind, v, "source")?, target: spec_field(kind, v, "target")? }) },
+        "link_children" => {
+            only_fields(kind, v, with_common(["source", "target", "prefix", "suffix"]))?
+            .Ok(Action.LinkChildren { source: spec_field(kind, v, "source")?, target: spec_field(kind, v, "target")?, prefix: str_or(kind, v, "prefix", "")?, suffix: str_or(kind, v, "suffix", "")? })
+        },
+        "symlink" => {
+            only_fields(kind, v, with_common(["source", "target", "force", "uninstall", "source_glob", "sudo"]))?
+            no_sudo(kind, v)?
+            .Ok(Action.Symlink { source: spec_field(kind, v, "source")?, target: spec_field(kind, v, "target")?, force: flag_of(kind, v, "force", false)?, source_glob: flag_of(kind, v, "source_glob", false)? })
+        },
+        "write" => {
+            only_fields(kind, v, with_common(["path", "content", "overwrite"]))?
+            .Ok(Action.Write { path: spec_field(kind, v, "path")?, content: str_of(kind, v, "content")?, overwrite: flag_of(kind, v, "overwrite", false)? })
+        },
+        "init_data_dir" => {
+            only_fields(kind, v, with_common(["path", "using", "locale"]))?
+            let using = str_of(kind, v, "using")?
+            if using != "postgresql_initdb" && using != "mysql_initialize" && using != "mariadb_install_db" { return .Err(bad(kind, "using")) }
+            .Ok(Action.InitDataDir { path: spec_field(kind, v, "path")?, using, locale: str_or(kind, v, "locale", "en_US.UTF-8")? })
+        },
+        "set_permissions" => {
+            only_fields(kind, v, with_common(["paths", "permissions", "non_recursive"]))?
+            let mode = str_of(kind, v, "permissions")?
+            if !mode_ok(mode) { return .Err(bad(kind, "permissions")) }
+            .Ok(Action.SetPermissions { paths: specs_field(kind, v, "paths")?, mode: ModeSpec { text: mode }, non_recursive: flag_of(kind, v, "non_recursive", false)? })
+        },
+        "run" => {
+            only_fields(kind, v, with_common(["command", "args", "env", "sudo", "allow_failure", "print_stdout", "suppress_stderr", "stdin_path", "stdout_path", "chdir", "writable_paths", "network_access"]))?
+            no_sudo(kind, v)?
+            // `writable_paths` and `network_access` only tell Homebrew's sandbox what to allow; decant has no sandbox (S10).
+            let _ = flag_of(kind, v, "network_access", false)?
+            match field_of(v, "writable_paths") { .Some(_) => { let _ = specs_field(kind, v, "writable_paths")? }, .None => {} }
+            .Ok(Action.Run { command: spec_field(kind, v, "command")?, args: strings_field(kind, v, "args", MAX_ARGS)?, env: decode_env(kind, v)?, chdir: opt_spec_field(kind, v, "chdir")?, stdin_path: opt_spec_field(kind, v, "stdin_path")?, stdout_path: opt_spec_field(kind, v, "stdout_path")?, allow_failure: flag_of(kind, v, "allow_failure", false)?, print_stdout: flag_of(kind, v, "print_stdout", false)?, suppress_stderr: flag_of(kind, v, "suppress_stderr", false)? })
+        },
+        "terminate_process" => {
+            only_fields(kind, v, with_common(["name", "match", "sudo", "attempts", "must_succeed", "notices", "failure_message"]))?
+            no_sudo(kind, v)?
+            let how = str_or(kind, v, "match", "name")?
+            if how != "name" && how != "full" { return .Err(bad(kind, "match")) }
+            let attempts = count_of(kind, v, "attempts", 1)?
+            if attempts == 0 || attempts > 60 { return .Err(bad(kind, "attempts")) }
+            .Ok(Action.TerminateProcess { name: str_of(kind, v, "name")?, full: how == "full", attempts, must_succeed: flag_of(kind, v, "must_succeed", false)?, notices: strings_field(kind, v, "notices", MAX_ARGS)?, failure_message: opt_str_of(kind, v, "failure_message")? })
+        },
+        "change_dylib_id" => {
+            only_fields(kind, v, with_common(["source", "id", "resolve_source"]))?
+            .Ok(Action.ChangeDylibId { source: spec_field(kind, v, "source")?, id: str_of(kind, v, "id")?, resolve_source: flag_of(kind, v, "resolve_source", false)? })
+        },
+        "warn" => { only_fields(kind, v, with_common(["message"]))?; .Ok(Action.Warn { message: str_of(kind, v, "message")? }) },
+        "configure_gcc_runtime" => { only_fields(kind, v, flag_fields())?; .Ok(Action.ConfigureGccRuntime) },
+        "install_gzipped_executable" => {
+            only_fields(kind, v, with_common(["source", "target"]))?
+            .Ok(Action.InstallGzippedExecutable { source: spec_field(kind, v, "source")?, target: spec_field(kind, v, "target")? })
+        },
+        "configure_glibc_runtime" => { only_fields(kind, v, flag_fields())?; .Ok(Action.ConfigureGlibcRuntime) },
+        "configure_clang_system" => { only_fields(kind, v, flag_fields())?; .Ok(Action.ConfigureClangSystem) },
+        "configure_php" => { only_fields(kind, v, flag_fields())?; .Ok(Action.ConfigurePhp) },
+        "bootstrap_cpython" => { only_fields(kind, v, flag_fields())?; .Ok(Action.BootstrapCpython) },
+        "bootstrap_pypy" => {
+            only_fields(kind, v, with_common(["abi_version"]))?
+            let abi = str_of(kind, v, "abi_version")?
+            // `3.9`, `3.10`: digits and dots, because it names a binary.
+            if abi.len() == 0 || abi.len() > 8 { return .Err(bad(kind, "abi_version")) }
+            for i in 0..abi.len() { let b = abi.byte(i); if (b < 48u8 || b > 57u8) && b != 46u8 { return .Err(bad(kind, "abi_version")) } }
+            .Ok(Action.BootstrapPypy { abi_version: abi })
+        },
+        "compile_gsettings_schemas" => { only_fields(kind, v, with_common(["path"]))?; .Ok(Action.CompileGsettingsSchemas { path: spec_field(kind, v, "path")? }) },
+        "gio_querymodules" => { only_fields(kind, v, with_common(["path"]))?; .Ok(Action.GioQuerymodules { path: spec_field(kind, v, "path")? }) },
+        "gdk_pixbuf_query_loaders" => { only_fields(kind, v, flag_fields())?; .Ok(Action.GdkPixbufQueryLoaders) },
+        "gtk_update_icon_cache" => { only_fields(kind, v, with_common(["path"]))?; .Ok(Action.GtkUpdateIconCache { path: spec_field(kind, v, "path")? }) },
+        "update_mime_database" => { only_fields(kind, v, with_common(["path"]))?; .Ok(Action.UpdateMimeDatabase { path: spec_field(kind, v, "path")? }) },
+        "update_desktop_database" => { only_fields(kind, v, with_common(["path"]))?; .Ok(Action.UpdateDesktopDatabase { path: spec_field(kind, v, "path")? }) },
+        "set_ownership" | "delete_keychain_certificate" => .Err(StepError.Privileged { kind: kind.clone() }),
+        _ => .Err(StepError.UnknownType { kind: kind.clone() }),
+    }
+}
+
+fn decode_step(v: std.json.Value) -> Result<PostStep, StepError> {
+    if !v.is_object() { return .Err(StepError.NotAnObject) }
+    let kind = str_of("step", v, "type")?
+    let action = decode_action(kind, v)?
+    .Ok(PostStep { guards: decode_guards(kind, v)?, action })
+}
+
+/// The `post_install_steps` array of a formula record.
+pub fn decode_steps(list: std.json.Value) -> Result<Vec<PostStep>, StepError> {
+    if !list.is_array() { return .Err(StepError.NotAnObject) }
+    if list.len() > MAX_STEPS { return .Err(StepError.TooMany) }
+    let out: Vec<PostStep> = []
+    for i in 0..list.len() {
+        let item = list.at(i) catch { e => { return .Err(StepError.NotAnObject) } }
+        out.push(decode_step(item)?)
+    }
+    .Ok(out)
+}
+
+/// The name of an action, as the API spells it, for messages.
+pub fn Action.kind(a: Action) -> str {
+    match a {
+        .Mkdir { .. } => "mkdir", .MkdirP { .. } => "mkdir_p", .Touch { .. } => "touch", .Move { .. } => "move",
+        .MoveChildren { .. } => "move_children", .Copy { .. } => "copy", .Remove { .. } => "remove",
+        .Inreplace { .. } => "inreplace", .LinkDir { .. } => "link_dir", .LinkChildren { .. } => "link_children",
+        .Symlink { .. } => "symlink", .Write { .. } => "write", .InitDataDir { .. } => "init_data_dir",
+        .SetPermissions { .. } => "set_permissions", .Run { .. } => "run", .TerminateProcess { .. } => "terminate_process",
+        .ChangeDylibId { .. } => "change_dylib_id", .Warn { .. } => "warn", .ConfigureGccRuntime => "configure_gcc_runtime",
+        .InstallGzippedExecutable { .. } => "install_gzipped_executable", .ConfigureGlibcRuntime => "configure_glibc_runtime",
+        .ConfigureClangSystem => "configure_clang_system", .ConfigurePhp => "configure_php", .BootstrapCpython => "bootstrap_cpython",
+        .BootstrapPypy { .. } => "bootstrap_pypy", .CompileGsettingsSchemas { .. } => "compile_gsettings_schemas",
+        .GioQuerymodules { .. } => "gio_querymodules", .GdkPixbufQueryLoaders => "gdk_pixbuf_query_loaders",
+        .GtkUpdateIconCache { .. } => "gtk_update_icon_cache", .UpdateMimeDatabase { .. } => "update_mime_database",
+        .UpdateDesktopDatabase { .. } => "update_desktop_database",
+    }
+}
+
+/// What is wrong with a step list, for the user.
+pub fn StepError.text(e: StepError) -> str {
+    match e {
+        .NotAnObject => "a step is not an object",
+        .TooMany => "too many steps or paths in a step",
+        .UnknownType { kind } => "the step type ${printable(kind)} is not one decant knows",
+        .UnknownField { kind, field } => "the step ${printable(kind)} has a field decant does not know (${printable(field)})",
+        .Missing { kind, field } => "the step ${printable(kind)} lacks ${printable(field)}",
+        .WrongType { kind, field } => "the field ${printable(field)} of ${printable(kind)} has the wrong type",
+        .BadValue { kind, field } => "the field ${printable(field)} of ${printable(kind)} has a value decant refuses",
+        .Privileged { kind } => "the step ${printable(kind)} needs privileges, which decant never asks for",
+    }
+}

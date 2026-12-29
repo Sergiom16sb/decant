@@ -1,0 +1,106 @@
+namespace decant.store
+
+// `Formula#install_etc_var` (Library/Homebrew/formula.rb): a bottle carries the configuration and data files its formula
+// put in `etc` and `var` under `<keg>/.bottle/etc` and `<keg>/.bottle/var`; the install copies them into the prefix's own
+// `etc` and `var`. A file the user has changed is never overwritten: the new default is written beside it as
+// `<name>.default` (InstallRenamed.destination_for). A file that still equals the default of another installed version is
+// the user's untouched copy of an older default, so it is replaced by the new one (an upgrade advances it).
+//
+// Files are copied, never linked: they are the user's to edit and the keg's files are hard links to the store.
+
+@derive(Eq, Show, Copy)
+pub struct EtcVarCopied { files: u64, defaults: u64 }
+
+fn io_text(e: std.sys.IoError) -> str { "${e.path}: ${std.text.show(e.kind)}" }
+
+fn present_at(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.lstat(path) catch { e => {
+        match e.kind { std.sys.IoKind.NotFound => { return false }, std.sys.IoKind.NotDir => { return false }, _ => {} }
+        fail e
+    } }
+    true
+}
+
+fn is_file_follow(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path) catch { e => {
+        match e.kind { std.sys.IoKind.NotFound => { return false }, std.sys.IoKind.NotDir => { return false }, _ => {} }
+        fail e
+    } }
+    st.kind == std.sys.FileKind.File
+}
+
+fn same_content(a: str, b: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_file_follow(a)? || !is_file_follow(b)? { return false }
+    if std.sys.Fs.stat(a)?.len != std.sys.Fs.stat(b)?.len { return false }
+    std.sys.Fs.read(a)? == std.sys.Fs.read(b)?
+}
+
+/// The keg whose `.bottle` is being copied.
+struct Rack { prefix: str, name: str, version: str }
+
+/// One file of `.bottle/<sub>`: `rel` is its path below it, `src` where it is, `dst` where it goes.
+struct Item { sub: str, rel: str, src: str, dst: str }
+
+/// Where `it.src` is to be copied to in place of `it.dst`.
+fn destination_for(k: Rack, it: Item) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_file_follow(it.dst)? || same_content(it.src, it.dst)? { return it.dst.clone() }
+    let rack = "${k.prefix}/Cellar/${k.name}"
+    if std.sys.Fs.exists(rack)? {
+        for other in std.sys.Fs.list(rack)? {
+            if other.name == k.version { continue }
+            let theirs = "${rack}/${other.name}/.bottle/${it.sub}/${it.rel}"
+            if same_content(theirs, it.dst)? { return it.dst.clone() }
+        }
+    }
+    "${it.dst}.default"
+}
+
+/// A new file at `dst` with the content and mode of `src`, renamed into place so that nothing that was at `dst` is written through.
+fn copy_over(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = "${dst}.decant-tmp"
+    if present_at(tmp)? { std.sys.Fs.remove(tmp)? }
+    let _ = std.sys.Fs.copy_file_with(src, tmp, std.sys.CopyOptions { overwrite: std.sys.CopyOverwrite.FailIfExists, mode: std.sys.CopyMode.Preserve })?
+    std.sys.Fs.rename(tmp, dst)?
+}
+
+fn copy_tree_in(k: Rack, sub: str, rel: str, mut done: EtcVarCopied) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from = if rel == "" { "${k.prefix}/Cellar/${k.name}/${k.version}/.bottle/${sub}" } else { "${k.prefix}/Cellar/${k.name}/${k.version}/.bottle/${sub}/${rel}" }
+    let entries = std.sys.Fs.list(from)?
+    let names: Vec<str> = []
+    for e in entries { names.push(e.name.clone()) }
+    names.sort()
+    for n in names {
+        let r = if rel == "" { n.clone() } else { "${rel}/${n}" }
+        let src = "${from}/${n}"
+        let dst = "${k.prefix}/${sub}/${r}"
+        let st = std.sys.Fs.stat(src) catch { e => {
+            // A link that leads nowhere has nothing to copy.
+            match e.kind { std.sys.IoKind.NotFound => { continue }, _ => {} }
+            fail e
+        } }
+        if st.kind == std.sys.FileKind.Dir {
+            std.sys.Fs.make_dir_all(dst)?
+            copy_tree_in(k, sub, r, mut done)?
+        } else if st.kind == std.sys.FileKind.File {
+            std.sys.Fs.make_dir_all("${k.prefix}/${sub}/${rel}")?
+            let to = destination_for(k, Item { sub: sub.clone(), rel: r.clone(), src: src.clone(), dst: dst.clone() })?
+            if to != dst { done.defaults = done.defaults + 1 }
+            if !(to == dst && same_content(src, dst)?) { copy_over(src, to)?; done.files = done.files + 1 }
+        }
+    }
+}
+
+/// Copy `<keg>/.bottle/etc` and `<keg>/.bottle/var` into the prefix. A keg without them gets nothing.
+pub fn install_etc_var(prefix: str, name: decant.core.ValidName, version: decant.core.PkgVersion) -> EtcVarCopied needs { std.sys.Fs } fails { CellarError } {
+    let done = EtcVarCopied { files: 0, defaults: 0 }
+    try {
+        for sub in ["etc", "var"] {
+            let root = "${prefix}/Cellar/${name.token()}/${version.raw()}/.bottle/${sub}"
+            if std.sys.Fs.exists(root)? {
+                std.sys.Fs.make_dir_all("${prefix}/${sub}")?
+                copy_tree_in(Rack { prefix: prefix.clone(), name: name.token(), version: version.raw() }, sub, "", mut done)?
+            }
+        }
+    } catch { e => { fail CellarError.Io { what: io_text(e) } } }
+    done
+}

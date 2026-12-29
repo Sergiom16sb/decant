@@ -1,0 +1,314 @@
+namespace decant.post
+
+// The steps that only touch files. Each follows `Runner#run_file_step` in Homebrew's install_steps.rb, and says
+// where it differs. `PathSpec`s arrive confined to the prefix (`Ctx.at`); `fsops.confine` checks the links on the way.
+
+/// The one path `spec` names, or, with `glob`, the one path that matches it (more or fewer is an error, as in Homebrew).
+fn source_of(c: Ctx, spec: decant.core.PathSpec, glob: bool) -> str needs { std.sys.Fs } fails { PostError } {
+    let p = c.at(spec)?
+    if !glob { return p }
+    let found = expand_glob(p, true)?
+    if found.len() != 1 { fail failed("the pattern ${decant.core.printable(p)} must match exactly one path and it matches ${found.len()}") }
+    found[0].clone()
+}
+
+pub fn do_mkdir(c: Ctx, path: decant.core.PathSpec) needs { std.sys.Fs } fails { PostError } {
+    let p = c.at(path)?
+    confine(c, p)?
+    try { std.sys.Fs.create_dir(p)? } catch { e => { fail io_failure(e) } }
+}
+
+pub fn do_mkdir_p(c: Ctx, path: decant.core.PathSpec) needs { std.sys.Fs } fails { PostError } {
+    mkdir_p(c, c.at(path)?)?
+}
+
+pub fn do_touch(c: Ctx, path: decant.core.PathSpec) needs { std.sys.Fs } fails { PostError } {
+    let p = c.at(path)?
+    mkdir_p(c, parent_of(p))?
+    confine_follow(c, p)?
+    if exists_follow(p)? {
+        try { std.sys.Fs.set_times(p, std.sys.FileTime.Now, std.sys.FileTime.Now)? } catch { e => { fail io_failure(e) } }
+        return
+    }
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), std.sys.OpenHow.CreateNew, 420)?
+        std.sys.Fs.close_quiet(move fd)
+    } catch { e => { fail io_failure(e) } }
+}
+
+/// Rename `from` to `to`; across file systems, copy and remove.
+fn move_path(c: Ctx, from: str, to: str) needs { std.sys.Fs } fails { PostError } {
+    confine(c, from)?
+    confine(c, to)?
+    let renamed = try { std.sys.Fs.rename(from, to)?; true } catch { std.sys.IoError { .. } => { false } }
+    if renamed { return }
+    copy_tree(c, from, to)?
+    remove_path(c, from, true)?
+}
+
+/// Where `source` lands when moved or copied to `target`: inside it when it is a directory.
+fn landing(source: str, target: str) -> str needs { std.sys.Fs } fails { PostError } {
+    if is_dir_follow(target)? { join(target, base_of(source)) } else { target.clone() }
+}
+
+priv fn do_move(c: Ctx, source: decant.core.PathSpec, target: decant.core.PathSpec, overwrite: Option<bool>, force: bool, glob: bool) needs { std.sys.Fs } fails { PostError } {
+    let src = source_of(c, source, glob)?
+    let dst_arg = c.at(target)?
+    mkdir_p(c, parent_of(dst_arg))?
+    let dest = landing(src, dst_arg)?
+    match overwrite {
+        .Some(ow) => {
+            let may = ow || force
+            if present(dest)? && !may { fail failed("${decant.core.printable(dest)} exists") }
+            if may && dest != src && present(src)? { remove_path(c, dest, true)? }
+        },
+        .None => {},
+    }
+    if !present(src)? { fail failed("${decant.core.printable(src)} does not exist") }
+    if dest == src { return }
+    move_path(c, src, dest)?
+    // What leaves the keg is the user's to edit: it must not share an inode with the store entry.
+    let _ = privatize_keg(c, dest)?
+}
+
+pub fn do_move_children(c: Ctx, source: decant.core.PathSpec, target: decant.core.PathSpec) needs { std.sys.Fs } fails { PostError } {
+    let src = c.at(source)?
+    let dst = c.at(target)?
+    mkdir_p(c, dst)?
+    if !is_dir_follow(src)? { fail failed("${decant.core.printable(src)} is not a directory") }
+    for e in names_in(src)? {
+        let from = join(src, e.name)
+        if from == dst { continue }
+        let to = join(dst, e.name)
+        if present(to)? { remove_path(c, to, true)? }
+        move_path(c, from, to)?
+        let _ = privatize_keg(c, to)?
+    }
+}
+
+priv fn do_copy(c: Ctx, source: decant.core.PathSpec, target: decant.core.PathSpec, recursive: bool, overwrite: bool, glob: bool) needs { std.sys.Fs } fails { PostError } {
+    let src = source_of(c, source, glob)?
+    let dst_arg = c.at(target)?
+    mkdir_p(c, parent_of(dst_arg))?
+    let dest = landing(src, dst_arg)?
+    if present(dest)? && !overwrite { fail failed("${decant.core.printable(dest)} exists") }
+    if recursive {
+        copy_tree(c, src, dest)?
+        return
+    }
+    if !exists_follow(src)? { fail failed("${decant.core.printable(src)} does not exist") }
+    if is_dir_follow(src)? { fail failed("${decant.core.printable(src)} is a directory and the step is not recursive") }
+    if is_symlink(dest)? { remove_path(c, dest, false)? }
+    copy_into(c, src, dest)?
+}
+
+/// Does `p` pass the filters of a `remove` step: a link whose target holds `link_has`, a file whose content holds `content_has`?
+fn removal_wanted(p: str, link_has: Option<str>, content_has: Option<str>) -> bool needs { std.sys.Fs } fails { PostError } {
+    match link_has {
+        .Some(text) => {
+            if !is_symlink(p)? { return false }
+            let to = try { std.sys.Fs.read_link(p)? } catch { e => { fail io_failure(e) } }
+            if !to.contains(text) { return false }
+        },
+        .None => {},
+    }
+    match content_has {
+        .Some(text) => {
+            if !exists_follow(p)? || is_dir_follow(p)? { return false }
+            let body = read_bounded(p)?
+            if !std.text.from_utf8_lossy(body.view_of()).contains(text) { return false }
+        },
+        .None => {},
+    }
+    true
+}
+
+pub fn do_remove(c: Ctx, paths: Vec<decant.core.PathSpec>, recursive: bool, link_has: Option<str>, content_has: Option<str>) needs { std.sys.Fs } fails { PostError } {
+    for spec in paths {
+        for p in expand_glob(c.at(spec)?, true)? {
+            if removal_wanted(p, link_has, content_has)? { remove_path(c, p, recursive)? }
+        }
+    }
+}
+
+/// `\0` to `\9` and `\\` in a Ruby replacement string, against the captures of one match.
+fn ruby_replacement(after: str, hay: str, caps: regex.Captures) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < after.len() {
+        let b = after.byte(i)
+        if b == 92u8 && i + 1 < after.len() {
+            let n = after.byte(i + 1)
+            if n >= 48u8 && n <= 57u8 {
+                match caps.text(hay, (n - 48u8).to_u64()) { .Some(t) => { out.push(t) }, .None => {} }
+                i = i + 2
+                continue
+            }
+            if n == 92u8 { out.push("\\"); i = i + 2; continue }
+        }
+        out.push(after[i..i + 1])
+        i = i + 1
+    }
+    out
+}
+
+/// `(?m)` first: in Ruby `^` and `$` are line anchors. Options are Ruby's bits: 1 ignore case, 2 extended, 4 dot matches newline.
+fn ruby_pattern(before: str, options: u64) -> str {
+    let flags = "m"
+    if (options & 1) != 0 { flags.push("i") }
+    if (options & 2) != 0 { flags.push("x") }
+    if (options & 4) != 0 { flags.push("s") }
+    "(?${flags})${before}"
+}
+
+/// `before` as a Ruby regexp (see `ruby_pattern`), every match or the first replaced; and whether there was a match.
+fn replace_regexp(text: str, pat: str, rep: str, options: u64, first_only: bool) -> (str, bool) fails { PostError } {
+    let m = regex.Matcher.compile(ruby_pattern(pat, options), regex.CompileOptions {}) catch { e => { fail failed("the pattern ${decant.core.printable(pat)} is not one decant can read") } }
+    let out = ""
+    let at: u64 = 0
+    let n: u64 = 0
+    for caps in m.captures_all(text) {
+        let whole = match caps.get(0) { .Some(s) => s, .None => { continue } }
+        if first_only && n > 0 { break }
+        out.push(text[at..whole.lo])
+        out.push(ruby_replacement(rep, text, caps))
+        at = whole.hi
+        n = n + 1
+    }
+    out.push(text[at..text.len()])
+    (out, n > 0)
+}
+
+/// `before` as plain text.
+fn replace_literal(text: str, pat: str, rep: str, first_only: bool) -> (str, bool) {
+    if pat.len() == 0 { return (text.clone(), false) }
+    let out = ""
+    let at: u64 = 0
+    let changed = false
+    loop {
+        let hit = text.find_from(pat, at) catch { std.NotFound { .. } => { break } }
+        out.push(text[at..hit])
+        out.push(rep)
+        at = hit + pat.len()
+        changed = true
+        if first_only { break }
+    }
+    out.push(text[at..text.len()])
+    (out, changed)
+}
+
+priv fn do_inreplace(c: Ctx, path: decant.core.PathSpec, before: str, after: str, is_regexp: bool, options: u64, first_only: bool, audit: bool) needs { std.sys.Fs } fails { PostError } {
+    let p = c.at(path)?
+    confine_follow(c, p)?
+    if !exists_follow(p)? { fail failed("${decant.core.printable(p)} does not exist") }
+    let bytes = read_bounded(p)?
+    let text = std.text.from_utf8(bytes) catch { e => { fail failed("${decant.core.printable(p)} is not text") } }
+    let pat = c.env.expand(before)
+    let rep = c.env.expand(after)
+    let done = if is_regexp { replace_regexp(text, pat, rep, options, first_only)? } else { replace_literal(text, pat, rep, first_only) }
+    let out = done.0
+    let changed = done.1
+    if !changed || out == text {
+        if audit && !changed { fail failed("inreplace of ${decant.core.printable(p)} changed nothing") }
+        return
+    }
+    rewrite_file(c, p, std.bytes.of_str(out).view_of(), mode_of(p)?)?
+}
+
+pub fn do_link_dir(c: Ctx, source: decant.core.PathSpec, target: decant.core.PathSpec) needs { std.sys.Fs } fails { PostError } {
+    let src = c.at(source)?
+    let dst = c.at(target)?
+    if !is_dir_follow(src)? { fail failed("${decant.core.printable(src)} is not a directory") }
+    mkdir_p(c, dst)?
+    link_tree(c, src, dst)?
+}
+
+fn link_entry(c: Ctx, from: str, dir: bool, to: str, dst: str) needs { std.sys.Fs } fails { PostError } {
+    confine(c, to)?
+    if dir {
+        if present(to)? && !is_dir(to)? { remove_path(c, to, false)? }
+        if !present(to)? { try { std.sys.Fs.make_dir_all(to)? } catch { x => { fail io_failure(x) } } }
+        link_tree(c, from, to)?
+        return
+    }
+    if is_dir(to)? { fail failed("${decant.core.printable(to)} is a directory") }
+    if present(to)? { remove_path(c, to, false)? }
+    try { std.sys.Fs.symlink(relative_to(dst, from), to)? } catch { x => { fail io_failure(x) } }
+}
+
+fn link_tree(c: Ctx, src: str, dst: str) needs { std.sys.Fs } fails { PostError } {
+    for e in names_in(src)? {
+        if e.name == ".DS_Store" { continue }
+        link_entry(c, join(src, e.name), e.kind == std.sys.FileKind.Dir, join(dst, e.name), dst)?
+    }
+}
+
+pub fn do_link_children(c: Ctx, source: decant.core.PathSpec, target: decant.core.PathSpec, prefix: str, suffix: str) needs { std.sys.Fs } fails { PostError } {
+    let src = c.at(source)?
+    let dst = c.at(target)?
+    mkdir_p(c, dst)?
+    let pre = c.env.expand(prefix)
+    let suf = c.env.expand(suffix)
+    for e in names_in(src)? {
+        let name = "${pre}${e.name}${suf}"
+        // A name made from the step's text must stay one name: no `/`.
+        for i in 0..name.len() { if name.byte(i) == 47u8 { fail PostError.Refused { what: "a link name with a slash in it" } } }
+        let to = join(dst, name)
+        confine(c, to)?
+        if present(to)? { remove_path(c, to, false)? }
+        try { std.sys.Fs.symlink(relative_to(dst, join(src, e.name)), to)? } catch { x => { fail io_failure(x) } }
+    }
+}
+
+fn make_link(c: Ctx, text: str, to: str, force: bool) needs { std.sys.Fs } fails { PostError } {
+    mkdir_p(c, parent_of(to))?
+    confine(c, to)?
+    if force && present(to)? && !is_dir(to)? { remove_path(c, to, false)? }
+    try { std.sys.Fs.symlink(text, to)? } catch { e => { fail io_failure(e) } }
+}
+
+priv fn do_symlink(c: Ctx, source: decant.core.PathSpec, target: decant.core.PathSpec, force: bool, glob: bool) needs { std.sys.Fs } fails { PostError } {
+    let to = c.at(target)?
+    if glob {
+        let sources = expand_glob(c.at_any(source)?, true)?
+        if sources.len() == 0 { return }
+        if sources.len() > 1 || is_dir_follow(to)? {
+            mkdir_p(c, to)?
+            for s in sources { make_link(c, s, join(to, base_of(s)), force)? }
+        } else {
+            make_link(c, sources[0].clone(), to, force)?
+        }
+        return
+    }
+    make_link(c, c.at_any(source)?, to, force)?
+}
+
+pub fn do_write(c: Ctx, path: decant.core.PathSpec, content: str, overwrite: bool) needs { std.sys.Fs } fails { PostError } {
+    let p = c.at(path)?
+    if !overwrite && exists_follow(p)? { return }
+    mkdir_p(c, parent_of(p))?
+    let mode: u32 = if exists_follow(p)? { mode_of(p)? } else { 420 }
+    rewrite_file(c, p, std.bytes.of_str(c.env.expand(content)).view_of(), mode)?
+}
+
+fn chmod_tree(c: Ctx, path: str, mode: decant.core.ModeSpec, recursive: bool) needs { std.sys.Fs } fails { PostError } {
+    let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_failure(e) } }
+    let dir = st.kind == std.sys.FileKind.Dir
+    set_mode(c, path, decant.core.apply_mode(mode, st.mode.to_u32() & 4095, dir))?
+    if dir && recursive && !is_symlink(path)? {
+        for e in names_in(path)? {
+            // `chmod -R` leaves the links it meets inside a tree alone.
+            if e.kind == std.sys.FileKind.Symlink { continue }
+            chmod_tree(c, join(path, e.name), mode, true)?
+        }
+    }
+}
+
+pub fn do_set_permissions(c: Ctx, paths: Vec<decant.core.PathSpec>, mode: decant.core.ModeSpec, non_recursive: bool) needs { std.sys.Fs } fails { PostError } {
+    for spec in paths {
+        for p in expand_glob(c.at(spec)?, true)? {
+            if !exists_follow(p)? { continue }
+            chmod_tree(c, p, mode, !non_recursive)?
+        }
+    }
+}

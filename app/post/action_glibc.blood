@@ -1,0 +1,69 @@
+namespace decant.post
+
+// `Runner#run_configure_glibc_runtime`: build the locale data the user's environment asks for, and link the host's
+// time zone data into the prefix.
+
+/// A locale name goes to `localedef` as an argument: letters, digits and `_ . @ -` only, and not an option.
+pub fn locale_is_plain(locale: str) -> bool {
+    if locale.len() == 0 || locale.byte(0) == 45u8 { return false }
+    for i in 0..locale.len() {
+        let b = locale.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 46u8 || b == 64u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// The locales to build: the variables of the user's environment that name one, plus `en_US.UTF-8`, sorted and unique.
+/// `legacy` (a formula that is not `glibc`) reads `LANG` and `LC_*` only, and skips `C.*` too.
+pub fn wanted_locales(passthrough: Vec<(str, str)>, legacy: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in passthrough {
+        let key = p.0.clone()
+        let hit = if legacy { key == "LANG" || key.starts_with("LC_") } else { key == "HOMEBREW_LANG" || key == "LANG" || key.starts_with("LC_") }
+        if !hit { continue }
+        let v = p.1.clone()
+        if v == "C" || (legacy && v.starts_with("C.")) { continue }
+        out.push(v.clone())
+    }
+    out.push("en_US.UTF-8")
+    out.sort()
+    out.dedup()
+    out
+}
+
+pub fn configure_glibc_runtime(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let keg = c.env.keg()
+    mkdir_p(c, "${keg}/lib/locale")?
+    let legacy = c.env.name != "glibc"
+    let locales: Vec<str> = []
+    for l in wanted_locales(c.passthrough, legacy) {
+        if locale_is_plain(l) { locales.push(l.clone()) } else { notes.push("Skipping the locale ${decant.core.printable(l)}: its name is not plain") }
+    }
+    notes.push("Installing locale data for ${std.text.join(locales, " ")}")
+    let localedef = "${keg}/bin/localedef"
+    for loc in locales {
+        let whole = loc.clone()
+        let locale = loc.clone()
+        let lang = locale.clone()
+        let charmap = ""
+        if locale.contains(".") {
+            let dot = locale.find(".") catch { std.NotFound { .. } => { 0 } }
+            lang = locale[0..dot].clone()
+            charmap = locale[dot + 1..locale.len()].clone()
+        }
+        if std.text.trim(charmap).len() > 0 {
+            if charmap == "utf8" { charmap = "UTF-8" }
+            let _ = tc_output(c, name, localedef, ["-i", lang, "-f", charmap, whole], false, mut notes)?
+        } else {
+            let _ = tc_output(c, name, localedef, ["-i", lang, whole], false, mut notes)?
+        }
+    }
+    let links: Vec<(str, str)> = [("/etc/localtime", "${c.env.prefix}/etc/localtime"), ("/usr/share/zoneinfo", "${keg}/share/zoneinfo")]
+    for l in links {
+        if exists_follow(l.0)? && !exists_follow(l.1)? {
+            confine(c, l.1)?
+            try { std.sys.Fs.symlink(l.0, l.1)? } catch { e => { fail io_failure(e) } }
+        }
+    }
+}

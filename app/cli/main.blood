@@ -1,7 +1,7 @@
 namespace decant.cli
 
-// decant [--prefix DIR] install [--dry-run] NAME... | uninstall [--force] NAME... | upgrade [NAME...]
-//        | rollback NAME | list | doctor [--fix] | cleanup | version | help
+// decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
+//        | postinstall NAME... | rollback NAME | list | doctor [--fix] | cleanup | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] install [--dry-run] NAME... | uninstall [--force] NAME... | upgrade [NAME...] | rollback NAME | list | doctor [--fix] | cleanup | version")
+    err("usage: decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] | cleanup | version")
     2
 }
 
@@ -49,20 +49,29 @@ priv fn code_of(e: decant.app.UseError) -> u8 needs { std.sys.Stdio } {
 
 priv fn lines(ls: Vec<str>) needs { std.sys.Stdio } { for l in ls { out(l) } }
 
-priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, post: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     if dry_run {
         let steps = try { decant.app.plan_install(prefix, host, names)? } catch { e => { return code_of(e) } }
         for s in steps { out("would install ${s.formula.name.token()} ${s.formula.version.raw()}") }
         return 0
     }
-    let rep = try { decant.app.install_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
+    let rep = try { decant.app.install_formulae(prefix, host, names, post)? } catch { e => { return code_of(e) } }
     for a in rep.already { out("${decant.core.printable(a)} is already installed") }
     for i in rep.installed { out("installed ${i}") }
-    for n in rep.not_run { err("${n} defines a post_install step; decant does not run it") }
+    let post_status = report_post(rep.post)
     for n in rep.keg_only { err("${n} is keg-only: it is not linked into bin or lib, only into opt/${n}") }
     if rep.installed.len() > 0 { err(timing_line(rep.phases)) }
-    0
+    post_status
+}
+
+/// What the post-install steps said and did: their notes and failures to stderr. The status is 1 when some stopped (Homebrew exits non-zero too); the kegs are installed either way.
+priv fn report_post(p: decant.app.PostLines) -> u8 needs { std.sys.Stdio } {
+    for n in p.notes { err(n) }
+    for d in p.done { err("post-install ran: ${d}") }
+    for s in p.skipped { err("post-install of ${s} was skipped; run `decant postinstall ${s}` to run it") }
+    for f in p.failed { err("post-install did not complete: ${f}; run `decant postinstall NAME` to try again") }
+    if p.failed.len() > 0 { 1 } else { 0 }
 }
 
 /// `plan 120 ms, fetch 900 ms (download 1840, verify 12, extract 310 added up), keg 95 ms`: stderr, so that stdout stays the list of what was installed.
@@ -77,12 +86,19 @@ priv fn do_uninstall(prefix: str, raw: Vec<str>, force: bool) -> u8 needs { std.
     0
 }
 
-priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
-    let done = try { decant.app.upgrade_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
-    if done.len() == 0 { out("nothing to upgrade") }
-    for d in done { out("upgraded ${d}") }
-    0
+    let got = try { decant.app.upgrade_formulae(prefix, host, names, post)? } catch { e => { return code_of(e) } }
+    if got.0.len() == 0 { out("nothing to upgrade") }
+    for d in got.0 { out("upgraded ${d}") }
+    report_post(got.1)
+}
+
+priv fn do_postinstall(prefix: str, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry, decant.core.PostRunner } {
+    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let got = try { decant.app.postinstall_formulae(prefix, names)? } catch { e => { return code_of(e) } }
+    if got.done.len() == 0 && got.failed.len() == 0 { out("nothing to run") }
+    report_post(got)
 }
 
 priv fn do_rollback(prefix: str, built_for: str, raw: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
@@ -114,13 +130,27 @@ priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 
 /// What a command needs that comes from the machine: the prefix and the host. Looked up on the main thread
 /// (`std.sys.Env` cannot be reached from a worker task).
-priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host }
+priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: PostInfo }
+
+/// What the post-install runner needs from the machine, read on the main thread: who the user is, the environment variables a
+/// program may inherit, the CPU name Homebrew uses, and the macOS release.
+priv struct PostInfo { user: str, passthrough: Vec<(str, str)>, arch: str, macos: bool, macos_version: str }
+
+/// The names of the user's environment that steps may pass on to a program (docs/SECURITY.md S10); nothing else is read.
+priv fn inherited() -> Vec<str> { ["LANG", "HOMEBREW_LANG", "TERM", "TZ", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION"] }
+
+priv fn post_info(arch: std.os.CpuArch, macos_version: str) -> PostInfo needs { std.sys.Env } {
+    let kept: Vec<(str, str)> = []
+    for n in inherited() { match std.sys.Env.var(n) { .Some(v) => { kept.push((n.clone(), v)) }, .None => {} } }
+    let user = std.sys.Env.var("USER") ?? (std.sys.Env.var("LOGNAME") ?? "nobody")
+    PostInfo { user, passthrough: kept, arch: match arch { std.os.CpuArch.X86_64 => "x86_64", std.os.CpuArch.Aarch64 => "arm64" }, macos: std.os.macos(), macos_version: macos_version.clone() }
+}
 
 /// The host on macOS: the release is read from the system version file, which every macOS has.
-priv fn macos_of(arch: std.os.CpuArch, move prefix: decant.core.Prefix) -> Result<Option<decant.core.Host>, u8> needs { std.sys.Stdio, std.sys.Fs } {
+priv fn macos_of(arch: std.os.CpuArch, move prefix: decant.core.Prefix) -> Result<(Option<decant.core.Host>, str), u8> needs { std.sys.Stdio, std.sys.Fs } {
     let plist = try { std.sys.Fs.read_text("/System/Library/CoreServices/SystemVersion.plist")? } catch { std.sys.IoError { .. } => { err("could not read the macOS version file"); return .Err(1) }, std.Malformed => { err("the macOS version file is not text"); return .Err(1) } }
     let major = match decant.core.macos_major(plist) { .Some(m) => m, .None => { err("could not tell which macOS this is"); return .Err(1) } }
-    .Ok(decant.core.macos_host(arch, major, move prefix))
+    .Ok((decant.core.macos_host(arch, major, move prefix), "${major}"))
 }
 
 /// `Ok` for a command that runs, `Err(status)` for one that is answered here (help, version) or refused.
@@ -133,14 +163,15 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let path = p.prefix ?? decant.core.DEFAULT_PREFIX
     let prefix = match decant.core.Prefix.parse(path, decant.core.PrefixPolicy.Strict) { .Ok(x) => x, .Err(e) => { err("the prefix ${decant.core.printable(path)} is refused (${std.text.show(e)})"); return .Err(2) } }
     let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return .Err(1) } }
-    let made = if std.os.macos() { macos_of(arch, move prefix)? } else { decant.core.linux_host(arch, move prefix) }
+    let found = if std.os.macos() { macos_of(arch, move prefix)? } else { (decant.core.linux_host(arch, move prefix), "") }
+    let made = found.0
     let host = match made { .Some(h) => h, .None => { err("no bottles for this machine"); return .Err(2) } }
     let root = host.prefix.path()
-    .Ok(Resolved { cmd: p.cmd.clone(), root, host })
+    .Ok(Resolved { cmd: p.cmd.clone(), root, host, post: post_info(arch, found.1) })
 }
 
-priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
-    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS) } { dispatch(r.cmd, r.root, r.host) }
+priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive(r.post.user.clone(), r.post.passthrough.clone(), r.post.arch.clone(), r.post.macos, r.post.macos_version.clone()) } { dispatch(r.cmd, r.root, r.host) }
 }
 
 priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.core.Registry, std.tasks.Tasks } {
@@ -149,11 +180,12 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
     watched(r)
 }
 
-priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     match cmd {
-        .Install { names, dry_run } => do_install(root, host, names, dry_run),
+        .Install { names, dry_run, post } => do_install(root, host, names, dry_run, post),
         .Uninstall { names, force } => do_uninstall(root, names, force),
-        .Upgrade { names } => do_upgrade(root, host, names),
+        .Upgrade { names, post } => do_upgrade(root, host, names, post),
+        .Postinstall { names } => do_postinstall(root, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
         .List => do_list(root),
         .Doctor { fix } => do_doctor(root, host.built_for, fix),

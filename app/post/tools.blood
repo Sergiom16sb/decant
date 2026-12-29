@@ -1,0 +1,144 @@
+namespace decant.post
+
+// The steps that start a program: `run`, the fixed tools Homebrew names (`glib-compile-schemas`, the icon cache,
+// the data-directory initialisers) and `terminate_process`. Each program is one of the formula's own or of a
+// formula it depends on, found under `<prefix>/opt/<formula>/bin` or in the keg; see `exec.blood` for the rules.
+
+/// What a `run` step lets the user see: its standard output when `print_stdout`, its standard error unless `suppress_stderr`.
+priv fn echo_of(print_stdout: bool, suppress_stderr: bool) -> Echo {
+    if print_stdout { if suppress_stderr { Echo.Stdout } else { Echo.Both } } else if suppress_stderr { Echo.Nothing } else { Echo.Stderr }
+}
+
+/// The directory a program starts in when the step does not say: the formula's work directory.
+fn workdir(c: Ctx) -> str { c.env.temp.clone() }
+
+priv fn do_run(c: Ctx, name: str, command: decant.core.PathSpec, args: Vec<str>, env: Vec<(str, str)>, chdir: Option<decant.core.PathSpec>,
+              stdin_path: Option<decant.core.PathSpec>, stdout_path: Option<decant.core.PathSpec>, allow_failure: bool,
+              print_stdout: bool, suppress_stderr: bool, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let program = c.at(command)?
+    let argv: Vec<str> = []
+    for a in args { argv.push(c.env.expand(a)) }
+    let vars: Vec<(str, str)> = []
+    for e in env { vars.push((e.0.clone(), c.env.expand(e.1))) }
+    let cwd = match chdir { .Some(d) => c.at(d)?, .None => workdir(c) }
+    let input: Option<Vec<u8>> = .None
+    match stdin_path { .Some(s) => { input = .Some(read_bounded(c.at(s)?)?) }, .None => {} }
+    let ran = run_in_prefix(c, program, argv, cwd, vars, input)?
+    for l in ran.shown(name, echo_of(print_stdout, suppress_stderr)) { notes.push(l.clone()) }
+    if !ran.ok && !allow_failure { fail ran.failure("${decant.core.printable(program)}") }
+    if ran.ok {
+        match stdout_path {
+            .Some(o) => {
+                let out = c.at(o)?
+                mkdir_p(c, parent_of(out))?
+                rewrite_file(c, out, std.bytes.of_str(ran.stdout).view_of(), 420)?
+            },
+            .None => {},
+        }
+    }
+}
+
+/// `Runner#run_formula_tool`: `<prefix>/opt/<formula>/bin/<executable>` with `args`, its output shown.
+pub fn run_formula_tool(c: Ctx, name: str, formula: str, executable: str, args: Vec<str>, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let tool = "${c.env.prefix}/opt/${formula}/bin/${executable}"
+    if !exists_follow(tool)? { fail failed("${formula} is missing the program ${executable}: install it first") }
+    let ran = run_in_prefix(c, tool, args, workdir(c), [], .None)?
+    for l in ran.shown(name, Echo.Both) { notes.push(l.clone()) }
+    if !ran.ok { fail ran.failure("${executable}") }
+}
+
+/// Is some version of `formula` installed (a `Cellar/<formula>` with something in it)?
+pub fn installed_any(c: Ctx, formula: str) -> bool needs { std.sys.Fs } fails { PostError } {
+    let dir = "${c.env.cellar()}/${formula}"
+    if !is_dir(dir)? { return false }
+    names_in(dir)?.len() > 0
+}
+
+pub fn do_gtk_icon_cache(c: Ctx, name: str, path: decant.core.PathSpec, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let p = c.at(path)?
+    if installed_any(c, "gtk4")? {
+        run_formula_tool(c, name, "gtk4", "gtk4-update-icon-cache", ["-q", "-t", "-f", p], mut notes)?
+    } else {
+        run_formula_tool(c, name, "gtk+3", "gtk3-update-icon-cache", ["-q", "-t", "-f", p], mut notes)?
+    }
+}
+
+/// `initdb`, `mysqld --initialize-insecure` or `mysql_install_db` into a data directory that does not have its marker file yet.
+pub fn do_init_data_dir(c: Ctx, name: str, path: decant.core.PathSpec, using: str, locale: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let dir = c.at(path)?
+    mkdir_p(c, dir)?
+    let marker = if using == "postgresql_initdb" { "PG_VERSION" } else if using == "mysql_initialize" { "mysql/general_log.CSM" } else { "mysql/user.frm" }
+    if present("${dir}/${marker}")? { return }
+    let bin = c.env.keg()
+    let work = workdir(c)
+    if using == "postgresql_initdb" {
+        let ran = run_in_prefix(c, "${bin}/bin/initdb", ["--locale=${locale}", "-E", "UTF-8", dir], work, [], .None)?
+        for l in ran.shown(name, Echo.Both) { notes.push(l.clone()) }
+        if !ran.ok { fail ran.failure("initdb") }
+        return
+    }
+    let tool = if using == "mysql_initialize" { "mysqld" } else { "mysql_install_db" }
+    let args: Vec<str> = if using == "mysql_initialize" {
+        ["--initialize-insecure", "--user=${c.env.user}", "--basedir=${bin}", "--datadir=${dir}", "--tmpdir=/tmp"]
+    } else {
+        ["--verbose", "--user=${c.env.user}", "--basedir=${bin}", "--datadir=${dir}", "--tmpdir=/tmp"]
+    }
+    // `with_env(TMPDIR: nil)` in Homebrew: the program uses `--tmpdir`, not the work directory.
+    let ran = run_in_prefix(c, "${bin}/bin/${tool}", args, work, [("TMPDIR", "/tmp")], .None)?
+    for l in ran.shown(name, Echo.Both) { notes.push(l.clone()) }
+    if !ran.ok { fail ran.failure(tool) }
+}
+
+/// `killall NAME` (or `pkill -f NAME`), up to `attempts` times; a failure is a warning unless the step says it must succeed.
+priv fn do_terminate(c: Ctx, name: str, target: str, full: bool, attempts: u64, must_succeed: bool, notices: Vec<str>, failure_message: Option<str>, mut notes: Vec<str>) needs { std.sys.Process } fails { PostError } {
+    for n in notices { notes.push(c.env.expand(n)) }
+    let what = c.env.expand(target)
+    // The name is a process name, not text for anything else; it goes to the program as one argument.
+    let tool = if full { "/usr/bin/pkill" } else { "/usr/bin/killall" }
+    let args: Vec<str> = if full { ["-f", what] } else { [what] }
+    let left = attempts
+    loop {
+        let ran = run_system(c, tool, args, workdir(c)) catch {
+            // The tool is not on this machine, or could not be started: a failed attempt. A refusal is not caught.
+            PostError.Io { .. } => { Ran { ok: false, stdout: "", stderr: "", how: "it could not be started" } },
+            PostError.Failed { .. } => { Ran { ok: false, stdout: "", stderr: "", how: "it could not be started" } },
+            _ => ?,
+        }
+        if ran.ok { return }
+        left = left - 1
+        if left == 0 {
+            match failure_message { .Some(m) => { notes.push("Warning: ${c.env.expand(m)}") }, .None => {} }
+            if must_succeed { fail ran.failure(tool) }
+            return
+        }
+    }
+}
+
+/// `install_name_tool -id` and an ad-hoc signature, on macOS (Homebrew uses ruby-macho and `codesign`).
+pub fn do_change_dylib_id(c: Ctx, name: str, source: decant.core.PathSpec, id: str, resolve: bool) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let file = c.at(source)?
+    confine_follow(c, file)?
+    let target = if resolve { try { std.sys.Fs.resolve(file)? } catch { e => { fail io_failure(e) } } } else { file.clone() }
+    if !decant.core.inside(c.real_prefix, target) && !decant.core.inside(c.env.prefix, target) { fail PostError.Path { why: decant.core.PathError.Outside { path: target } } }
+    if !c.macos() { return }
+    let st = try { std.sys.Fs.stat(target)? } catch { e => { fail io_failure(e) } }
+    // The file may be a hard link to the store entry.
+    if st.nlink > 1 { let data = read_bounded(target)?; rewrite_file(c, target, data.view_of(), st.mode.to_u32() & 4095)? }
+    let ran = run_system(c, "/usr/bin/install_name_tool", ["-id", c.env.expand(id), target.clone()], workdir(c))?
+    if !ran.ok { fail ran.failure("install_name_tool") }
+    let signed = run_system(c, "/usr/bin/codesign", ["--force", "--sign", "-", target], workdir(c))?
+    if !signed.ok { fail signed.failure("codesign") }
+}
+
+/// Decompress `source` (a `.gz`) into an executable at `target`, and delete `source`. Nothing happens if `source` is not there.
+pub fn do_install_gzipped(c: Ctx, source: decant.core.PathSpec, target: decant.core.PathSpec) needs { std.sys.Fs } fails { PostError } {
+    let src = c.at(source)?
+    if !exists_follow(src)? { return }
+    let dst = c.at(target)?
+    mkdir_p(c, parent_of(dst))?
+    let packed = read_bounded(src)?
+    let plain = std.compress.gzip.decompress(packed.view_of(), MAX_FILE_BYTES) catch { e => { fail failed("${decant.core.printable(src)} is not a valid gzip file") } }
+    if is_symlink(dst)? { remove_path(c, dst, false)? }
+    rewrite_file(c, dst, plain.view_of(), 493)?
+    remove_path(c, src, false)?
+}

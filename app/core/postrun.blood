@@ -1,0 +1,30 @@
+namespace decant.core
+
+// What the use cases ask of the post-install machinery, as a service (docs/adr/0014): the commands `need { PostRunner }`,
+// the live layer is `decant.post.PostLive` (the only package that starts programs), and tests provide a fake or
+// `NoPostRunner`. Failure is data here, not an error: a keg whose steps failed is installed and linked all the same
+// (Homebrew's rule), and the report says so.
+
+@derive(Eq, Show)
+pub struct PostOutcome {
+    /// Steps that ran, and steps whose guards did not hold.
+    ran: u64,
+    skipped: u64,
+    /// Lines for the user: `warn` steps and the output of programs.
+    notes: Vec<str>,
+    /// Why the steps stopped, as text for the user. `None` when they all went through.
+    failure: Option<str>,
+}
+
+pub fn PostOutcome.ok(ran: u64, skipped: u64, notes: Vec<str>) -> PostOutcome { PostOutcome { ran, skipped, notes: notes.clone(), failure: .None } }
+pub fn PostOutcome.failed(why: str) -> PostOutcome { PostOutcome { ran: 0, skipped: 0, notes: [], failure: .Some(why.clone()) } }
+
+pub shareable service PostRunner {
+    /// Run `steps` of the keg `name` `version` of `prefix`. The keg is installed and linked.
+    fn run(prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome;
+}
+
+/// Runs nothing, and says so: for tests of the commands that are not about post-install, and for a host that cannot start programs.
+pub layer NoPostRunner: PostRunner {
+    fn run(prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome { PostOutcome.failed("post-install steps are not available here") }
+}

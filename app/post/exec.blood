@@ -1,0 +1,157 @@
+namespace decant.post
+
+// Starting programs. The only place that does (S10). A program is named by an absolute path; it must be a regular
+// file inside the prefix (links followed) or one of the few system tools below; the arguments are an array, never
+// text for a shell; the environment is built here from nothing; the run has a time limit.
+//
+// There is no sandbox. Homebrew puts `post_install` in a sandbox when it can (Seatbelt on macOS, bubblewrap on Linux)
+// that allows writes to the Cellar, the prefix and the temp directory only, and no network for formulae that do not ask
+// for it. decant does neither: the confinement above is of what a *step* writes, not of what a program does once
+// started (docs/adr/0014, docs/SECURITY.md S10).
+
+/// System programs a step may start besides those in the prefix, by their absolute paths. All are Apple's or the C
+/// library's, used by Homebrew's own code for the same step.
+fn system_tools() -> Vec<str> {
+    ["/usr/bin/install_name_tool", "/usr/bin/codesign", "/usr/bin/killall", "/usr/bin/pkill", "/usr/bin/cc", "/usr/bin/tar", "/usr/sbin/sysctl"]
+}
+
+/// The environment a program sees: a few names decant sets (Homebrew's sandbox environment, formula.rb
+/// `common_sandbox_env`), the locale and user names the user's environment holds, and what the step adds.
+pub fn program_env(c: Ctx, extra: Vec<(str, str)>) -> Vec<str> {
+    let base: Vec<(str, str)> = [
+        ("PATH", "${c.env.prefix}/bin:${c.env.prefix}/sbin:/usr/bin:/bin:/usr/sbin:/sbin"),
+        ("HOME", c.env.home.clone()),
+        ("TMPDIR", c.env.temp.clone()),
+        ("TEMP", c.env.temp.clone()),
+        ("TMP", c.env.temp.clone()),
+        ("XDG_CONFIG_HOME", "${c.env.home}/.config"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GOENV", "off"),
+        ("PIP_CONFIG_FILE", "/dev/null"),
+        ("NPM_CONFIG_USERCONFIG", "/dev/null"),
+        ("PYTHONDONTWRITEBYTECODE", "1"),
+        ("CURL_HOME", c.env.home.clone()),
+        ("HOMEBREW_PREFIX", c.env.prefix.clone()),
+        ("HOMEBREW_CELLAR", c.env.cellar()),
+        ("USER", c.env.user.clone()),
+        ("LOGNAME", c.env.user.clone()),
+    ]
+    let all: Vec<(str, str)> = []
+    for p in base { all.push((p.0.clone(), p.1.clone())) }
+    for p in c.passthrough.clone() {
+        // The user's name was checked (`plain_user`) and is already set above.
+        if p.0 == "USER" || p.0 == "LOGNAME" { continue }
+        all.push((p.0.clone(), p.1.clone()))
+    }
+    for p in extra { all.push((p.0.clone(), p.1.clone())) }
+    // A name given twice keeps its last value, so a step can override `PATH` or `HOME` for itself.
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let later = false
+        for j in i + 1..all.len() { if all[j].0 == all[i].0 { later = true } }
+        if !later { out.push("${all[i].0}=${all[i].1}") }
+        i = i + 1
+    }
+    out
+}
+
+/// A program inside the prefix: an absolute path, a regular file once links are followed, below the real prefix.
+pub fn check_program(c: Ctx, program: str) needs { std.sys.Fs } fails { PostError } {
+    if program.len() == 0 || program.byte(0) != 47u8 { fail PostError.Refused { what: "the program ${decant.core.printable(program)} is not an absolute path" } }
+    if !decant.core.inside(c.env.prefix, program) { fail PostError.Path { why: decant.core.PathError.Outside { path: program.clone() } } }
+    if !exists_follow(program)? { fail failed("${decant.core.printable(program)} is not there") }
+    let real = try { std.sys.Fs.resolve(program)? } catch { e => { fail io_failure(e) } }
+    if !decant.core.inside(c.real_prefix, real) { fail PostError.Path { why: decant.core.PathError.Outside { path: real } } }
+    let st = try { std.sys.Fs.stat(program)? } catch { e => { fail io_failure(e) } }
+    if st.kind != std.sys.FileKind.File { fail failed("${decant.core.printable(program)} is not a file") }
+    if (st.mode.to_u32() & 73) == 0 { fail failed("${decant.core.printable(program)} is not executable") }
+}
+
+fn last_lines(text: str, n: u64) -> str {
+    let ls = text.lines()
+    let from = if ls.len() > n { ls.len() - n } else { 0 }
+    let out: Vec<str> = []
+    for i in from..ls.len() { out.push(decant.core.printable(ls[i].clone())) }
+    std.text.join(out, "\n")
+}
+
+/// What a finished program left.
+pub struct Ran { ok: bool, stdout: str, stderr: str, how: str }
+
+fn how_it_ended(o: std.sys.Output) -> (bool, str) {
+    if o.timed_out { return (false, "it did not finish in time and was stopped") }
+    match o.status {
+        std.sys.Exit.Code { code } => { if code == 0u8 { (true, "") } else { (false, "it exited with status ${code}") } },
+        std.sys.Exit.Signal { number } => (false, "it was killed by signal ${number}"),
+        std.sys.Exit.Unknown => (false, "it ended in a way that is not known"),
+    }
+}
+
+/// A program that could not be run, or was stopped because it ran too long.
+fn run_failure(e: std.sys.IoError, program: str, seconds: u64) -> PostError {
+    match e.kind {
+        std.sys.IoKind.TimedOut => failed("${decant.core.printable(program)}: it did not finish in ${seconds} s and was stopped"),
+        _ => io_failure(e),
+    }
+}
+
+/// Start `program` with `args` in `cwd`, wait, and say how it went. `stdin` is written to it and closed.
+fn start(c: Ctx, program: str, args: Vec<str>, cwd: str, extra_env: Vec<(str, str)>, stdin: Option<Vec<u8>>) -> Ran needs { std.sys.Process } fails { PostError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, cwd)
+    cmd.env = .Some(program_env(c, extra_env))
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    std.sys.timeout(mut cmd, c.seconds * 1_000_000_000)
+    let out = match stdin {
+        .None => { try { std.sys.Process.run_status(cmd)? } catch { e => { fail run_failure(e, program, c.seconds) } } },
+        .Some(bytes) => {
+            try {
+                let child = std.sys.spawn_stdin(cmd)?
+                child.write_all(bytes.view_of()) catch { std.sys.IoError { .. } => { let _ = dbg("the program closed its input early") } }
+                child.close_stdin()
+                child.close()?
+            } catch { e => { fail run_failure(e, program, c.seconds) } }
+        },
+    }
+    let ended = how_it_ended(out)
+    Ran { ok: ended.0, stdout: out.stdout.clone(), stderr: out.stderr.clone(), how: ended.1 }
+}
+
+/// A program from the prefix.
+pub fn run_in_prefix(c: Ctx, program: str, args: Vec<str>, cwd: str, extra_env: Vec<(str, str)>, stdin: Option<Vec<u8>>) -> Ran needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    check_program(c, program)?
+    start(c, program, args, cwd, extra_env, stdin)?
+}
+
+/// One of the system tools, by its absolute path from the list above.
+pub fn run_system(c: Ctx, program: str, args: Vec<str>, cwd: str) -> Ran needs { std.sys.Process } fails { PostError } {
+    let known = false
+    for t in system_tools() { if t == program { known = true } }
+    if !known { fail PostError.Refused { what: "the system program ${decant.core.printable(program)}" } }
+    start(c, program, args, cwd, [], .None)?
+}
+
+/// `what` failed: the line of the error, with the end of what the program said.
+pub fn Ran.failure(r: Ran, what: str) -> PostError {
+    let said = last_lines("${r.stdout}\n${r.stderr}", MAX_OUTPUT_LINES)
+    failed("${what}: ${r.how}${if said.len() > 0 { "\n${said}" } else { "" }}")
+}
+
+/// Which of a program's output the user is shown.
+@derive(Eq, Show, Copy)
+pub enum Echo { Nothing, Stdout, Stderr, Both }
+
+fn echo_lines(text: str, name: str, mut out: Vec<str>) {
+    for l in text.lines() { if l.len() > 0 { out.push("${name}: ${decant.core.printable(l)}") } }
+}
+
+/// Lines of output the user is shown, standard output first.
+pub fn Ran.shown(r: Ran, name: str, echo: Echo) -> Vec<str> {
+    let out: Vec<str> = []
+    if echo == Echo.Stdout || echo == Echo.Both { echo_lines(r.stdout, name, mut out) }
+    if echo == Echo.Stderr || echo == Echo.Both { echo_lines(r.stderr, name, mut out) }
+    out
+}

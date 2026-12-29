@@ -1,0 +1,94 @@
+namespace decant.post
+
+// The post-install steps of a formula, run (docs/adr/0014). The pure part is in `decant.core` (`steps.blood`
+// decodes, `stepctx.blood` resolves); this package acts, and is the only one that starts programs.
+//
+// Rules, all of them enforced here and each with a test (docs/SECURITY.md S10):
+//   - every path a step writes is inside the prefix, lexically and after the symbolic links on the way are
+//     followed (`Ctx.real_prefix`);
+//   - a program is started only by absolute path, from inside the prefix, as an argv array, never through a shell,
+//     with an environment decant builds and a time limit;
+//   - a file in a keg is never changed in place: it may be a hard link to the store entry, so it is replaced
+//     by a private copy (`rewrite_file`, `privatize_keg`);
+//   - a step that decant cannot run stops the formula's steps; nothing is skipped silently.
+
+/// How long one program may run, in seconds. Homebrew has no limit; a package that hangs the install is worse
+/// than one that is cut short (`initdb` and `mysqld --initialize` take under a minute).
+pub const RUN_SECONDS: u64 = 1800
+pub const MAX_FILE_BYTES: u64 = 268_435_456
+pub const MAX_GLOB_MATCHES: u64 = 100_000
+pub const MAX_OUTPUT_LINES: u64 = 40
+
+@derive(Eq, Show)
+pub enum PostError {
+    Path { why: decant.core.PathError },
+    Io { what: str },
+    /// The step ran and did not do its job: a program that exited non-zero, a file that is not there.
+    Failed { what: str },
+    /// The step asks for something decant refuses to do.
+    Refused { what: str },
+}
+
+/// What went wrong and where: step `index` (0-based) of type `kind`, and what the steps before it said.
+@derive(Eq, Show)
+pub struct PostFailure { index: u64, kind: str, why: PostError, notes: Vec<str> }
+
+/// What the steps said and did. `notes` are lines for the user (`warn` steps and the output of programs).
+@derive(Eq, Show)
+pub struct PostReport { ran: u64, skipped: u64, notes: Vec<str> }
+
+pub struct Ctx {
+    env: decant.core.StepEnv,
+    /// `Fs.resolve(prefix)`: where the prefix really is, which is not where it is named when `/tmp` is a link (macOS).
+    real_prefix: str,
+    /// Variables of the user's environment that a program may see (`LANG`, `LC_*`, `TERM`, `TZ`, `USER`).
+    passthrough: Vec<(str, str)>,
+    seconds: u64,
+}
+
+pub fn path_failure(e: decant.core.PathError) -> PostError { PostError.Path { why: e.clone() } }
+
+pub fn io_what(e: std.sys.IoError) -> str { "${e.path}: ${std.text.show(e.kind)}" }
+
+pub fn io_failure(e: std.sys.IoError) -> PostError { PostError.Io { what: io_what(e) } }
+
+pub fn failed(what: str) -> PostError { PostError.Failed { what: what.clone() } }
+
+/// The text of an error, for the user.
+pub fn PostError.text(e: PostError) -> str {
+    match e {
+        .Path { why } => match why {
+            decant.core.PathError.NotAbsolute { path } => "the path ${decant.core.printable(path)} is not absolute",
+            decant.core.PathError.BadPath { path } => "the path ${decant.core.printable(path)} climbs or holds a NUL",
+            decant.core.PathError.Outside { path } => "the path ${decant.core.printable(path)} is outside the prefix",
+            decant.core.PathError.NoFormula => "the step names a base that needs a formula, and has none",
+        },
+        .Io { what } => what.clone(),
+        .Failed { what } => what.clone(),
+        .Refused { what } => "refused: ${what}",
+    }
+}
+
+/// Build the context for one formula. `passthrough` is filtered here: only the names a program may inherit.
+pub fn context(env: decant.core.StepEnv, passthrough: Vec<(str, str)>) -> Ctx needs { std.sys.Fs } fails { PostError } {
+    let real = try { std.sys.Fs.resolve(env.prefix)? } catch { e => { fail io_failure(e) } }
+    let kept: Vec<(str, str)> = []
+    for p in passthrough {
+        let n = p.0.clone()
+        let ok = n == "LANG" || n == "TERM" || n == "TZ" || n == "USER" || n == "LOGNAME" || n.starts_with("LC_") || n == "HOMEBREW_LANG"
+        if ok && p.1.len() < 256 { kept.push((p.0.clone(), p.1.clone())) }
+    }
+    Ctx { env: env.clone(), real_prefix: real, passthrough: kept, seconds: RUN_SECONDS }
+}
+
+pub fn Ctx.macos(c: Ctx) -> bool { c.env.macos }
+
+/// A path of a step, resolved and inside the prefix (the glob characters, if any, still in it).
+pub fn Ctx.at(c: Ctx, spec: decant.core.PathSpec) -> str fails { PostError } {
+    c.env.resolve_inside(spec) catch { e => { fail path_failure(e) } }
+}
+
+/// A path of a step that is only read or tested (a guard, a link target): resolved, not confined.
+pub fn Ctx.at_any(c: Ctx, spec: decant.core.PathSpec) -> str fails { PostError } {
+    c.env.resolve(spec) catch { e => { fail path_failure(e) } }
+}

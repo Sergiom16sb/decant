@@ -1,0 +1,30 @@
+namespace decant.post
+
+fn rel(root: str, found: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in found { out.push(p.strip_prefix("${root}/") catch { std.NotFound { .. } => { p.clone() } }) }
+    out
+}
+
+test "glob: stars, classes, braces and ** list what Dir.glob lists, sorted, each path once; a dot file needs a dot in the pattern" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        for f in ["a/x.txt", "a/y.log", "a/b/z.txt", "a/b/c/deep.txt", "a/.hidden", "a/b/.dot.txt", "man/man1/npm.1", "man/man1/npx.1", "man/man1/other.1", "man/man5/npm.5"] {
+            put(root, f, "x", 420)?
+        }
+        assert rel(root, expand_glob("${root}/a/*.txt", true)?) == ["a/x.txt"]
+        assert rel(root, expand_glob("${root}/a/**/*.txt", true)?) == ["a/b/c/deep.txt", "a/b/z.txt", "a/x.txt"]
+        assert rel(root, expand_glob("${root}/a/*", true)?) == ["a/b", "a/x.txt", "a/y.log"]
+        assert rel(root, expand_glob("${root}/a/.*", true)?) == ["a/.hidden"]
+        assert rel(root, expand_glob("${root}/man/man{1,5}/{npm,npx}*", true)?) == ["man/man1/npm.1", "man/man1/npx.1", "man/man5/npm.5"]
+        assert rel(root, expand_glob("${root}/man/man{1,1}/npm.1", true)?) == ["man/man1/npm.1"]
+        assert rel(root, expand_glob("${root}/a/[xy].*", true)?) == ["a/x.txt", "a/y.log"]
+        assert rel(root, expand_glob("${root}/nothing/*", true)?) == []
+        // A path with no glob character is itself: only if it exists when existing_only, always otherwise.
+        assert rel(root, expand_glob("${root}/a/x.txt", true)?) == ["a/x.txt"]
+        assert rel(root, expand_glob("${root}/a/none.txt", true)?) == []
+        assert rel(root, expand_glob("${root}/a/none.txt", false)?) == ["a/none.txt"]
+    }
+}

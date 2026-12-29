@@ -1,0 +1,128 @@
+namespace decant.core
+
+// Records trimmed from formulae.brew.sh (read on 2026-12-29): the steps of `openssl@3`, `ca-certificates`, `nginx`,
+// `python@3.13`, `fontconfig` and `glibc` are exactly what the API served. Mutations of them stand in for hostile or
+// newer metadata.
+
+fn steps_of(json: str) -> Result<Vec<PostStep>, StepError> {
+    let v = std.json.decode_value_bytes(std.bytes.of_str(json).view_of(), 32) catch { std.json.Bad { .. } => { return .Err(StepError.NotAnObject) } }
+    decode_steps(v)
+}
+
+fn one(json: str) -> Action fails { StepError } {
+    let all = steps_of("[${json}]")?
+    all[0].action.clone()
+}
+
+fn refused(json: str) -> StepError {
+    match steps_of("[${json}]") { .Ok(_) => StepError.NotAnObject, .Err(e) => e }
+}
+
+const OPENSSL: str = r#"[{"source":{"path":"{{etc}}/ca-certificates/cert.pem"},"target":{"path":"{{pkgetc}}/cert.pem"},"force":true,"type":"symlink"}]"#
+const CACERTS: str = r#"[{"command":{"base":"libexec","path":"post-install"},"type":"run","args":["{{pkgshare}}/cacert.pem","{{pkgetc}}/cert.pem"]}]"#
+const NGINX: str = r#"[{"source":{"path":"{{libexec}}/html"},"target":{"path":"{{var}}/www"},"guards":[{"path":"{{var}}/www","condition":"unless_exists","id":"1"}],"type":"move","overwrite":true}]"#
+const PYTHON: str = r#"[{"paths":[{"base":"frameworks","path":"Python.framework/Versions/{{version.major_minor}}/lib/python{{version.major_minor}}/venv/scripts/**/*"}],"permissions":"u+w","non_recursive":true,"guards":[{"condition":"on","value":"macos","id":"1"}],"type":"set_permissions"},{"paths":[{"base":"lib","path":"python{{version.major_minor}}/venv/scripts/**/*"}],"permissions":"u+w","non_recursive":true,"guards":[{"condition":"on","value":"linux","id":"2"}],"type":"set_permissions"}]"#
+const FONTCONFIG: str = r#"[{"paths":[{"base":"var","path":"cache/fontconfig/*.cache-*"}],"type":"remove"},{"command":{"base":"bin","path":"fc-cache"},"type":"run","args":["--verbose"]}]"#
+const GLIBC: str = r#"[{"source":{"path":"{{prefix}}/etc/ld.so.conf"},"target":{"path":"{{etc}}/ld.so.conf"},"force":true,"type":"symlink"},{"paths":[{"path":"{{etc}}/ld.so.cache"}],"type":"remove"},{"command":{"base":"sbin","path":"ldconfig"},"type":"run"},{"type":"configure_glibc_runtime"}]"#
+
+test "steps: the steps of real formulae decode, in order, with what they say" {
+    let ssl = steps_of(OPENSSL)?
+    assert ssl.len() == 1
+    match ssl[0].action.clone() {
+        .Symlink { source, target, force, source_glob } => {
+            assert source.path == "{{etc}}/ca-certificates/cert.pem"
+            assert source.base == Base.Absolute
+            assert target.path == "{{pkgetc}}/cert.pem"
+            assert force == true
+            assert source_glob == false
+        },
+        _ => { assert false },
+    }
+    let ca = steps_of(CACERTS)?
+    match ca[0].action.clone() {
+        .Run { command, args, env, allow_failure, .. } => {
+            assert command.base == Base.Libexec
+            assert command.path == "post-install"
+            assert args.len() == 2
+            assert env.len() == 0
+            assert allow_failure == false
+        },
+        _ => { assert false },
+    }
+    let g = steps_of(GLIBC)?
+    assert g.len() == 4
+    assert g[3].action.kind() == "configure_glibc_runtime"
+}
+
+test "steps: guards decode, on both kinds, and a move keeps its overwrite flag" {
+    let n = steps_of(NGINX)?
+    assert n[0].guards.len() == 1
+    match n[0].guards[0].clone() { .UnlessExists { spec, id } => { assert spec.path == "{{var}}/www" }, _ => { assert false } }
+    match n[0].action.clone() { .Move { overwrite, force, .. } => { assert overwrite == .Some(true); assert force == false }, _ => { assert false } }
+    let p = steps_of(PYTHON)?
+    assert p[0].guards[0] == Guard.OnMacos
+    assert p[1].guards[0] == Guard.OnLinux
+    match p[1].action.clone() { .SetPermissions { mode, non_recursive, .. } => { assert mode.text == "u+w"; assert non_recursive == true }, _ => { assert false } }
+}
+
+test "steps: a formula record gives Steps, Ruby, Unsupported or Nothing, and an unreadable step list does not make the formula unreadable" {
+    let head = "{\"name\":\"x\",\"versions\":{\"stable\":\"1\"},\"revision\":0,\"dependencies\":[],\"bottle\":{\"stable\":{\"files\":{}}}"
+    match Formula.from_json("${head},\"post_install_steps\":${FONTCONFIG}}")?.post_install { .Steps { steps } => { assert steps.len() == 2 }, _ => { assert false } }
+    assert Formula.from_json("${head},\"post_install_defined\":true}")?.post_install == PostInstall.Ruby
+    assert Formula.from_json("${head},\"post_install_defined\":false,\"post_install_steps\":[]}")?.post_install == PostInstall.Nothing
+    assert Formula.from_json("${head}}")?.post_install == PostInstall.Nothing
+    match Formula.from_json("${head},\"post_install_steps\":[{\"type\":\"summon\"}]}")?.post_install {
+        .Unsupported { why } => { assert why == StepError.UnknownType { kind: "summon" } },
+        _ => { assert false },
+    }
+}
+
+test "steps: a type or a field decant does not know is refused, never skipped" {
+    assert refused(r#"{"type":"format_disk"}"#) == StepError.UnknownType { kind: "format_disk" }
+    assert refused(r#"{"type":"mkdir_p","path":{"path":"/x"},"owner":"root"}"#) == StepError.UnknownField { kind: "mkdir_p", field: "owner" }
+    assert refused(r#"{"type":"mkdir_p","path":{"path":"/x","mode":"0777"}}"#) == StepError.UnknownField { kind: "mkdir_p.path", field: "mode" }
+    assert refused(r#"{"type":"mkdir_p"}"#) == StepError.Missing { kind: "mkdir_p", field: "path" }
+    assert refused(r#"{"type":"mkdir_p","path":"/x"}"#) == StepError.WrongType { kind: "mkdir_p", field: "path" }
+    assert refused(r#"{"type":"mkdir_p","path":{"path":"/x"},"guards":[{"condition":"if_exists"}]}"#) == StepError.Missing { kind: "guard.path", field: "path" }
+    assert refused(r#"{"type":"mkdir_p","path":{"path":"/x"},"guards":[{"condition":"on","value":"plan9"}]}"#) == StepError.BadValue { kind: "guard", field: "value" }
+    assert refused(r#"{"type":"mkdir_p","path":{"base":"homedir","path":"x"}}"#) == StepError.BadValue { kind: "mkdir_p", field: "base" }
+}
+
+test "steps: privileges are refused: sudo in any form, ownership and the keychain" {
+    assert refused(r#"{"type":"run","command":{"path":"/bin/x"},"sudo":true}"#) == StepError.Privileged { kind: "run" }
+    assert refused(r#"{"type":"symlink","source":{"path":"/a"},"target":{"path":"/b"},"sudo":"if_needed"}"#) == StepError.Privileged { kind: "symlink" }
+    assert refused(r#"{"type":"remove","paths":[{"path":"/a"}],"sudo":true}"#) == StepError.Privileged { kind: "remove" }
+    assert refused(r#"{"type":"set_ownership","paths":[{"path":"/a"}]}"#) == StepError.Privileged { kind: "set_ownership" }
+    assert refused(r#"{"type":"delete_keychain_certificate","name":"x"}"#) == StepError.Privileged { kind: "delete_keychain_certificate" }
+    // `sudo: false` is what a step says when it does not ask.
+    let ok = one(r#"{"type":"run","command":{"path":"/bin/x"},"sudo":false}"#)?
+    assert ok.kind() == "run"
+}
+
+test "steps: a way up is refused in a path, in a guard and inside a brace alternative; so is a NUL" {
+    assert refused(r#"{"type":"touch","path":{"base":"var","path":"../../etc/passwd"}}"#) == StepError.BadValue { kind: "touch", field: "path" }
+    assert refused(r#"{"type":"touch","path":{"path":"{{var}}/a/../b"}}"#) == StepError.BadValue { kind: "touch", field: "path" }
+    assert refused(r#"{"type":"touch","path":{"path":"{{var}}/{a,../b}"}}"#) == StepError.BadValue { kind: "touch", field: "path" }
+    assert refused(r#"{"type":"touch","path":{"path":"{{var}}/a\u0000b"}}"#) == StepError.BadValue { kind: "touch", field: "path" }
+    assert refused(r#"{"type":"touch","path":{"path":"{{var}}/x"},"guards":[{"condition":"if_exists","path":"/a/../b"}]}"#) == StepError.BadValue { kind: "guard", field: "path" }
+    // A name that only contains dots is not a way up.
+    let ok = one(r#"{"type":"touch","path":{"path":"{{var}}/a..b/.hidden/..."}}"#)?
+    assert ok.kind() == "touch"
+}
+
+test "steps: permissions, a pypy ABI and an init_data_dir tool are checked" {
+    assert refused(r#"{"type":"set_permissions","paths":[{"path":"/a"}],"permissions":"rm -rf"}"#) == StepError.BadValue { kind: "set_permissions", field: "permissions" }
+    assert refused(r#"{"type":"set_permissions","paths":[{"path":"/a"}],"permissions":"07777"}"#) == StepError.BadValue { kind: "set_permissions", field: "permissions" }
+    assert one(r#"{"type":"set_permissions","paths":[{"path":"/a"}],"permissions":"u+w,g-x"}"#)?.kind() == "set_permissions"
+    assert one(r#"{"type":"set_permissions","paths":[{"path":"/a"}],"permissions":"0750"}"#)?.kind() == "set_permissions"
+    assert refused(r#"{"type":"bootstrap_pypy","abi_version":"3.9; reboot"}"#) == StepError.BadValue { kind: "bootstrap_pypy", field: "abi_version" }
+    assert refused(r#"{"type":"init_data_dir","path":{"path":"/a"},"using":"sh"}"#) == StepError.BadValue { kind: "init_data_dir", field: "using" }
+}
+
+test "steps: an environment variable name is one the C library takes, and a list is bounded" {
+    assert refused(r#"{"type":"run","command":{"path":"/bin/x"},"env":{"A=B":"c"}}"#) == StepError.BadValue { kind: "run", field: "env" }
+    assert refused(r#"{"type":"run","command":{"path":"/bin/x"},"env":{"A":3}}"#) == StepError.WrongType { kind: "run", field: "env" }
+    let many: Vec<str> = []
+    for i in 0..300 { many.push("{\"type\":\"warn\",\"message\":\"m${i}\"}") }
+    match steps_of("[${std.text.join(many, ",")}]") { .Err(e) => { assert e == StepError.TooMany }, .Ok(_) => { assert false } }
+}

@@ -1,0 +1,369 @@
+namespace decant.core
+
+// What a step's paths mean for one formula, as pure functions: the `{{tokens}}` of a template, the root a base
+// stands for, the confinement of every path to the prefix, glob patterns and `chmod` modes. No function here
+// reads the file system (the one thing that needs it, a symlink on the way, is checked by `decant.post`).
+//
+// Homebrew's meanings (Library/Homebrew/install_steps.rb, `Runner#root_path`, `#context_path`,
+// `#expand_template_tokens`; formula.rb for `etc`, `var`, `pkgetc`, `opt_prefix`):
+//   HOMEBREW_PREFIX, etc, var, opt_prefix, pkgetc, rack     the prefix itself
+//   prefix, bin, sbin, lib, libexec, share, pkgshare, ...   the keg being installed
+
+@derive(Eq, Show)
+pub enum PathError {
+    /// A base-less path that is not absolute after its tokens are expanded, or an absolute path under a base.
+    NotAbsolute { path: str },
+    /// `..` after expansion, or a NUL.
+    BadPath { path: str },
+    /// A path outside the prefix, for something that writes there.
+    Outside { path: str },
+    /// `formula_pkgetc` and `formula_opt_prefix` need a formula.
+    NoFormula,
+}
+
+/// The facts about the formula being installed that the steps may name.
+@derive(Eq, Show)
+pub struct StepEnv {
+    /// `HOMEBREW_PREFIX`: the prefix decant installs into.
+    prefix: str,
+    name: str,
+    version: str,
+    /// The user's name, checked to be a plain word (see `plain_user`).
+    user: str,
+    /// `arm64`, `x86_64`, `aarch64` as `Hardware::CPU.arch` would say.
+    arch: str,
+    macos: bool,
+    /// `15` on macOS 15, `` elsewhere: the major version, as Homebrew's `MacOS.version` prints it.
+    macos_version: str,
+    /// The home directory the steps see: a directory of its own, never the user's.
+    home: str,
+    temp: str,
+}
+
+/// A user name safe to put in a path or a config file: letters, digits, `_`, `-`, `.`, not empty, not longer than 64.
+pub fn plain_user(s: str) -> str {
+    if s.len() == 0 || s.len() > 64 { return "nobody" }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 45u8 || b == 46u8
+        if !ok { return "nobody" }
+    }
+    if s == "." || s == ".." { return "nobody" }
+    s.clone()
+}
+
+pub fn StepEnv.cellar(e: StepEnv) -> str { "${e.prefix}/Cellar" }
+pub fn StepEnv.keg(e: StepEnv) -> str { "${e.prefix}/Cellar/${e.name}/${e.version}" }
+pub fn StepEnv.opt(e: StepEnv) -> str { "${e.prefix}/opt/${e.name}" }
+
+/// The version digits: `3.13.1_1` has major `3` and major.minor `3.13` (Homebrew's `Version#major`).
+fn version_parts(v: str) -> (str, str) {
+    let parts: Vec<str> = []
+    let cur = ""
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        if b >= 48u8 && b <= 57u8 { cur.push(v[i..i + 1]) } else {
+            if cur.len() > 0 { parts.push(cur.clone()); cur = "" }
+            if b != 46u8 { break }
+        }
+    }
+    if cur.len() > 0 { parts.push(cur.clone()) }
+    if parts.len() == 0 { return ("", "") }
+    if parts.len() == 1 { return (parts[0].clone(), parts[0].clone()) }
+    (parts[0].clone(), "${parts[0]}.${parts[1]}")
+}
+
+pub fn StepEnv.version_major(e: StepEnv) -> str { version_parts(e.version).0 }
+pub fn StepEnv.version_major_minor(e: StepEnv) -> str { version_parts(e.version).1 }
+
+fn keg_sub(e: StepEnv, sub: str) -> str { "${e.keg()}/${sub}" }
+
+/// The directory a base names. `formula` is the other formula of `formula_pkgetc` and `formula_opt_prefix`.
+pub fn StepEnv.root(e: StepEnv, base: Base, formula: Option<ValidName>) -> Result<str, PathError> {
+    match base {
+        .Absolute | .Relative => .Ok(""),
+        .HomebrewPrefix => .Ok(e.prefix.clone()),
+        .Prefix => .Ok(e.keg()),
+        .OptPrefix => .Ok(e.opt()),
+        .Bin => .Ok(keg_sub(e, "bin")),
+        .Sbin => .Ok(keg_sub(e, "sbin")),
+        .Lib => .Ok(keg_sub(e, "lib")),
+        .Libexec => .Ok(keg_sub(e, "libexec")),
+        .Share => .Ok(keg_sub(e, "share")),
+        .Pkgshare => .Ok(keg_sub(e, "share/${e.name}")),
+        .Include => .Ok(keg_sub(e, "include")),
+        .Frameworks => .Ok(keg_sub(e, "Frameworks")),
+        .Man => .Ok(keg_sub(e, "share/man")),
+        .Doc => .Ok(keg_sub(e, "share/doc/${e.name}")),
+        .Info => .Ok(keg_sub(e, "share/info")),
+        .Var => .Ok("${e.prefix}/var"),
+        .Etc => .Ok("${e.prefix}/etc"),
+        .Pkgetc => .Ok("${e.prefix}/etc/${e.name}"),
+        .Temp => .Ok(e.temp.clone()),
+        .Home => .Ok(e.home.clone()),
+        .BashCompletion => .Ok(keg_sub(e, "etc/bash_completion.d")),
+        .ZshCompletion => .Ok(keg_sub(e, "share/zsh/site-functions")),
+        .FishCompletion => .Ok(keg_sub(e, "share/fish/vendor_completions.d")),
+        .PwshCompletion => .Ok(keg_sub(e, "share/pwsh/completions")),
+        .FormulaPkgetc => match formula { .Some(n) => .Ok("${e.prefix}/etc/${n.token()}"), .None => .Err(PathError.NoFormula) },
+        .FormulaOptPrefix => match formula { .Some(n) => .Ok("${e.prefix}/opt/${n.token()}"), .None => .Err(PathError.NoFormula) },
+    }
+}
+
+/// The value of a `{{token}}`, or `None` for one that is not decant's to expand (it stays in the text, as Homebrew leaves it).
+fn token_value(e: StepEnv, token: str) -> Option<str> {
+    match token {
+        "HOMEBREW_PREFIX" => .Some(e.prefix.clone()),
+        "HOMEBREW_CELLAR" => .Some(e.cellar()),
+        "formula_name" | "name" => .Some(e.name.clone()),
+        "arch" => .Some(e.arch.clone()),
+        "user" => .Some(e.user.clone()),
+        "version" => .Some(e.version.clone()),
+        "version.major" => .Some(e.version_major()),
+        "version.major_minor" => .Some(e.version_major_minor()),
+        "prefix" => .Some(e.keg()),
+        "opt_prefix" => .Some(e.opt()),
+        "bin" => .Some(keg_sub(e, "bin")),
+        "sbin" => .Some(keg_sub(e, "sbin")),
+        "lib" => .Some(keg_sub(e, "lib")),
+        "libexec" => .Some(keg_sub(e, "libexec")),
+        "share" => .Some(keg_sub(e, "share")),
+        "pkgshare" => .Some(keg_sub(e, "share/${e.name}")),
+        "var" => .Some("${e.prefix}/var"),
+        "etc" => .Some("${e.prefix}/etc"),
+        "pkgetc" => .Some("${e.prefix}/etc/${e.name}"),
+        "rack" => .Some("${e.prefix}/Cellar/${e.name}"),
+        "temp" => .Some(e.temp.clone()),
+        "bash_completion" => .Some(keg_sub(e, "etc/bash_completion.d")),
+        "zsh_completion" => .Some(keg_sub(e, "share/zsh/site-functions")),
+        "fish_completion" => .Some(keg_sub(e, "share/fish/vendor_completions.d")),
+        "pwsh_completion" => .Some(keg_sub(e, "share/pwsh/completions")),
+        _ => .None,
+    }
+}
+
+fn token_char(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 46u8
+}
+
+/// Replace every `{{token}}` that is one of ours; leave anything else as it is.
+pub fn StepEnv.expand(e: StepEnv, text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if i + 4 <= text.len() && text.byte(i) == 123u8 && text.byte(i + 1) == 123u8 {
+            let j = i + 2
+            while j < text.len() && token_char(text.byte(j)) { j = j + 1 }
+            if j + 1 < text.len() && j > i + 2 && text.byte(j) == 125u8 && text.byte(j + 1) == 125u8 {
+                match token_value(e, text[i + 2..j].clone()) {
+                    .Some(v) => { out.push(v); i = j + 2; continue },
+                    .None => {},
+                }
+            }
+        }
+        out.push(text[i..i + 1])
+        i = i + 1
+    }
+    out
+}
+
+/// Collapse `//` and `/./`; no `..` can be here (`has_dotdot` refused them in the step and `expand` adds none,
+/// but the check is repeated because it is what keeps a path in the prefix).
+pub fn normalize_abs(p: str) -> Result<str, PathError> {
+    if p.len() == 0 || p.byte(0) != 47u8 { return .Err(PathError.NotAbsolute { path: p.clone() }) }
+    for i in 0..p.len() { if p.byte(i) == 0u8 { return .Err(PathError.BadPath { path: p.clone() }) } }
+    let keep: Vec<str> = []
+    for seg in p.split("/") {
+        if seg == "" || seg == "." { continue }
+        if seg == ".." { return .Err(PathError.BadPath { path: p.clone() }) }
+        keep.push(seg.clone())
+    }
+    .Ok("/${std.text.join(keep, "/")}")
+}
+
+/// The text of a spec after expansion and rooting. `Relative` stays text (a link target).
+pub fn StepEnv.resolve(e: StepEnv, spec: PathSpec) -> Result<str, PathError> {
+    let text = e.expand(spec.path)
+    if spec.base == Base.Relative { return .Ok(text) }
+    if spec.base == Base.Absolute { return normalize_abs_glob(text) }
+    if text.len() > 0 && text.byte(0) == 47u8 { return .Err(PathError.NotAbsolute { path: text.clone() }) }
+    let root = e.root(spec.base, spec.formula)?
+    normalize_abs_glob("${root}/${text}")
+}
+
+/// Like `normalize_abs`, for a pattern that may hold `{a,b}`: a `/` inside the braces is part of the text.
+fn normalize_abs_glob(p: str) -> Result<str, PathError> {
+    if has_dotdot(p) { return .Err(PathError.BadPath { path: p.clone() }) }
+    if p.len() == 0 || p.byte(0) != 47u8 { return .Err(PathError.NotAbsolute { path: p.clone() }) }
+    for i in 0..p.len() { if p.byte(i) == 0u8 { return .Err(PathError.BadPath { path: p.clone() }) } }
+    if has_glob(p) { return .Ok(p.clone()) }
+    normalize_abs(p)
+}
+
+/// `path` is `prefix` or below it.
+pub fn inside(prefix: str, path: str) -> bool {
+    if path == prefix { return true }
+    path.starts_with("${prefix}/")
+}
+
+/// A path that a step may write: resolved, and in the prefix.
+pub fn StepEnv.resolve_inside(e: StepEnv, spec: PathSpec) -> Result<str, PathError> {
+    let p = e.resolve(spec)?
+    if has_glob(p) { return .Ok(p) }
+    if !inside(e.prefix, p) { return .Err(PathError.Outside { path: p.clone() }) }
+    .Ok(p)
+}
+
+/// The text has a glob character. `**` is two of them.
+pub fn has_glob(p: str) -> bool {
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        if b == 42u8 || b == 63u8 || b == 91u8 || b == 123u8 { return true }
+    }
+    false
+}
+
+/// `a{b,c}d` as `abd`, `acd`; nested braces too. A `{` with no `}` is a plain character, as in Ruby's `Dir.glob`.
+pub fn expand_braces(p: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open: Option<u64> = .None
+    let depth: u64 = 0
+    let close: Option<u64> = .None
+    for i in 0..p.len() {
+        if p.byte(i) == 123u8 {
+            if depth == 0 { open = .Some(i) }
+            depth = depth + 1
+        } else if p.byte(i) == 125u8 && depth > 0 {
+            depth = depth - 1
+            if depth == 0 { close = .Some(i); break }
+        }
+    }
+    let o = match open { .Some(o) => o, .None => { out.push(p.clone()); return out } }
+    let c = match close { .Some(c) => c, .None => { out.push(p.clone()); return out } }
+    let head = p[0..o].clone()
+    let tail = p[c + 1..p.len()].clone()
+    let inner = p[o + 1..c].clone()
+    let parts: Vec<str> = []
+    let d: u64 = 0
+    let from: u64 = 0
+    for i in 0..inner.len() {
+        let b = inner.byte(i)
+        if b == 123u8 { d = d + 1 } else if b == 125u8 { d = d - 1 } else if b == 44u8 && d == 0 {
+            parts.push(inner[from..i].clone())
+            from = i + 1
+        }
+    }
+    parts.push(inner[from..inner.len()].clone())
+    for part in parts { for r in expand_braces("${head}${part}${tail}") { out.push(r.clone()) } }
+    out
+}
+
+/// One path segment against one pattern segment: `*`, `?`, `[abc]`, `[a-z]`, `[!x]` / `[^x]`. A leading dot in the
+/// name is matched only by a leading dot in the pattern (`Dir.glob`).
+pub fn glob_match(pat: str, name: str) -> bool {
+    if name.len() > 0 && name.byte(0) == 46u8 && !(pat.len() > 0 && pat.byte(0) == 46u8) { return false }
+    seg_match(pat, 0, name, 0)
+}
+
+fn class_end(pat: str, from: u64) -> Option<u64> {
+    // `from` is the index of `[`; the class ends at the first `]` after at least one member.
+    let i = from + 1
+    if i < pat.len() && (pat.byte(i) == 33u8 || pat.byte(i) == 94u8) { i = i + 1 }
+    if i < pat.len() { i = i + 1 }
+    while i < pat.len() { if pat.byte(i) == 93u8 { return .Some(i) }; i = i + 1 }
+    .None
+}
+
+fn class_has(pat: str, from: u64, end: u64, b: u8) -> bool {
+    let i = from + 1
+    let neg = false
+    if pat.byte(i) == 33u8 || pat.byte(i) == 94u8 { neg = true; i = i + 1 }
+    let hit = false
+    while i < end {
+        if i + 2 < end && pat.byte(i + 1) == 45u8 {
+            if b >= pat.byte(i) && b <= pat.byte(i + 2) { hit = true }
+            i = i + 3
+        } else {
+            if pat.byte(i) == b { hit = true }
+            i = i + 1
+        }
+    }
+    hit != neg
+}
+
+/// After a `*` at `p`: some suffix of `name` from `n` on matches the rest of the pattern.
+fn star_match(pat: str, p0: u64, name: str, n: u64) -> bool {
+    let p = p0
+    while p < pat.len() && pat.byte(p) == 42u8 { p = p + 1 }
+    if p == pat.len() { return true }
+    for k in n..name.len() + 1 { if seg_match(pat, p, name, k) { return true } }
+    false
+}
+
+/// One pattern item at `p` (`?`, a class, an escaped or plain byte) against the byte `b`: where the pattern goes on, or `None` for a mismatch.
+fn one_match(pat: str, p: u64, b: u8) -> Option<u64> {
+    let c = pat.byte(p)
+    if c == 63u8 { return .Some(p + 1) }
+    if c == 91u8 {
+        match class_end(pat, p) {
+            .Some(end) => { return if class_has(pat, p, end, b) { .Some(end + 1) } else { .None } },
+            .None => {},
+        }
+    }
+    let q = if c == 92u8 && p + 1 < pat.len() { p + 1 } else { p }
+    if pat.byte(q) == b { .Some(q + 1) } else { .None }
+}
+
+fn seg_match(pat: str, pi: u64, name: str, ni: u64) -> bool {
+    let p = pi
+    let n = ni
+    while p < pat.len() {
+        if pat.byte(p) == 42u8 { return star_match(pat, p, name, n) }
+        if n >= name.len() { return false }
+        match one_match(pat, p, name.byte(n)) { .Some(next) => { p = next; n = n + 1 }, .None => { return false } }
+    }
+    n == name.len()
+}
+
+/// One symbolic clause (`u+w`, `g=rx`, `+X`) applied to `mode`.
+fn apply_clause(clause: str, mode: u32, current: u32, dir: bool) -> u32 {
+    let who: u32 = 0
+    let i: u64 = 0
+    while i < clause.len() {
+        let b = clause.byte(i)
+        if b == 117u8 { who = who | 1 } else if b == 103u8 { who = who | 2 } else if b == 111u8 { who = who | 4 } else if b == 97u8 { who = who | 7 } else { break }
+        i = i + 1
+    }
+    if who == 0 { who = 7 }
+    let op = clause.byte(i)
+    i = i + 1
+    let bits: u32 = 0
+    while i < clause.len() {
+        let b = clause.byte(i)
+        if b == 114u8 { bits = bits | 4 } else if b == 119u8 { bits = bits | 2 } else if b == 120u8 { bits = bits | 1 } else if b == 88u8 && (dir || (current & 73) != 0) { bits = bits | 1 }
+        i = i + 1
+    }
+    let mask: u32 = 0
+    let scope: u32 = 0
+    if (who & 1) != 0 { mask = mask | (bits * 64); scope = scope | 448 }
+    if (who & 2) != 0 { mask = mask | (bits * 8); scope = scope | 56 }
+    if (who & 4) != 0 { mask = mask | bits; scope = scope | 7 }
+    if op == 43u8 { return mode | mask }
+    if op == 45u8 { return mode & (4095 - (mask & 511)) }
+    (mode & (4095 - scope)) | mask
+}
+
+/// `chmod` on a mode: octal text sets it; symbolic clauses (`u+w`, `g+w`, `a-x`, `u=rwx`, `+X`) change it. `dir` makes `X` act.
+pub fn apply_mode(spec: ModeSpec, current: u32, dir: bool) -> u32 {
+    let text = spec.text
+    let all_octal = true
+    for i in 0..text.len() { let b = text.byte(i); if b < 48u8 || b > 55u8 { all_octal = false } }
+    if all_octal {
+        let m: u32 = 0
+        for i in 0..text.len() { m = m * 8 + (text.byte(i) - 48u8).to_u32() }
+        return m
+    }
+    let mode = current & 4095
+    for clause in text.split(",") { mode = apply_clause(clause, mode, current, dir) }
+    mode
+}

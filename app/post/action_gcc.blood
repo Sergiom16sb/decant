@@ -1,0 +1,102 @@
+namespace decant.post
+
+// `Runner#run_configure_gcc_runtime` (Homebrew install_steps/formula_actions.rb): on Linux, link the C runtime start
+// files next to libgcc and write the `specs` file that points GCC at Homebrew's glibc and prefix.
+
+/// Run `program` and return its standard output. A program of the prefix, or one of the system tools when `system`;
+/// what it said on standard error is shown (Homebrew's `run_command_output` prints it).
+pub fn tc_output(c: Ctx, name: str, program: str, args: Vec<str>, system: bool, mut notes: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let ran = if system { run_system(c, program, args, c.env.prefix)? } else { run_in_prefix(c, program, args, c.env.prefix, [], .None)? }
+    for l in ran.shown(name, Echo.Stderr) { notes.push(l.clone()) }
+    if !ran.ok { fail ran.failure(decant.core.printable(program)) }
+    ran.stdout.clone()
+}
+
+/// `Dir[dir/"*crt?.o"]`: sorted, absolute.
+fn crt_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { PostError } {
+    let out: Vec<str> = []
+    if !is_dir_follow(dir)? { return out }
+    for e in names_in(dir)? {
+        let n = e.name.clone()
+        if n.len() >= 6 && !n.starts_with(".") && n.ends_with(".o") && n[n.len() - 6..n.len() - 3] == "crt" { out.push(join(dir, n)) }
+    }
+    out
+}
+
+/// `FileUtils.ln_sf files, dir`: in `dir`, a link named by the basename of each file, to its absolute path, replacing what is there.
+fn ln_sf_into(c: Ctx, files: Vec<str>, dir: str) needs { std.sys.Fs } fails { PostError } {
+    if files.len() == 0 { return }
+    if !is_dir_follow(dir)? { fail failed("${decant.core.printable(dir)} is not a directory") }
+    for f in files {
+        let dest = join(dir, base_of(f))
+        confine(c, dest)?
+        if present(dest)? { remove_path(c, dest, false)? }
+        try { std.sys.Fs.symlink(f, dest)? } catch { e => { fail io_failure(e) } }
+    }
+}
+
+/// The directories the specs text names.
+priv struct GccDirs { prefix: str, libgcc: str, libdir: str, glibc_lib: str }
+
+/// The text the step appends to GCC's own `-dumpspecs`.
+priv fn gcc_specs_addition(d: GccDirs, glibc_installed: bool, include_dirs: Vec<str>, homebrew_rpath: bool) -> str {
+    let prefix = d.prefix
+    let libgcc = d.libgcc
+    let libdir = d.libdir
+    let glibc_lib = d.glibc_lib
+    let flags: Vec<str> = []
+    for inc in include_dirs { flags.push("-idirafter ${inc}") }
+    let include_flags = std.text.join(flags, " ")
+    let link_libgcc = if glibc_installed { "-nostdlib -L${libgcc} -L${glibc_lib}" } else { "+" }
+    let rpath_flag = if homebrew_rpath { "" } else { " -rpath ${prefix}/lib" }
+    let rpath_spec = if homebrew_rpath { "*homebrew_rpath:\n-rpath ${prefix}/lib\n" } else { "" }
+    let t = "*cpp_unique_options:\n"
+    t.push("+ -isysroot ${prefix}/nonexistent ${include_flags}\n")
+    t.push("\n*link_libgcc:\n")
+    t.push("${link_libgcc} -L${libdir} -L${prefix}/lib\n")
+    t.push("\n*link:\n")
+    t.push("+ --dynamic-linker ${prefix}/lib/ld.so -rpath ${libdir}${rpath_flag}\n")
+    t.push("\n${rpath_spec}\n")
+    t
+}
+
+pub fn configure_gcc_runtime(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    if c.macos() { return }
+    let major = c.env.version_major()
+    if major == "" { fail failed("GCC runtime configuration requires a version") }
+    let prefix = c.env.prefix.clone()
+    let gcc = "${c.env.keg()}/bin/gcc-${major}"
+    let libgcc = parent_of(std.text.trim(tc_output(c, name, gcc, ["-print-libgcc-file-name"], false, mut notes)?))
+
+    let glibc_installed = installed_any(c, "glibc")?
+    let glibc_lib = "${prefix}/opt/glibc/lib"
+    let crtdir = if glibc_installed { glibc_lib.clone() } else {
+        parent_of(std.text.trim(tc_output(c, name, "/usr/bin/cc", ["-print-file-name=crti.o"], true, mut notes)?))
+    }
+    ln_sf_into(c, crt_files(crtdir)?, libgcc)?
+
+    let specs = "${libgcc}/specs"
+    notes.push("Creating the GCC specs file: ${specs}")
+    remove_path(c, "${specs}.orig", false)?
+    remove_path(c, specs, false)?
+    let include_dirs: Vec<str> = ["${prefix}/include"]
+    if glibc_installed {
+        include_dirs.push("${prefix}/opt/glibc/include")
+    } else {
+        let target = std.text.trim(tc_output(c, name, gcc, ["-print-multiarch"], false, mut notes)?)
+        include_dirs.push("/usr/include/${target}")
+        include_dirs.push("/usr/include")
+    }
+
+    let specs_string = tc_output(c, name, gcc, ["-dumpspecs"], false, mut notes)?
+    rewrite_file(c, "${specs}.orig", std.bytes.of_str(specs_string).view_of(), 420)?
+    let libdir = if name == "gcc" { "${prefix}/lib/gcc/current" } else { "${prefix}/lib/gcc/${major}" }
+    let major_n = std.text.parse_u64(major) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    let homebrew_rpath = major_n >= 11
+    specs_string.push(gcc_specs_addition(GccDirs { prefix: prefix.clone(), libgcc: libgcc.clone(), libdir: libdir.clone(), glibc_lib: glibc_lib.clone() }, glibc_installed, include_dirs, homebrew_rpath))
+    if homebrew_rpath { specs_string = std.text.replace(specs_string, " %o ", " %o %(homebrew_rpath) ") }
+    rewrite_file(c, specs, std.bytes.of_str(specs_string).view_of(), 420)?
+}

@@ -15,7 +15,7 @@ public_packages = ["decant.core", "decant.db", "decant.store"]
 
 # Namespaces from the top down. Each may use only the ones after it.
 # store may use db and core, db may use core, never the other way round (docs/ARCHITECTURE.md section 2).
-layers = ["decant.cli", "decant.net", "decant.app", "decant.store", "decant.db", "decant.core"]
+layers = ["decant.cli", "decant.net", "decant.post", "decant.app", "decant.store", "decant.db", "decant.core"]
 
 # "error" fails the run, "warn" is only reported, "off" is not looked for.
 [rules]
@@ -61,3 +61,12 @@ layers = ["decant.cli", "decant.net", "decant.app", "decant.store", "decant.db",
 # [[boundary]]
 # to = "std.sys.Process.exit"     # a namespace, a package or one definition
 # only_from = ["app.cli"]
+
+# Only decant.post starts programs (docs/SECURITY.md S09, S10). decant.net's `http` has `.Process` for itself and never calls these.
+[[boundary]]
+to = "std.sys.Process.run_status"
+only_from = ["decant.post"]
+
+[[boundary]]
+to = "std.sys.spawn_stdin"
+only_from = ["decant.post"]

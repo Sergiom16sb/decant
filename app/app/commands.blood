@@ -19,6 +19,8 @@ pub enum UseError {
     NotInstalled { name: str },
     /// No older version of this formula is installed.
     NoPrevious { name: str },
+    /// `postinstall` found that the formula API serves another version than the installed one: its steps are not that keg's.
+    StaleSteps { name: str, installed: str, served: str },
     Io { what: str },
     /// The user asked to stop (the first Ctrl-C): the command stopped between two steps. `installed` is what
     /// it finished (`name version`, or `name old -> new`), `left` how many steps it did not start.
@@ -28,7 +30,7 @@ pub enum UseError {
 /// A refusal is something the user can fix; everything else is the environment failing (exit 2 and 1).
 pub fn UseError.is_refusal(e: UseError) -> bool {
     match e {
-        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } => true,
+        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } | .StaleSteps { .. } => true,
 
         .Install { why, .. } => match why {
             InstallError.HasDependents { .. } | InstallError.AnotherVersionLinked { .. } | InstallError.Link { .. } => true,
@@ -77,12 +79,61 @@ pub struct InstallReport {
     installed: Vec<str>,
     /// Requested names that were installed already.
     already: Vec<str>,
-    /// Formulae that define a `post_install` step, which decant does not run (ADR-0002).
-    not_run: Vec<str>,
+    /// What the post-install steps of the formulae did (docs/adr/0014).
+    post: PostLines,
     /// Formulae installed keg-only: linked as `opt/<name>` and nothing else.
     keg_only: Vec<str>,
     /// Where the time went.
     phases: Phases,
+}
+
+/// What the post-install steps of the formulae of a command did, one line per formula.
+@derive(Eq, Show)
+pub struct PostLines {
+    /// `name: N steps` for a formula whose steps all went through.
+    done: Vec<str>,
+    /// `name: why`: the steps stopped, the keg stays installed (Homebrew's rule); `decant postinstall NAME` runs them again.
+    failed: Vec<str>,
+    /// Formulae whose steps were not started because the user asked (`--no-post-install`).
+    skipped: Vec<str>,
+    /// What the steps said: `warn` steps and the output of programs.
+    notes: Vec<str>,
+}
+
+pub fn PostLines.empty() -> PostLines { PostLines { done: [], failed: [], skipped: [], notes: [] } }
+
+/// Run the post-install steps of the formula whose keg was just made, and say what happened in `lines`.
+fn post_for(mut db: decant.db.State, prefix: str, f: decant.core.Formula, run: bool, mut lines: PostLines) needs { decant.core.PostRunner, std.sys.Fs } {
+    let name = f.name.token()
+    match f.post_install {
+        .Nothing => {},
+        .Ruby => { lines.failed.push("${name}: it still has a Ruby post_install, which decant cannot run") },
+        .Unsupported { why } => { lines.failed.push("${name}: ${why.text()}") },
+        .Steps { steps } => {
+            if !run { lines.skipped.push(name.clone()); return }
+            let o = decant.core.PostRunner.run(prefix, name, f.version.raw(), steps)
+            for n in o.notes { lines.notes.push(n.clone()) }
+            adopt_for(mut db, prefix, f, mut lines)
+            match o.failure {
+                .Some(why) => { lines.failed.push("${name}: ${why}") },
+                .None => { lines.done.push("${name}: ${o.ran} steps") },
+            }
+        },
+    }
+}
+
+/// Put the links the steps of `f` made into the ledger, as links of its keg (see `adopt_links`). A failure here is a failure of the formula's post-install.
+fn adopt_for(mut db: decant.db.State, prefix: str, f: decant.core.Formula, mut lines: PostLines) needs { std.sys.Fs } {
+    let kegs = decant.db.kegs_named(mut db, f.name) catch { e => { lines.failed.push("${f.name.token()}: could not read the ledger (${std.text.show(e)})"); return } }
+    for k in kegs {
+        if k.version != f.version { continue }
+        let _ = adopt_links(mut db, prefix, k) catch { e => { lines.failed.push("${f.name.token()}: could not record the links its steps made (${std.text.show(e)})"); 0u64 } }
+    }
+}
+
+/// Copy what the bottle keeps for `etc` and `var` into the prefix (Homebrew's `install_etc_var`).
+fn etc_var(prefix: str, f: decant.core.Formula) needs { std.sys.Fs } fails { UseError } {
+    let _ = decant.store.install_etc_var(prefix, f.name, f.version) catch { e => { fail UseError.Install { name: f.name.token(), why: InstallError.Cellar { why: e } } } }
 }
 
 /// The plan only: what `install` would do, with no lock and no write.
@@ -118,8 +169,8 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
     body(mut db)?
 }
 
-pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names)?) } catch { e => .Err(e) })?
+pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names, post)?) } catch { e => .Err(e) })?
 }
 
 /// Stop the command, between two steps, if the user asked to. `done` is what it finished, `left` the steps it has not started.
@@ -127,14 +178,14 @@ fn stop_if_asked(done: Vec<str>, left: u64) needs { decant.core.Interrupt } fail
     if decant.core.Interrupt.requested() { fail UseError.Interrupted { installed: done.clone(), left } }
 }
 
-fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix)?
     let installed = names_installed(mut db)?
     let t0 = std.sys.Clock.now()
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
     if steps.len() > 0 { prepare_loader(prefix, host)? }
-    let report = InstallReport { installed: [], already: already_of(names, installed), not_run: [], keg_only: [], phases: Phases.zero() }
+    let report = InstallReport { installed: [], already: already_of(names, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero() }
     report.phases.plan = std.sys.Clock.now() - t0
     // Every bottle first, several at a time; then the kegs, one at a time and in plan order (dependencies
     // first), which is the only part that writes the state file and the links.
@@ -161,13 +212,13 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
         stop_if_asked(report.installed, total - at)?
         let got = ready[at].clone()
         at = at + 1
-        keg_step(mut db, prefix, host, names, s, got, mut report)?
+        keg_step(mut db, prefix, host, names, s, got, post, mut report)?
     }
     report
 }
 
 /// Make one keg of the plan and add what it cost to the report.
-fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, s: decant.core.Step, got: Fetched, mut report: InstallReport) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, s: decant.core.Step, got: Fetched, post: bool, mut report: InstallReport) needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let name = s.formula.name.token()
     let digest = got.digest.clone()
     report.phases.download = report.phases.download + got.phases.download
@@ -177,7 +228,8 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     let reason = if contains_name(names, s.formula.name) { decant.core.Reason.Direct } else { decant.core.Reason.Dependency }
     let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     report.installed.push("${name} ${s.formula.version.raw()}")
-    if s.formula.post_install_defined { report.not_run.push(name.clone()) }
+    etc_var(prefix, s.formula)?
+    post_for(mut db, prefix, s.formula, post, mut report.post)
     if s.formula.keg_only { report.keg_only.push(name.clone()) }
     report.phases.keg = report.phases.keg + (std.sys.Clock.now() - k0)
 }
@@ -208,11 +260,11 @@ fn linked_of(kegs: Vec<decant.core.Keg>) -> Option<decant.core.Keg> {
 /// Move each linked formula to the newest version the formula API offers. Returns `name old -> new`.
 /// The new keg is built and staged first; the switch is one transaction; the old version stays
 /// (unlinked) for `rollback` until `cleanup` is told otherwise.
-pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(upgrade_in(mut db, prefix, host, only)?) } catch { e => .Err(e) })?
+pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(upgrade_in(mut db, prefix, host, only, post)?) } catch { e => .Err(e) })?
 }
 
-fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix)?
     let all = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
     let names: Vec<decant.core.ValidName> = []
@@ -221,17 +273,18 @@ fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only
     }
     for n in only { if !contains_name(names, n) { fail UseError.NotInstalled { name: n.token() } } }
     let done: Vec<str> = []
+    let lines = PostLines.empty()
     let at: u64 = 0
     for n in names.clone() {
         stop_if_asked(done, names.len() - at)?
         at = at + 1
-        match upgrade_one(mut db, prefix, host, n)? { .Some(line) => { done.push(line) }, .None => {} }
+        match upgrade_one(mut db, prefix, host, n, post, mut lines)? { .Some(line) => { done.push(line) }, .None => {} }
     }
-    done
+    (done, lines)
 }
 
 /// One formula: `Some("name old -> new")` when a newer version was installed and linked.
-fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName) -> Option<str> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, post: bool, mut lines: PostLines) -> Option<str> needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
     let cur = match linked_of(kegs) { .Some(k) => k, .None => { return .None } }
     let latest = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
@@ -242,12 +295,12 @@ fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: 
     let cat = load_catalog([n.clone()], host, without) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan([n.clone()], cat, host, without) catch { e => { fail UseError.Plan { why: e } } }
     if steps.len() > 0 { prepare_loader(prefix, host)? }
-    for s in steps { upgrade_step(mut db, prefix, host, n, cur, s)? }
+    for s in steps { upgrade_step(mut db, prefix, host, n, cur, s, post, mut lines)? }
     .Some("${n.token()} ${cur.version.raw()} -> ${latest.version.raw()}")
 }
 
 /// One step of an upgrade: the formula itself is staged and switched to, a new dependency is installed.
-fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, cur: decant.core.Keg, s: decant.core.Step) needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, cur: decant.core.Keg, s: decant.core.Step, post: bool, mut lines: PostLines) needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let name = s.formula.name.token()
     let spent = Phases.zero()
     let digest = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
@@ -257,6 +310,27 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
     } else {
         let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     }
+    etc_var(prefix, s.formula)?
+    post_for(mut db, prefix, s.formula, post, mut lines)
+}
+
+/// `decant postinstall NAME...`: run the post-install steps of the linked version of each formula again, as
+/// `brew postinstall` does. The steps are the ones the formula API serves now, so the API's version must be
+/// the one installed (`upgrade` first otherwise).
+pub fn postinstall_formulae(prefix: str, names: Vec<decant.core.ValidName>) -> PostLines needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(postinstall_in(mut db, prefix, names)?) } catch { e => .Err(e) })?
+}
+
+fn postinstall_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.ValidName>) -> PostLines needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs } fails { UseError } {
+    let lines = PostLines.empty()
+    for n in names {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        let cur = match linked_of(kegs) { .Some(k) => k, .None => { fail UseError.NotInstalled { name: n.token() } } }
+        let f = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
+        if decant.core.PkgVersion.compare(f.version, cur.version) != decant.core.Order.Equal { fail UseError.StaleSteps { name: n.token(), installed: cur.version.raw(), served: f.version.raw() } }
+        post_for(mut db, prefix, f, true, mut lines)
+    }
+    lines
 }
 
 /// Link the newest installed version below the linked one. No network. Returns `name old -> new`.

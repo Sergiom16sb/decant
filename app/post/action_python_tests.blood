@@ -1,0 +1,309 @@
+namespace decant.post
+
+// `bootstrap_cpython` and `bootstrap_pypy` against a real prefix; python and pypy are `#!/bin/sh` scripts that log
+// their arguments to `var/calls` and make the files the next step expects.
+
+fn py_env(root: str, name: str, version: str, macos: bool) -> decant.core.StepEnv {
+    decant.core.StepEnv { prefix: root.clone(), name: name.clone(), version: version.clone(), user: "tester", arch: "x86_64", macos: macos, macos_version: "", home: "${root}/tmp/post-tool/home", temp: "${root}/tmp/post-tool" }
+}
+
+fn py_ctx(root: str, name: str, version: str, macos: bool) -> Ctx needs { std.sys.Fs } fails { PostError } { context(py_env(root, name, version, macos), [("LANG", "C.UTF-8")])? }
+
+fn outcome(c: Ctx, pypy_abi: str) -> Result<Vec<str>, PostError> needs { std.sys.Fs, std.sys.Process } {
+    let notes: Vec<str> = []
+    try {
+        if pypy_abi == "" { bootstrap_cpython(c, c.env.name, mut notes)? } else { bootstrap_pypy(c, c.env.name, pypy_abi, mut notes)? }
+        Result.Ok(notes.clone())
+    } catch { e => Result.Err(e) }
+}
+
+fn why_of(r: Result<Vec<str>, PostError>) -> str { match r { .Ok(_) => "", .Err(e) => e.text() } }
+
+fn link_of(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read_link("${root}/${rel}")? }
+
+fn calls_of(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("${root}/var/calls")? { return [] }
+    let out: Vec<str> = []
+    for l in text_at(root, "var/calls")?.lines() { out.push(l.clone()) }
+    out
+}
+
+/// What `python -Im pip install --target=DIR` leaves, and the files `bootstrap_cpython` finds afterwards.
+fn fake_python(vmm: str) -> str {
+    "#!/bin/sh\necho \"$$0 $$*\" >> \"$$HOMEBREW_PREFIX/var/calls\"\n[ -f \"$$HOMEBREW_PREFIX/var/fail\" ] && exit 4\ncase \"$$*\" in\n  *pip*install*)\n    for a in \"$$@\"; do case $$a in --target=*) T=$${a#--target=};; esac; done\n    mkdir -p $$T/bin $$T/pip $$T/setuptools/_distutils/command\n    echo pip > $$T/bin/pip; echo pip3 > $$T/bin/pip3; echo pip${vmm} > $$T/bin/pip${vmm}; echo wheel > $$T/bin/wheel\n    printf \"class X:\\n    homebrew_prefix = '/old'\\n  homebrew_prefix  =  '/older'\\n\" > $$T/setuptools/_distutils/command/_framework_compat.py\n    ;;\nesac\n"
+}
+
+fn cpython_prefix(root: str, name: str, version: str, vmm: str, macos: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let keg = "Cellar/${name}/${version}"
+    let lib = if macos { "${keg}/Frameworks/Python.framework/Versions/${vmm}/lib/python${vmm}" } else { "${keg}/lib/python${vmm}" }
+    put(root, "${keg}/bin/python${vmm}", fake_python(vmm), 493)?
+    put(root, "${lib}/ensurepip/_bundled/setuptools-1-py3-none-any.whl", "s", 420)?
+    put(root, "${lib}/ensurepip/_bundled/pip-2-py3-none-any.whl", "p", 420)?
+    put(root, "${keg}/libexec/wheel-3-py3-none-any.whl", "w", 420)?
+    put(root, "${lib}/site-packages/junk", "j", 420)?
+    put(root, "${lib}/venv/scripts/common/activate", "a", 292)?
+    put(root, "${lib}/venv/scripts/posix/nested/Activate.ps1", "b", 292)?
+    put(root, "lib/python${vmm}/site-packages/sitecustomize.pyc", "x", 420)?
+    put(root, "lib/python${vmm}/site-packages/sitecustomize.py", "keep", 420)?
+    put(root, "lib/python${vmm}/site-packages/setuptools-70.0.dist-info/RECORD", "x", 420)?
+    put(root, "lib/python${vmm}/site-packages/setuptools/old.py", "x", 420)?
+    put(root, "lib/python${vmm}/site-packages/pip-24.0.dist-info/RECORD", "x", 420)?
+    put(root, "lib/python${vmm}/site-packages/wheel_extra/keep", "k", 420)?
+    put(root, "lib/python${vmm}/site-packages/pipx/keep", "k", 420)?
+    std.sys.Fs.make_dir_all("${root}/var")?
+    lib
+}
+
+test "action bootstrap_cpython: linux layout, ensurepip, wheels, links and writable venv scripts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let lib = cpython_prefix(root, "python@3.13", "3.13.1", "3.13", false)?
+        let c = py_ctx(root, "python@3.13", "3.13.1", false)?
+        std.sys.Fs.make_dir_all(c.env.temp)?
+        assert why_of(outcome(c, "")) == ""
+        let keg = "${root}/Cellar/python@3.13/3.13.1"
+        let sp = "${root}/lib/python3.13/site-packages"
+        let calls = calls_of(root)?
+        assert calls.len() == 2
+        assert calls[0] == "${keg}/bin/python3.13 -Im ensurepip"
+        assert calls[1] == "${keg}/bin/python3.13 -Im pip install -v --no-deps --no-index --upgrade --isolated --target=${sp} ${root}/${lib}/ensurepip/_bundled/setuptools-1-py3-none-any.whl ${root}/${lib}/ensurepip/_bundled/pip-2-py3-none-any.whl ${keg}/libexec/wheel-3-py3-none-any.whl"
+        // The keg's site-packages is a link to the prefix's; the old packages are gone, the others stay.
+        assert link_of(root, "${lib}/site-packages")? == "../../../../../lib/python3.13/site-packages"
+        assert !std.sys.Fs.exists("${sp}/sitecustomize.pyc")? && std.sys.Fs.exists("${sp}/sitecustomize.py")?
+        assert !std.sys.Fs.exists("${sp}/setuptools-70.0.dist-info")? && !std.sys.Fs.exists("${sp}/setuptools/old.py")? && !std.sys.Fs.exists("${sp}/pip-24.0.dist-info")?
+        assert std.sys.Fs.exists("${sp}/wheel_extra/keep")? && std.sys.Fs.exists("${sp}/pipx/keep")?
+        // Scripts moved into the keg's bin; `pip` and `pip3` removed; `wheel` renamed.
+        assert !std.sys.Fs.exists("${sp}/bin")?
+        assert !std.sys.Fs.exists("${keg}/bin/pip")? && !std.sys.Fs.exists("${keg}/bin/pip3")? && !std.sys.Fs.exists("${keg}/bin/wheel")?
+        assert text_at(root, "Cellar/python@3.13/3.13.1/bin/pip3.13")? == "pip3.13\n"
+        assert text_at(root, "Cellar/python@3.13/3.13.1/bin/wheel3.13")? == "wheel\n"
+        assert link_of(root, "Cellar/python@3.13/3.13.1/libexec/bin/pip")? == "../../bin/pip3.13"
+        assert link_of(root, "Cellar/python@3.13/3.13.1/libexec/bin/pip3")? == "../../bin/pip3.13"
+        assert link_of(root, "Cellar/python@3.13/3.13.1/libexec/bin/wheel")? == "../../bin/wheel3.13"
+        assert link_of(root, "Cellar/python@3.13/3.13.1/libexec/bin/wheel3")? == "../../bin/wheel3.13"
+        assert link_of(root, "bin/wheel3.13")? == "../Cellar/python@3.13/3.13.1/bin/wheel3.13"
+        assert link_of(root, "bin/pip3.13")? == "../Cellar/python@3.13/3.13.1/bin/pip3.13"
+        assert std.sys.Fs.stat("${root}/${lib}/venv/scripts/common/activate")?.mode.to_u32() & 4095 == 420
+        assert std.sys.Fs.stat("${root}/${lib}/venv/scripts/posix/nested/Activate.ps1")?.mode.to_u32() & 4095 == 420
+        assert !std.sys.Fs.exists("${root}/${lib}/distutils/distutils.cfg")?
+    }
+}
+
+test "action bootstrap_cpython: macOS uses the framework layout" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let lib = cpython_prefix(root, "python@3.13", "3.13.1", "3.13", true)?
+        let c = py_ctx(root, "python@3.13", "3.13.1", true)?
+        std.sys.Fs.make_dir_all(c.env.temp)?
+        assert why_of(outcome(c, "")) == ""
+        assert lib.starts_with("Cellar/python@3.13/3.13.1/Frameworks/Python.framework/Versions/3.13/lib/python3.13")
+        assert link_of(root, "${lib}/site-packages")? == "../../../../../../../../../lib/python3.13/site-packages"
+        assert calls_of(root)?.len() == 2
+        assert std.sys.Fs.stat("${root}/${lib}/venv/scripts/common/activate")?.mode.to_u32() & 4095 == 420
+    }
+}
+
+test "action bootstrap_cpython: version 3.9 gets distutils.cfg and the Homebrew prefix in _framework_compat.py" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let lib = cpython_prefix(root, "python@3.9", "3.9.18", "3.9", false)?
+        let c = py_ctx(root, "python@3.9", "3.9.18", false)?
+        std.sys.Fs.make_dir_all(c.env.temp)?
+        assert why_of(outcome(c, "")) == ""
+        let cfg = text_at(root, "${lib}/distutils/distutils.cfg")?
+        assert cfg == "[install]\nprefix=${root}\n[build_ext]\ninclude_dirs=${root}/include:${root}/opt/openssl@3/include:${root}/opt/sqlite/include\nlibrary_dirs=${root}/lib:${root}/opt/openssl@3/lib:${root}/opt/sqlite/lib\n"
+        assert text_at(root, "lib/python3.9/site-packages/setuptools/_distutils/command/_framework_compat.py")? == "class X:\n    homebrew_prefix = '${root}'\n  homebrew_prefix  =  '${root}'\n"
+    }
+}
+
+test "action bootstrap_cpython: a wheel pattern that matches two paths stops the steps before pip install" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let lib = cpython_prefix(root, "python@3.13", "3.13.1", "3.13", false)?
+        put(root, "${lib}/ensurepip/_bundled/pip-9-py3-none-any.whl", "p", 420)?
+        let c = py_ctx(root, "python@3.13", "3.13.1", false)?
+        std.sys.Fs.make_dir_all(c.env.temp)?
+        let why = why_of(outcome(c, ""))
+        assert why.contains("exactly one path") && why.contains("pip-*-py3-none-any.whl")
+        assert calls_of(root)?.len() == 1
+    }
+}
+
+test "action bootstrap_cpython: a python that fails stops the steps and the error names it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        cpython_prefix(root, "python@3.13", "3.13.1", "3.13", false)?
+        put(root, "var/fail", "", 420)?
+        let c = py_ctx(root, "python@3.13", "3.13.1", false)?
+        std.sys.Fs.make_dir_all(c.env.temp)?
+        let why = why_of(outcome(c, ""))
+        assert why.contains("python3.13") && why.contains("exited with status 4")
+        assert calls_of(root)?.len() == 1
+        assert !std.sys.Fs.exists("${root}/bin/pip3.13")?
+    }
+}
+
+test "action bootstrap_cpython: a prefix directory that is a link out of the prefix is refused and nothing is written there" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        let outside = "${tmp.path()}/outside"
+        std.sys.Fs.make_dir_all(outside)?
+        cpython_prefix(root, "python@3.13", "3.13.1", "3.13", false)?
+        std.sys.Fs.remove_tree("${root}/lib")?
+        std.sys.Fs.symlink(outside, "${root}/lib")?
+        let c = py_ctx(root, "python@3.13", "3.13.1", false)?
+        std.sys.Fs.make_dir_all(c.env.temp)?
+        assert is_outside(match outcome(c, "") { .Err(e) => e, .Ok(_) => PostError.Failed { what: "it did not fail" } })
+        assert std.sys.Fs.list(outside)?.len() == 0
+        assert calls_of(root)?.len() == 0
+    }
+}
+
+fn fake_pypy(abi: str) -> str {
+    "#!/bin/sh\necho \"$$0 $$* @ $$(pwd)\" >> \"$$HOMEBREW_PREFIX/var/calls\"\ncase \"$$1\" in\n  -c) echo probe-noise; echo probe-err >&2; [ \"$$2\" = 'import _tkinter' ] && exit 1; exit 0;;\nesac\n[ -f \"$$HOMEBREW_PREFIX/var/failsetup\" ] && exit 5\nexit 0\n"
+}
+
+/// Make `out` a gzip tar of `members` below `from`, with the system tar.
+fn make_tar(out: str, from: str, members: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_of(out))?
+    let cmd = std.sys.command("/usr/bin/tar")
+    std.sys.arg(mut cmd, "-czf")
+    std.sys.arg(mut cmd, out)
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, from)
+    for m in members { std.sys.arg(mut cmd, m) }
+    let o = std.sys.Process.run_status(cmd)?
+    assert o.status == std.sys.Exit.Code { code: 0u8 }
+}
+
+fn pypy_prefix(root: str, name: str, version: str, abi: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let keg = "Cellar/${name}/${version}"
+    put(root, "${keg}/bin/pypy${abi}", fake_pypy(abi), 493)?
+    put(root, "src/setuptools/setuptools-1.0/setup.py", "s", 420)?
+    put(root, "src/pip/setup.py", "p", 420)?
+    put(root, "src/pip/README", "r", 420)?
+    make_tar("${root}/${keg}/libexec/post-install-resources/setuptools.tar.gz", "${root}/src/setuptools", ["setuptools-1.0"])?
+    make_tar("${root}/${keg}/libexec/post-install-resources/pip.tar.gz", "${root}/src/pip", ["setup.py", "README"])?
+    std.sys.Fs.make_dir_all("${root}/var")?
+    keg
+}
+
+test "action bootstrap_pypy: probes, directories, distutils.cfg, both archives installed from their directories, links" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let keg = pypy_prefix(root, "pypy3", "7.3.15", "3.10")?
+        let c = py_ctx(root, "pypy3", "7.3.15", false)?
+        let r = outcome(c, "3.10")
+        assert why_of(r) == ""
+        // The probes' output is not shown.
+        assert r.unwrap_or(["unreachable"]).len() == 0
+        let p = "${root}/${keg}/bin/pypy3.10"
+        let t = "${root}/tmp/post-tool"
+        let calls = calls_of(root)?
+        assert calls.len() == 7
+        assert calls[0] == "${p} -c import _sqlite3 @ ${t}"
+        assert calls[1] == "${p} -c import _curses @ ${t}"
+        assert calls[2] == "${p} -c import syslog @ ${t}"
+        assert calls[3] == "${p} -c import gdbm @ ${t}"
+        assert calls[4] == "${p} -c import _tkinter @ ${t}"
+        assert calls[5] == "${p} -s setup.py --no-user-cfg install --force --verbose @ ${t}/homebrew-pypy-setuptools/setuptools-1.0"
+        assert calls[6] == "${p} -s setup.py --no-user-cfg install --force --verbose @ ${t}/homebrew-pypy-pip"
+        assert !std.sys.Fs.exists("${t}/homebrew-pypy-setuptools")? && !std.sys.Fs.exists("${t}/homebrew-pypy-pip")?
+        assert std.sys.Fs.exists("${root}/lib/pypy3.10/site-packages/.keepme")?
+        assert link_of(root, "${keg}/libexec/lib/pypy3.10/site-packages")? == "../../../../../../lib/pypy3.10/site-packages"
+        assert text_at(root, "${keg}/libexec/lib/pypy3.10/distutils/distutils.cfg")? == "[install]\ninstall-scripts=${root}/share/pypy3.10\n"
+        assert std.sys.Fs.exists("${root}/share/pypy3.10")?
+        assert link_of(root, "${keg}/bin/pip_pypy3.10")? == "../../../../share/pypy3.10/pip3.10"
+        assert link_of(root, "${keg}/bin/pip_pypy3")? == "pip_pypy3.10"
+        assert link_of(root, "bin/pip_pypy3.10")? == "../${keg}/bin/pip_pypy3.10"
+        assert link_of(root, "bin/pip_pypy3")? == "../${keg}/bin/pip_pypy3"
+        assert !std.sys.Fs.exists("${root}/${keg}/libexec/bin")?
+    }
+}
+
+test "action bootstrap_pypy: a formula that is not pypy3 gets no pip_pypy3 link; 3.9 replaces a link in share with the pkgshare children and links libexec/bin" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let keg = pypy_prefix(root, "pypy", "7.3.15", "3.9")?
+        put(root, "${keg}/share/pypy/a", "a", 420)?
+        put(root, "${keg}/share/pypy/b", "b", 420)?
+        std.sys.Fs.make_dir_all("${root}/share")?
+        std.sys.Fs.symlink("${root}/${keg}/share/pypy", "${root}/share/pypy3.9")?
+        let c = py_ctx(root, "pypy", "7.3.15", false)?
+        assert why_of(outcome(c, "3.9")) == ""
+        assert !is_symlink("${root}/share/pypy3.9")? && is_dir("${root}/share/pypy3.9")?
+        assert link_of(root, "share/pypy3.9/a")? == "../../${keg}/share/pypy/a"
+        assert link_of(root, "share/pypy3.9/b")? == "../../${keg}/share/pypy/b"
+        assert link_of(root, "${keg}/libexec/bin")? == "../../../../share/pypy3.9"
+        assert link_of(root, "${keg}/bin/pip_pypy3.9")? == "../../../../share/pypy3.9/pip3.9"
+        assert link_of(root, "bin/pip_pypy3.9")? == "../${keg}/bin/pip_pypy3.9"
+        assert !is_symlink("${root}/${keg}/bin/pip_pypy3")? && !is_symlink("${root}/bin/pip_pypy3")?
+        // The pkgshare files are untouched: the link in share pointed at the directory, which is not written through.
+        assert text_at(root, "${keg}/share/pypy/a")? == "a"
+    }
+}
+
+test "action bootstrap_pypy: a setup.py that fails stops the steps, names the program and leaves no unpacked directory" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        pypy_prefix(root, "pypy3", "7.3.15", "3.10")?
+        put(root, "var/failsetup", "", 420)?
+        let c = py_ctx(root, "pypy3", "7.3.15", false)?
+        let why = why_of(outcome(c, "3.10"))
+        assert why.contains("pypy3.10") && why.contains("exited with status 5")
+        assert calls_of(root)?.len() == 6
+        assert !std.sys.Fs.exists("${root}/tmp/post-tool/homebrew-pypy-setuptools")?
+        assert !is_symlink("${root}/bin/pip_pypy3.10")?
+    }
+}
+
+test "action bootstrap_pypy: a missing archive and an archive tar cannot read are errors" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let keg = pypy_prefix(root, "pypy3", "7.3.15", "3.10")?
+        std.sys.Fs.remove("${root}/${keg}/libexec/post-install-resources/pip.tar.gz")?
+        let c = py_ctx(root, "pypy3", "7.3.15", false)?
+        let why = why_of(outcome(c, "3.10"))
+        assert why.contains("PyPy bootstrap archive is missing") && why.contains("pip.tar.gz")
+        put(root, "${keg}/libexec/post-install-resources/pip.tar.gz", "this is not a tar", 420)?
+        let bad = why_of(outcome(c, "3.10"))
+        assert bad.contains("/usr/bin/tar") && bad.contains("pip.tar.gz")
+        // Only the probes and setuptools ran; tar failed before pip.
+        assert calls_of(root)?.len() == 6 + 5 + 1
+    }
+}
+
+test "action bootstrap_pypy: a prefix directory that is a link out of the prefix is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        let outside = "${tmp.path()}/outside"
+        std.sys.Fs.make_dir_all(outside)?
+        pypy_prefix(root, "pypy3", "7.3.15", "3.10")?
+        std.sys.Fs.symlink(outside, "${root}/lib")?
+        let c = py_ctx(root, "pypy3", "7.3.15", false)?
+        assert is_outside(match outcome(c, "3.10") { .Err(e) => e, .Ok(_) => PostError.Failed { what: "it did not fail" } })
+        assert std.sys.Fs.list(outside)?.len() == 0
+    }
+}

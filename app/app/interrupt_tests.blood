@@ -22,7 +22,7 @@ fn interrupted_with(r: Result<InstallReport, UseError>) -> Option<(Vec<str>, u64
 
 test "interrupt: asked before the downloads, nothing is downloaded or installed, and the next run does it all" {
     let w = shop()?
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, FakePost(""), std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         provide { InterruptAfter(0) } {
             let r = try_install(["tool"])?
             assert interrupted_with(r) == .Some(([], 2))
@@ -42,7 +42,7 @@ test "interrupt: asked before the downloads, nothing is downloaded or installed,
 
 test "interrupt: asked between two kegs, the first is whole and linked, the second is not started, and the next run makes it" {
     let w = shop()?
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, FakePost(""), std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         // Three questions are answered no: the fetch of `lib`, the fetch of `tool`, the keg of `lib`.
         provide { InterruptAfter(3) } {
             let r = try_install(["tool"])?
@@ -65,7 +65,7 @@ test "interrupt: asked between two kegs, the first is whole and linked, the seco
 
 test "interrupt: asked after the last keg was started, the command finishes and reports success" {
     let w = shop()?
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, FakePost(""), std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         provide { InterruptAfter(4) } {
             let r = try_install(["tool"])?
             let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
@@ -77,18 +77,18 @@ test "interrupt: asked after the last keg was started, the command finishes and 
 test "interrupt: an upgrade stops between two formulae and the next run upgrades the rest" {
     let w = shop()?
     let n = registry_of([published("lib", "1.1", [], "LIB11")?, published("tool", "1.1", ["lib"], "TOOL11")?])
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, FakePost(""), std.sys.Clock.Test } {
         provide { FakeRegistry(w.0.clone(), w.1.clone()), decant.core.NoInterrupt } { let _ = try_install(["tool"])? }
         provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
             provide { InterruptAfter(1) } {
                 let h = host()?
-                let r: Result<Vec<str>, UseError> = try { .Ok(upgrade_formulae(PREFIX, h, [])?) } catch { e => .Err(e) }
+                let r: Result<Vec<str>, UseError> = try { .Ok(upgrade_formulae(PREFIX, h, [], true)?.0) } catch { e => .Err(e) }
                 assert match r { .Err(UseError.Interrupted { installed, left }) => installed == ["lib 1.0 -> 1.1"] && left == 1, _ => false }
                 assert read("bin/lib")? == "LIB11"
                 assert read("bin/tool")? == "TOOL1"
             }
             provide { decant.core.NoInterrupt } {
-                let rest = upgrade_formulae(PREFIX, host()?, [])?
+                let rest = upgrade_formulae(PREFIX, host()?, [], true)?.0
                 assert rest == ["tool 1.0 -> 1.1"]
                 assert read("bin/tool")? == "TOOL11"
             }

@@ -1,0 +1,60 @@
+namespace decant.post
+
+// `Dir.glob` as the steps use it: `*`, `?`, `[...]`, `{a,b}` and `**`. The pattern is already confined (it started
+// in the prefix, and has no `..`); the matches are listed from the file system and each one is checked again by
+// whoever acts on it (`confine`), because a link in the middle can lead out.
+
+/// The paths that match `pattern` (absolute). A pattern with no glob character is itself, existing or not, as
+/// Ruby's `Pathname.glob` does for a literal... no: `Pathname.glob` returns only what exists, and `Pathname#expand_path`
+/// of a literal is returned as is. `expand_literal` says which of the two the caller wants.
+pub fn expand_glob(pattern: str, existing_only: bool) -> Vec<str> needs { std.sys.Fs } fails { PostError } {
+    let out: Vec<str> = []
+    for alt in decant.core.expand_braces(pattern) {
+        if !decant.core.has_glob(alt) {
+            if !existing_only || present(alt)? { out.push(alt.clone()) }
+            continue
+        }
+        let segs: Vec<str> = []
+        for s in alt.split("/") { if s != "" { segs.push(s.clone()) } }
+        walk(if alt.byte(0) == 47u8 { "/" } else { "." }, segs, 0, mut out)?
+    }
+    out.sort()
+    // `{a,a}` or `**` reaching a place twice must not make a step act twice.
+    let seen: Set<str> = Set.new()
+    let unique: Vec<str> = []
+    for p in out { if seen.insert(p.clone()) { unique.push(p.clone()) } }
+    unique
+}
+
+/// `next` is the match of segment `at`: it is a result when it is the last segment, else the walk goes on below it.
+fn descend(next: str, segs: Vec<str>, at: u64, must_exist: bool, mut out: Vec<str>) needs { std.sys.Fs } fails { PostError } {
+    if at + 1 == segs.len() {
+        if !must_exist || present(next)? { out.push(next.clone()) }
+        return
+    }
+    if is_dir_follow(next)? { walk(next, segs, at + 1, mut out)? }
+}
+
+/// `**`: zero directories, then every directory below (links to directories are not entered, as in Ruby).
+fn walk_globstar(dir: str, segs: Vec<str>, at: u64, mut out: Vec<str>) needs { std.sys.Fs } fails { PostError } {
+    walk(dir, segs, at + 1, mut out)?
+    if !is_dir(dir)? { return }
+    for e in names_in(dir)? {
+        if e.kind == std.sys.FileKind.Dir && !(e.name.len() > 0 && e.name.byte(0) == 46u8) { walk(join(dir, e.name), segs, at, mut out)? }
+    }
+}
+
+fn walk(dir: str, segs: Vec<str>, at: u64, mut out: Vec<str>) needs { std.sys.Fs } fails { PostError } {
+    if out.len() > MAX_GLOB_MATCHES { fail PostError.Refused { what: "a glob with more than ${MAX_GLOB_MATCHES} matches" } }
+    if at == segs.len() { out.push(dir.clone()); return }
+    let seg = segs[at].clone()
+    if seg == "**" { walk_globstar(dir, segs, at, mut out)?; return }
+    if !decant.core.has_glob(seg) {
+        descend(join(dir, seg), segs, at, true, mut out)?
+        return
+    }
+    if !is_dir_follow(dir)? { return }
+    for e in names_in(dir)? {
+        if decant.core.glob_match(seg, e.name) { descend(join(dir, e.name), segs, at, false, mut out)? }
+    }
+}

@@ -1,0 +1,21 @@
+namespace decant.post
+
+// The live `PostRunner`: the composition root provides it with what only the root knows (the user, the environment variables
+// a program may inherit, the OS) and the use cases call it through `decant.core.PostRunner`.
+
+fn failure_text(f: PostFailure) -> str { "step ${f.index + 1} (${f.kind}): ${f.why.text()}" }
+
+pub layer PostLive(move user: str, move passthrough: Vec<(str, str)>, move arch: str, move macos: bool, move macos_version: str): decant.core.PostRunner needs { std.sys.Fs, std.sys.Process } {
+    fn run(prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome {
+        let work = "${prefix}/tmp/post-${name}"
+        let env = decant.core.StepEnv {
+            prefix: prefix.clone(), name: name.clone(), version: version.clone(), user: decant.core.plain_user(user), arch: arch.clone(),
+            macos, macos_version: macos_version.clone(), home: "${work}/home", temp: work,
+        }
+        let c = context(env, passthrough) catch { e => { return decant.core.PostOutcome.failed(e.text()) } }
+        let rep = run_steps(c, steps) catch { f => {
+            return decant.core.PostOutcome { ran: f.index, skipped: 0, notes: f.notes, failure: .Some(failure_text(f)) }
+        } }
+        decant.core.PostOutcome.ok(rep.ran, rep.skipped, rep.notes)
+    }
+}

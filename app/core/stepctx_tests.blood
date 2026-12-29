@@ -1,0 +1,100 @@
+namespace decant.core
+
+fn env_of(name: str, version: str) -> StepEnv {
+    StepEnv { prefix: "/tmp/dt", name: name.clone(), version: version.clone(), user: "sergio", arch: "x86_64", macos: false, macos_version: "", home: "/tmp/dt/tmp/home", temp: "/tmp/dt/tmp" }
+}
+
+fn spec(base: Base, path: str) -> PathSpec { PathSpec { base, path: path.clone(), formula: .None } }
+
+fn resolved(e: StepEnv, base: Base, path: str) -> str fails { PathError } { e.resolve(spec(base, path))? }
+
+test "stepctx: bases mean what Homebrew's formula methods mean: keg for prefix, bin, lib, share; the prefix for etc, var, opt" {
+    let e = env_of("openssl@3", "3.6.1")
+    assert resolved(e, Base.Prefix, "x")? == "/tmp/dt/Cellar/openssl@3/3.6.1/x"
+    assert resolved(e, Base.Bin, "openssl")? == "/tmp/dt/Cellar/openssl@3/3.6.1/bin/openssl"
+    assert resolved(e, Base.Libexec, "post-install")? == "/tmp/dt/Cellar/openssl@3/3.6.1/libexec/post-install"
+    assert resolved(e, Base.Pkgshare, "cacert.pem")? == "/tmp/dt/Cellar/openssl@3/3.6.1/share/openssl@3/cacert.pem"
+    assert resolved(e, Base.Etc, "nginx/nginx.conf")? == "/tmp/dt/etc/nginx/nginx.conf"
+    assert resolved(e, Base.Var, "www")? == "/tmp/dt/var/www"
+    assert resolved(e, Base.Pkgetc, "cert.pem")? == "/tmp/dt/etc/openssl@3/cert.pem"
+    assert resolved(e, Base.OptPrefix, "libexec/container")? == "/tmp/dt/opt/openssl@3/libexec/container"
+    assert resolved(e, Base.HomebrewPrefix, "share/icons/hicolor")? == "/tmp/dt/share/icons/hicolor"
+    assert resolved(e, Base.Frameworks, "Python.framework")? == "/tmp/dt/Cellar/openssl@3/3.6.1/Frameworks/Python.framework"
+    assert resolved(e, Base.Relative, "../x/y")? == "../x/y"
+}
+
+test "stepctx: tokens expand, an unknown one stays as it is, and the version parts are the digits Homebrew's Version gives" {
+    let e = env_of("python@3.13", "3.13.5_1")
+    assert e.expand("{{HOMEBREW_PREFIX}}/lib/python{{version.major_minor}}") == "/tmp/dt/lib/python3.13"
+    assert e.expand("{{version}}|{{version.major}}") == "3.13.5_1|3"
+    assert e.expand("{{HOMEBREW_CELLAR}}/{{formula_name}}") == "/tmp/dt/Cellar/python@3.13"
+    assert e.expand("nagios_user={{user}}") == "nagios_user=sergio"
+    assert e.expand("{{token}} {{ nope }} {{}} {{HOMEBREW_BREW_FILE}} {unclosed") == "{{token}} {{ nope }} {{}} {{HOMEBREW_BREW_FILE}} {unclosed"
+    assert e.expand("{{rack}}|{{pkgetc}}|{{zsh_completion}}") == "/tmp/dt/Cellar/python@3.13|/tmp/dt/etc/python@3.13|/tmp/dt/Cellar/python@3.13/3.13.5_1/share/zsh/site-functions"
+    assert env_of("x", "2").version_major_minor() == "2"
+    assert env_of("x", "").version_major() == ""
+}
+
+test "stepctx: a path that is not rooted, or climbs, or leaves the prefix, is refused where something is written" {
+    let e = env_of("tool", "1.0")
+    assert e.resolve(spec(Base.Absolute, "relative/x")).is_err()
+    assert e.resolve(spec(Base.Var, "/etc/passwd")).is_err()
+    assert e.resolve(spec(Base.Absolute, "{{var}}/../etc")).is_err()
+    assert e.resolve_inside(spec(Base.Absolute, "/etc/passwd")) == Result.Err(PathError.Outside { path: "/etc/passwd" })
+    assert e.resolve_inside(spec(Base.Absolute, "/tmp/dtx/y")) == Result.Err(PathError.Outside { path: "/tmp/dtx/y" })
+    assert e.resolve_inside(spec(Base.Absolute, "/tmp/dt/../etc")).is_err()
+    assert e.resolve_inside(spec(Base.Absolute, "/tmp/dt//var/./x"))? == "/tmp/dt/var/x"
+    assert e.resolve_inside(spec(Base.Absolute, "/tmp/dt"))? == "/tmp/dt"
+    // The other formula of formula_pkgetc comes from the step, and its name was validated.
+    assert e.resolve(spec(Base.FormulaPkgetc, "x")) == Result.Err(PathError.NoFormula)
+    let other = PathSpec { base: Base.FormulaOptPrefix, path: "bin/glib-compile-schemas", formula: .Some(ValidName.parse("glib")?) }
+    assert e.resolve(other)? == "/tmp/dt/opt/glib/bin/glib-compile-schemas"
+}
+
+test "stepctx: a user name that is not a plain word cannot become part of a path or a config line" {
+    assert plain_user("sergio") == "sergio"
+    assert plain_user("svc-build_1.x") == "svc-build_1.x"
+    assert plain_user("") == "nobody"
+    assert plain_user("..") == "nobody"
+    assert plain_user("a/b") == "nobody"
+    assert plain_user("a b") == "nobody"
+    assert plain_user("x\ny") == "nobody"
+}
+
+test "stepctx: brace alternatives expand, nested and with a slash inside; an unclosed brace is text" {
+    assert expand_braces("/etc/{my.cnf,mysql/my.cnf}") == ["/etc/my.cnf", "/etc/mysql/my.cnf"]
+    assert expand_braces("a{b,c{d,e}}f") == ["abf", "acdf", "acef"]
+    assert expand_braces("man{1,5,7}/x").len() == 3
+    assert expand_braces("plain") == ["plain"]
+    assert expand_braces("a{b") == ["a{b"]
+    assert expand_braces("{a,}") == ["a", ""]
+}
+
+test "stepctx: one segment against a pattern: stars, question marks, classes, and dotfiles that need a dot" {
+    assert glob_match("*.cache-*", "x.cache-9")
+    assert !glob_match("*.cache-*", "x.cache")
+    assert glob_match("wheel-*-py3-none-any.whl", "wheel-0.45.1-py3-none-any.whl")
+    assert glob_match("a?c", "abc") && !glob_match("a?c", "ac")
+    assert glob_match("[a-c]x", "bx") && !glob_match("[a-c]x", "dx")
+    assert glob_match("[!a-c]x", "dx") && !glob_match("[!a-c]x", "ax")
+    assert glob_match("[^a]x", "bx")
+    assert !glob_match("*", ".hidden")
+    assert glob_match(".*", ".hidden")
+    assert glob_match("*", "plain")
+    assert glob_match("", "") && !glob_match("", "a")
+    assert glob_match("a*b*c", "aXXbYYc") && !glob_match("a*b*c", "aXXbYY")
+    assert glob_match("[", "[")
+}
+
+test "stepctx: chmod: octal sets, symbolic changes only what it names" {
+    assert apply_mode(ModeSpec { text: "0755" }, 420, false) == 493
+    assert apply_mode(ModeSpec { text: "0700" }, 511, false) == 448
+    assert apply_mode(ModeSpec { text: "u+w" }, 292, false) == 420
+    assert apply_mode(ModeSpec { text: "g+w" }, 420, false) == 436
+    assert apply_mode(ModeSpec { text: "a-x" }, 493, false) == 420
+    assert apply_mode(ModeSpec { text: "u=rx" }, 511, false) == 383
+    assert apply_mode(ModeSpec { text: "u+w,g+w" }, 292, false) == 436
+    assert apply_mode(ModeSpec { text: "+X" }, 420, true) == 493
+    assert apply_mode(ModeSpec { text: "+X" }, 420, false) == 420
+    assert apply_mode(ModeSpec { text: "+X" }, 484, false) == 493
+}

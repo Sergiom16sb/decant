@@ -100,3 +100,27 @@ test "doctor: temporaries from an interrupted step are removed, an unknown keg d
         assert target_of("bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"
     }
 }
+
+test "doctor: the links a keg's post-install steps made are put in the ledger as the keg's, once, and then they are not orphans and uninstall removes them" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        let kegs = decant.db.kegs_named(mut db, nm("hello")?)?
+        let keg = kegs[0].clone()
+        let before = decant.db.links_of(mut db, keg.id)?.len()
+        std.sys.Fs.make_dir_all("${PREFIX}/lib/hello-2")?
+        std.sys.Fs.symlink("../Cellar/hello/2.12.3/bin/hello", "${PREFIX}/bin/hello-2")?
+        std.sys.Fs.symlink("${PREFIX}/Cellar/hello/2.12.3/bin/hello", "${PREFIX}/lib/hello-2/abs")?
+        std.sys.Fs.symlink("../../Cellar/other/1.0/bin/x", "${PREFIX}/lib/hello-2/not-mine")?
+        std.sys.Fs.symlink("/usr/bin/true", "${PREFIX}/bin/users-own")?
+        assert adopt_links(mut db, PREFIX, keg)? == 2
+        assert decant.db.links_of(mut db, keg.id)?.len() == before + 2
+        assert adopt_links(mut db, PREFIX, keg)? == 0
+        assert findings(mut db)? == [Finding.OrphanLink { path: "lib/hello-2/not-mine", target: "../../Cellar/other/1.0/bin/x" }]
+        uninstall_keg(mut db, PREFIX, keg, false)?
+        assert !exists("bin/hello-2")?
+        assert !exists("lib/hello-2/abs")?
+        assert exists("bin/users-own")?
+    }
+}

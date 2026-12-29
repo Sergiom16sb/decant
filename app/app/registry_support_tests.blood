@@ -55,17 +55,16 @@ fn bottle_bytes(name: str, version: str, content: str) -> Vec<u8> fails { tar.Er
 fn sha_hex(bytes: Vec<u8>) -> str { std.enc.hex_32(std.crypto.sha256(bytes.view_of())) }
 
 /// The formula JSON Homebrew would serve, for a bottle whose bytes hash to `sha`.
-fn formula_text(name: str, version: str, deps: Vec<str>, sha: str, cellar: str) -> str { formula_text_with(name, version, deps, sha, cellar, Odd { keg_only: false, post_install: false }) }
+fn formula_text(name: str, version: str, deps: Vec<str>, sha: str, cellar: str) -> str { formula_text_with(name, version, deps, sha, cellar, Odd { keg_only: false, post_install: false, steps: "" }) }
 
-@derive(Copy)
-struct Odd { keg_only: bool, post_install: bool }
+struct Odd { keg_only: bool, post_install: bool, steps: str }
 
 fn formula_text_with(name: str, version: str, deps: Vec<str>, sha: str, cellar: str, odd: Odd) -> str {
     let ds: Vec<str> = []
     for d in deps { ds.push("\"${d}\"") }
     let j: Vec<str> = []
     j.push("{\"name\":\"${name}\",\"versions\":{\"stable\":\"${version}\"},\"revision\":0,")
-    j.push("\"dependencies\":[${std.text.join(ds, ",")}],\"keg_only\":${odd.keg_only},\"post_install_defined\":${odd.post_install},")
+    j.push("\"dependencies\":[${std.text.join(ds, ",")}],\"keg_only\":${odd.keg_only},\"post_install_defined\":${odd.post_install},${if odd.steps.len() > 0 { "\"post_install_steps\":${odd.steps}," } else { "" }}")
     j.push("\"bottle\":{\"stable\":{\"files\":{\"x86_64_linux\":{\"cellar\":\"${cellar}\",")
     j.push("\"url\":\"https://ghcr.io/v2/homebrew/core/${name}/blobs/sha256:${sha}\",\"sha256\":\"${sha}\"}}}}}")
     std.text.join(j, "")
@@ -114,4 +113,18 @@ pub layer DownRegistry: decant.core.Registry {
 fn fake_loader() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/lib64")?
     std.sys.Fs.write("/lib64/ld-linux-x86-64.so.2", std.bytes.of_str("loader"))?
+}
+
+/// A post-install runner that does not start anything: every formula's steps "run" and leave one note naming the keg, except the formula
+/// `fail_on`, whose steps stop after one with `boom`.
+pub layer FakePost(move fail_on: str): decant.core.PostRunner {
+    fn run(prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome {
+        if name == fail_on { return decant.core.PostOutcome { ran: 1, skipped: 0, notes: ["partial ${name}"], failure: .Some("boom") } }
+        decant.core.PostOutcome.ok(steps.len(), 0, ["ran ${name} ${version}"])
+    }
+}
+
+/// A bottle that also carries `.bottle/etc/<file>` with `text`, as Homebrew's bottles do for the configuration of a formula.
+fn bottle_bytes_with_etc(name: str, version: str, content: str, file: str, text: str) -> Vec<u8> fails { tar.Error } {
+    std.compress.gzip.compress(tarball([tar_dir(name), tar_dir("${name}/${version}"), tar_dir("${name}/${version}/bin"), tar_file("${name}/${version}/bin/${name}", content), tar_dir("${name}/${version}/.bottle"), tar_dir("${name}/${version}/.bottle/etc"), tar_file("${name}/${version}/.bottle/etc/${file}", text)])?.view_of())
 }

@@ -1,0 +1,197 @@
+namespace decant.post
+
+// Programs, against a real prefix with small shell scripts as the formula's own tools (`#!/bin/sh` is on every host
+// decant runs on). What is asserted is what the script saw: its arguments, its environment, its directory, its
+// input, and what it could not reach.
+
+const RECORD: str = "#!/bin/sh\n{ echo \"args=$$*\"; echo \"home=$$HOME\"; echo \"path=$$PATH\"; echo \"pwd=$$(pwd)\"; echo \"user=$$USER\"; echo \"lang=$$LANG\"; echo \"secret=$$SECRET_TOKEN\"; echo \"extra=$$EXTRA\"; env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } > \"$$HOMEBREW_PREFIX/var/record.txt\"\n"
+
+fn lines_of(text: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for l in text.lines() {
+        let i = l.find("=") catch { std.NotFound { .. } => { continue } }
+        m.insert(l[0..i].clone(), l[i + 1..l.len()].clone())
+    }
+    m
+}
+
+test "exec: a program of the formula runs with the arguments, the environment and the directory decant makes, and not with the user's" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/libexec/post-install", RECORD, 493)?
+        std.sys.Fs.make_dir_all("${root}/var")?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[{"type":"run","command":{"base":"libexec","path":"post-install"},"args":["{{pkgshare}}/cacert.pem","{{pkgetc}}/cert.pem"],"env":{"EXTRA":"{{name}}-{{version}}"}}]"#)?
+        assert verdict(r) == ""
+        let seen = lines_of(text_at(root, "var/record.txt")?)
+        assert seen.get("args")? == "${root}/Cellar/tool/1.0/share/tool/cacert.pem ${root}/etc/tool/cert.pem"
+        assert seen.get("home")? == "${root}/tmp/post-tool/home"
+        assert seen.get("path")? == "${root}/bin:${root}/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+        assert seen.get("pwd")? == "${root}/tmp/post-tool"
+        assert seen.get("user")? == "tester"
+        assert seen.get("lang")? == "C.UTF-8"
+        assert seen.get("secret")? == ""
+        assert seen.get("extra")? == "tool-1.0"
+        let names = text_at(root, "var/record.txt")?
+        assert !names.contains("SECRET_TOKEN")
+        assert !names.contains("SSH_AUTH_SOCK") && !names.contains("GITHUB_TOKEN") && !names.contains("HOMEBREW_NO_AUTO_UPDATE")
+        // The work directory is gone when the steps are done.
+        assert !std.sys.Fs.exists("${root}/tmp/post-tool")?
+    }
+}
+
+test "exec: a program outside the prefix, a bare name, a link out of the prefix, a directory and a file that is not executable are all refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = "${tmp.path()}/prefix"
+        std.sys.Fs.make_dir_all("${root}/var")?
+        put(tmp.path(), "evil/tool", "#!/bin/sh\necho owned > \"$$HOMEBREW_PREFIX/var/owned\"\n", 493)?
+        put(root, "Cellar/tool/1.0/libexec/plain", "#!/bin/sh\ntrue\n", 420)?
+        std.sys.Fs.make_dir_all("${root}/Cellar/tool/1.0/libexec/adir")?
+        std.sys.Fs.symlink("${tmp.path()}/evil/tool", "${root}/Cellar/tool/1.0/libexec/looks-fine")?
+        let c = ctx_for(root)?
+        let cases: Vec<(str, str)> = [
+            ("\"command\":{\"path\":\"/bin/sh\"},\"args\":[\"-c\",\"echo owned > ${root}/var/owned\"]", "is outside the prefix"),
+            ("\"command\":{\"path\":\"${tmp.path()}/evil/tool\"}", "is outside the prefix"),
+            ("\"command\":{\"path\":\"sh\"},\"args\":[\"-c\",\"true\"]", "is not absolute"),
+            ("\"command\":{\"base\":\"libexec\",\"path\":\"looks-fine\"}", "is outside the prefix"),
+            ("\"command\":{\"base\":\"libexec\",\"path\":\"plain\"}", "is not executable"),
+            ("\"command\":{\"base\":\"libexec\",\"path\":\"adir\"}", "is not a file"),
+            ("\"command\":{\"base\":\"libexec\",\"path\":\"missing\"}", "is not there"),
+        ]
+        for case in cases {
+            let r = run_json(c, "[{\"type\":\"run\",${case.0}}]")?
+            let why = verdict(r)
+            assert why.starts_with("step 0 (run):") && why.contains(case.1)
+        }
+        assert !std.sys.Fs.exists("${root}/var/owned")?
+    }
+}
+
+test "exec: a program that fails stops the steps and the failure carries the end of what it said; allow_failure and a time limit" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/libexec/boom", "#!/bin/sh\necho out-line\necho err-line >&2\nexit 3\n", 493)?
+        put(root, "Cellar/tool/1.0/libexec/slow", "#!/bin/sh\nsleep 20\n", 493)?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[{"type":"touch","path":{"base":"var","path":"before"}},{"type":"run","command":{"base":"libexec","path":"boom"}},{"type":"touch","path":{"base":"var","path":"after"}}]"#)?
+        let why = verdict(r)
+        assert why.starts_with("step 1 (run):")
+        assert why.contains("exited with status 3") && why.contains("out-line") && why.contains("err-line")
+        assert std.sys.Fs.exists("${root}/var/before")?
+        assert !std.sys.Fs.exists("${root}/var/after")?
+        let tolerated = run_json(c, r#"[{"type":"run","command":{"base":"libexec","path":"boom"},"allow_failure":true,"print_stdout":true,"suppress_stderr":true},{"type":"touch","path":{"base":"var","path":"after"}}]"#)?
+        assert verdict(tolerated) == ""
+        assert tolerated.unwrap_or(PostReport { ran: 0, skipped: 0, notes: [] }).notes == ["tool: out-line"]
+        assert std.sys.Fs.exists("${root}/var/after")?
+        let quick = Ctx { env: c.env.clone(), real_prefix: c.real_prefix.clone(), passthrough: c.passthrough.clone(), seconds: 1 }
+        let late = run_json(quick, r#"[{"type":"run","command":{"base":"libexec","path":"slow"}}]"#)?
+        assert verdict(late).contains("did not finish in")
+    }
+}
+
+test "exec: stdin_path feeds the program, stdout_path keeps what it printed, chdir sets its directory" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/bin/shout", "#!/bin/sh\ntr a-z A-Z\npwd >&2\n", 493)?
+        put(root, "var/words", "hello\nworld\n", 420)?
+        std.sys.Fs.make_dir_all("${root}/Cellar/tool/1.0/libexec/jpm")?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[{"type":"run","command":{"base":"bin","path":"shout"},"stdin_path":{"base":"var","path":"words"},"stdout_path":{"base":"var","path":"out/loud"},"chdir":{"base":"libexec","path":"jpm"}}]"#)?
+        assert verdict(r) == ""
+        assert text_at(root, "var/out/loud")? == "HELLO\nWORLD\n"
+        assert r.unwrap_or(PostReport { ran: 0, skipped: 0, notes: [] }).notes == ["tool: ${root}/Cellar/tool/1.0/libexec/jpm"]
+    }
+}
+
+test "exec: a program of the keg cannot change the store entry through a hard link: the keg is made private first" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "store/abc/tool/1.0/lib/cache.db", "v1", 420)?
+        put(root, "store/abc/tool/1.0/libexec/post-install", "#!/bin/sh\necho v2 > \"$$HOMEBREW_PREFIX/Cellar/tool/1.0/lib/cache.db\"\n", 493)?
+        std.sys.Fs.make_dir_all("${root}/Cellar/tool/1.0/lib")?
+        std.sys.Fs.make_dir_all("${root}/Cellar/tool/1.0/libexec")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("${root}/store/abc/tool/1.0/lib/cache.db"), std.path.OsPath.from_str("${root}/Cellar/tool/1.0/lib/cache.db"))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("${root}/store/abc/tool/1.0/libexec/post-install"), std.path.OsPath.from_str("${root}/Cellar/tool/1.0/libexec/post-install"))?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[{"type":"run","command":{"base":"libexec","path":"post-install"}}]"#)?
+        assert verdict(r) == ""
+        assert text_at(root, "Cellar/tool/1.0/lib/cache.db")? == "v2\n"
+        assert text_at(root, "store/abc/tool/1.0/lib/cache.db")? == "v1"
+        assert std.sys.Fs.stat("${root}/Cellar/tool/1.0/libexec/post-install")?.mode.to_u32() & 73 == 73
+    }
+}
+
+test "exec: the tools of other formulae are run from opt: gtk4 before gtk+3, glib for schemas; a missing tool is an error that names the formula" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let note = "#!/bin/sh\necho \"$$0 $$*\" >> \"$$HOMEBREW_PREFIX/var/calls\"\n"
+        put(root, "Cellar/glib/2.0/bin/glib-compile-schemas", note, 493)?
+        put(root, "Cellar/gtk+3/3.0/bin/gtk3-update-icon-cache", note, 493)?
+        std.sys.Fs.make_dir_all("${root}/opt")?
+        std.sys.Fs.symlink("../Cellar/glib/2.0", "${root}/opt/glib")?
+        std.sys.Fs.symlink("../Cellar/gtk+3/3.0", "${root}/opt/gtk+3")?
+        std.sys.Fs.make_dir_all("${root}/var")?
+        std.sys.Fs.make_dir_all("${root}/share/glib-2.0/schemas")?
+        std.sys.Fs.make_dir_all("${root}/share/icons/hicolor")?
+        let c = ctx_for(root)?
+        let r = run_json(c, r#"[
+            {"type":"compile_gsettings_schemas","path":{"base":"homebrew_prefix","path":"share/glib-2.0/schemas"}},
+            {"type":"gtk_update_icon_cache","path":{"base":"homebrew_prefix","path":"share/icons/hicolor"}}
+        ]"#)?
+        assert verdict(r) == ""
+        assert text_at(root, "var/calls")? == "${root}/opt/glib/bin/glib-compile-schemas ${root}/share/glib-2.0/schemas\n${root}/opt/gtk+3/bin/gtk3-update-icon-cache -q -t -f ${root}/share/icons/hicolor\n"
+        // With gtk4 installed the gtk4 tool is the one that runs.
+        put(root, "Cellar/gtk4/4.0/bin/gtk4-update-icon-cache", note, 493)?
+        std.sys.Fs.symlink("../Cellar/gtk4/4.0", "${root}/opt/gtk4")?
+        let four = run_json(c, r#"[{"type":"gtk_update_icon_cache","path":{"base":"homebrew_prefix","path":"share/icons/hicolor"}}]"#)?
+        assert verdict(four) == ""
+        assert text_at(root, "var/calls")?.contains("opt/gtk4/bin/gtk4-update-icon-cache -q -t -f")
+        let missing = run_json(c, r#"[{"type":"update_mime_database","path":{"base":"homebrew_prefix","path":"share/mime"}}]"#)?
+        assert verdict(missing).contains("shared-mime-info is missing the program update-mime-database")
+    }
+}
+
+test "exec: init_data_dir runs the initialiser once: not when the marker is there" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "Cellar/tool/1.0/bin/initdb", "#!/bin/sh\necho \"$$*\" >> \"$$HOMEBREW_PREFIX/var/initdb.log\"\nmkdir -p \"$$4\" && echo 17 > \"$$4/PG_VERSION\"\n", 493)?
+        std.sys.Fs.make_dir_all("${root}/var")?
+        let c = ctx_for(root)?
+        let step = r#"[{"type":"init_data_dir","path":{"base":"var","path":"postgres"},"using":"postgresql_initdb"}]"#
+        assert verdict(run_json(c, step)?) == ""
+        assert verdict(run_json(c, step)?) == ""
+        assert text_at(root, "var/initdb.log")? == "--locale=en_US.UTF-8 -E UTF-8 ${root}/var/postgres\n"
+        assert text_at(root, "var/postgres/PG_VERSION")? == "17\n"
+    }
+}
+
+test "exec: change_dylib_id and terminate_process refuse programs that are not on the short list, and a system tool that is not there is a failed attempt" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let c = ctx_for(root)?
+        let refused = try { let _ = run_system(c, "/bin/sh", ["-c", "true"], root)?; false } catch { e => { match e { PostError.Refused { .. } => true, _ => false } } }
+        assert refused
+        // A name for killall that cannot match anything: the step ends without an error unless it must succeed.
+        let quiet = run_json(c, r#"[{"type":"terminate_process","name":"decant-no-such-process-zzz","attempts":2,"failure_message":"{{name}} was not running"}]"#)?
+        assert verdict(quiet) == ""
+        assert quiet.unwrap_or(PostReport { ran: 0, skipped: 0, notes: [] }).notes == ["Warning: tool was not running"]
+        let must = run_json(c, r#"[{"type":"terminate_process","name":"decant-no-such-process-zzz","must_succeed":true}]"#)?
+        assert !must.is_ok()
+    }
+}

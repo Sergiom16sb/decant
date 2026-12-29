@@ -5,9 +5,10 @@ namespace decant.cli
 
 @derive(Eq, Show)
 pub enum Cmd {
-    Install { names: Vec<str>, dry_run: bool },
+    Install { names: Vec<str>, dry_run: bool, post: bool },
     Uninstall { names: Vec<str>, force: bool },
-    Upgrade { names: Vec<str> },
+    Upgrade { names: Vec<str>, post: bool },
+    Postinstall { names: Vec<str> },
     Rollback { name: str },
     List,
     Doctor { fix: bool },
@@ -80,16 +81,21 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
     let found: Vec<str> = []
     match word {
         "install" => {
-            let names = split_flags(tail, ["--dry-run"], mut found)?
+            let names = split_flags(tail, ["--dry-run", "--no-post-install"], mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "install" }) }
-            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run") })
+            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run"), post: !has(found, "--no-post-install") })
         },
         "uninstall" => {
             let names = split_flags(tail, ["--force"], mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "uninstall" }) }
             .Ok(Cmd.Uninstall { names, force: has(found, "--force") })
         },
-        "upgrade" => { let names = split_flags(tail, [], mut found)?; .Ok(Cmd.Upgrade { names }) },
+        "upgrade" => { let names = split_flags(tail, ["--no-post-install"], mut found)?; .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install") }) },
+        "postinstall" => {
+            let names = split_flags(tail, [], mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "postinstall" }) }
+            .Ok(Cmd.Postinstall { names })
+        },
         "rollback" => {
             let names = split_flags(tail, [], mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "rollback" }) }

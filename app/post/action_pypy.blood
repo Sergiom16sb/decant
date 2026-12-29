@@ -1,0 +1,70 @@
+namespace decant.post
+
+// `bootstrap_pypy`: `Homebrew::InstallSteps::FormulaActions#run_bootstrap_pypy`.
+
+struct PypyPackage { name: str, pypy: str, package: str, archive: str }
+
+fn unpack_and_install(c: Ctx, p: PypyPackage, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let name = p.name
+    let pypy = p.pypy
+    let package = p.package
+    let archive = p.archive
+    if !exists_follow(archive)? || is_dir_follow(archive)? { fail failed("PyPy bootstrap archive is missing: ${decant.core.printable(archive)}") }
+    let dir = "${c.env.temp}/homebrew-pypy-${package}"
+    remove_path(c, dir, true)?
+    mkdir_p(c, dir)?
+    try {
+        let tar = run_system(c, "/usr/bin/tar", ["-xzf", archive.clone(), "-C", dir.clone()], c.env.temp)?
+        if !tar.ok { fail tar.failure("/usr/bin/tar ${decant.core.printable(archive)}") }
+        let kids = names_in(dir)?
+        let source = if kids.len() == 1 && kids[0].kind == std.sys.FileKind.Dir { join(dir, kids[0].name) } else { dir.clone() }
+        let ran = run_in_prefix(c, pypy, ["-s", "setup.py", "--no-user-cfg", "install", "--force", "--verbose"], source, [], .None)?
+        for l in ran.shown(name, Echo.Both) { notes.push(l.clone()) }
+        if !ran.ok { fail ran.failure("${decant.core.printable(pypy)}") }
+    } catch { e => {
+        remove_path(c, dir, true)?
+        fail e
+    } }
+    remove_path(c, dir, true)?
+}
+
+pub fn bootstrap_pypy(c: Ctx, name: str, abi: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let prefix = c.env.prefix.clone()
+    let keg = c.env.keg()
+    let bin = "${keg}/bin"
+    let libexec = "${keg}/libexec"
+    let pypy = "${bin}/pypy${abi}"
+    mkdir_p(c, c.env.temp)?
+    for module in ["_sqlite3", "_curses", "syslog", "gdbm", "_tkinter"] {
+        // Probes: they may fail, and say nothing.
+        let _ = run_in_prefix(c, pypy, ["-c", "import ${module}"], c.env.temp, [], .None)?
+    }
+    let site_packages = "${prefix}/lib/pypy${abi}/site-packages"
+    let libexec_site_packages = "${libexec}/lib/pypy${abi}/site-packages"
+    let scripts_folder = "${prefix}/share/pypy${abi}"
+    mkdir_p(c, site_packages)?
+    do_touch(c, abs_spec("${site_packages}/.keepme"))?
+    remove_path(c, libexec_site_packages, true)?
+    install_link(c, parent_of(libexec_site_packages), site_packages, "site-packages")?
+    if abi == "3.9" {
+        if is_symlink(scripts_folder)? {
+            remove_path(c, scripts_folder, false)?
+            for e in names_in("${keg}/share/${name}")? { install_link(c, scripts_folder, "${keg}/share/${name}/${e.name}", e.name)? }
+        }
+        if !exists_follow("${libexec}/bin")? { install_link(c, libexec, scripts_folder, "bin")? }
+    }
+    mkdir_p(c, scripts_folder)?
+    let cfg = "${parent_of(libexec_site_packages)}/distutils/distutils.cfg"
+    mkdir_p(c, parent_of(cfg))?
+    let mode: u32 = if exists_follow(cfg)? { mode_of(cfg)? } else { 420 }
+    rewrite_file(c, cfg, std.bytes.of_str("[install]\ninstall-scripts=${scripts_folder}\n").view_of(), mode)?
+    for package in ["setuptools", "pip"] {
+        unpack_and_install(c, PypyPackage { name: name.clone(), pypy: pypy.clone(), package: package.clone(), archive: "${libexec}/post-install-resources/${package}.tar.gz" }, mut notes)?
+    }
+    install_link(c, bin, "${scripts_folder}/pip${abi}", "pip_pypy${abi}")?
+    install_link(c, "${prefix}/bin", "${bin}/pip_pypy${abi}", "pip_pypy${abi}")?
+    if name == "pypy3" {
+        install_link_text(c, bin, "pip_pypy${abi}", "pip_pypy3")?
+        install_link(c, "${prefix}/bin", "${bin}/pip_pypy3", "pip_pypy3")?
+    }
+}

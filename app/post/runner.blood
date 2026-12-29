@@ -1,0 +1,105 @@
+namespace decant.post
+
+// Run the steps of one formula, in order, as Homebrew's `Runner#run` does: a step whose guards do not hold is
+// skipped, the first step that fails stops the rest (Homebrew then says `The post-install step did not complete
+// successfully` and exits non-zero; so do we, and `decant postinstall NAME` runs them again).
+
+/// The answer of a guard, given once per block (Homebrew caches by the guard's spec, id included), so that the
+/// steps of one `unless_path_exists { }` block all run even after the first of them made the path.
+fn guard_holds(c: Ctx, g: decant.core.Guard, mut cache: Map<str, bool>) -> bool needs { std.sys.Fs } fails { PostError } {
+    match g {
+        .OnMacos => c.macos(),
+        .OnLinux => !c.macos(),
+        .IfExists { spec, id } => { guard_exists(c, spec, id, "if", mut cache)? },
+        .UnlessExists { spec, id } => { !guard_exists(c, spec, id, "unless", mut cache)? },
+    }
+}
+
+fn guard_exists(c: Ctx, spec: decant.core.PathSpec, id: str, tag: str, mut cache: Map<str, bool>) -> bool needs { std.sys.Fs } fails { PostError } {
+    let pattern = c.at_any(spec)?
+    let key = "${id}|${pattern}"
+    match cache.lookup(key.clone()) { .Some(b) => { return b }, .None => {} }
+    let found = false
+    for p in expand_glob(pattern, true)? { if exists_follow(p)? { found = true } }
+    cache.insert(key, found)
+    found
+}
+
+/// Does this action start a program that may write inside the keg?
+fn runs_programs(a: decant.core.Action) -> bool {
+    match a {
+        .Run { .. } | .InitDataDir { .. } | .ConfigureGccRuntime | .ConfigureGlibcRuntime | .ConfigurePhp | .BootstrapCpython | .BootstrapPypy { .. } => true,
+        _ => false,
+    }
+}
+
+fn run_action(c: Ctx, name: str, a: decant.core.Action, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    match a {
+        .Mkdir { path } => { do_mkdir(c, path)? },
+        .MkdirP { path } => { do_mkdir_p(c, path)? },
+        .Touch { path } => { do_touch(c, path)? },
+        .Move { source, target, overwrite, force, source_glob } => { do_move(c, source, target, overwrite, force, source_glob)? },
+        .MoveChildren { source, target } => { do_move_children(c, source, target)? },
+        .Copy { source, target, recursive, overwrite, source_glob } => { do_copy(c, source, target, recursive, overwrite, source_glob)? },
+        .Remove { paths, recursive, symlink_target_contains, content_contains } => { do_remove(c, paths, recursive, symlink_target_contains, content_contains)? },
+        .Inreplace { path, before, after, regexp, regexp_options, first_only, audit } => { do_inreplace(c, path, before, after, regexp, regexp_options, first_only, audit)? },
+        .LinkDir { source, target } => { do_link_dir(c, source, target)? },
+        .LinkChildren { source, target, prefix, suffix } => { do_link_children(c, source, target, prefix, suffix)? },
+        .Symlink { source, target, force, source_glob } => { do_symlink(c, source, target, force, source_glob)? },
+        .Write { path, content, overwrite } => { do_write(c, path, content, overwrite)? },
+        .InitDataDir { path, using, locale } => { do_init_data_dir(c, name, path, using, locale, mut notes)? },
+        .SetPermissions { paths, mode, non_recursive } => { do_set_permissions(c, paths, mode, non_recursive)? },
+        .Run { command, args, env, chdir, stdin_path, stdout_path, allow_failure, print_stdout, suppress_stderr } => {
+            do_run(c, name, command, args, env, chdir, stdin_path, stdout_path, allow_failure, print_stdout, suppress_stderr, mut notes)?
+        },
+        .TerminateProcess { name: target, full, attempts, must_succeed, notices, failure_message } => { do_terminate(c, name, target, full, attempts, must_succeed, notices, failure_message, mut notes)? },
+        .ChangeDylibId { source, id, resolve_source } => { do_change_dylib_id(c, name, source, id, resolve_source)? },
+        .Warn { message } => { notes.push("Warning: ${decant.core.printable(c.env.expand(message))}") },
+        .ConfigureGccRuntime => { configure_gcc_runtime(c, name, mut notes)? },
+        .InstallGzippedExecutable { source, target } => { do_install_gzipped(c, source, target)? },
+        .ConfigureGlibcRuntime => { configure_glibc_runtime(c, name, mut notes)? },
+        .ConfigureClangSystem => { configure_clang_system(c)? },
+        .ConfigurePhp => { configure_php(c, name, mut notes)? },
+        .BootstrapCpython => { bootstrap_cpython(c, name, mut notes)? },
+        .BootstrapPypy { abi_version } => { bootstrap_pypy(c, name, abi_version, mut notes)? },
+        .CompileGsettingsSchemas { path } => { run_formula_tool(c, name, "glib", "glib-compile-schemas", [c.at(path)?], mut notes)? },
+        .GioQuerymodules { path } => { run_formula_tool(c, name, "glib", "gio-querymodules", [c.at(path)?], mut notes)? },
+        .GdkPixbufQueryLoaders => { run_formula_tool(c, name, "gdk-pixbuf", "gdk-pixbuf-query-loaders", ["--update-cache"], mut notes)? },
+        .GtkUpdateIconCache { path } => { do_gtk_icon_cache(c, name, path, mut notes)? },
+        .UpdateMimeDatabase { path } => { run_formula_tool(c, name, "shared-mime-info", "update-mime-database", [c.at(path)?], mut notes)? },
+        .UpdateDesktopDatabase { path } => { run_formula_tool(c, name, "desktop-file-utils", "update-desktop-database", [c.at(path)?], mut notes)? },
+    }
+}
+
+/// The work directory and the home of the formula's steps: new, empty, below `<prefix>/tmp`, which every command sweeps.
+fn prepare_work(c: Ctx) needs { std.sys.Fs } fails { PostError } {
+    if present(c.env.temp)? { remove_path(c, c.env.temp, true)? }
+    mkdir_p(c, c.env.home)?
+}
+
+/// Run `steps` of the formula `c` is for. The keg must be installed and linked. On a failure the notes so far
+/// are in the failure; on success they are in the report.
+pub fn run_steps(c: Ctx, steps: Vec<decant.core.PostStep>) -> PostReport needs { std.sys.Fs, std.sys.Process } fails { PostFailure } {
+    let name = c.env.name.clone()
+    try { prepare_work(c)? } catch { e => { fail PostFailure { index: 0, kind: "prepare", why: e, notes: [] } } }
+    let report = PostReport { ran: 0, skipped: 0, notes: [] }
+    let cache: Map<str, bool> = Map.new()
+    let private = false
+    for i in 0..steps.len() {
+        let s = steps[i].clone()
+        let kind = s.action.kind()
+        try {
+            let ok = true
+            for g in s.guards { if !guard_holds(c, g, mut cache)? { ok = false } }
+            if !ok { report.skipped = report.skipped + 1; continue }
+            if runs_programs(s.action) && !private {
+                let _ = privatize_keg(c, c.env.keg())?
+                private = true
+            }
+            run_action(c, name, s.action, mut report.notes)?
+            report.ran = report.ran + 1
+        } catch { e => { fail PostFailure { index: i, kind, why: e, notes: report.notes.clone() } } }
+    }
+    try { remove_path(c, c.env.temp, true)? } catch { e => { let _ = dbg("could not remove the work directory of a post-install step") } }
+    report
+}

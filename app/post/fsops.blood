@@ -1,0 +1,252 @@
+namespace decant.post
+
+// File system helpers of the steps. Every function that changes something takes the `Ctx` and checks its path
+// first (`confine`), so a step cannot be written to skip the check by forgetting it: there is no other way to
+// write, and `decant.post` is the package that has these calls (bandage `boundary` in bandage.toml).
+
+fn is_not_found(e: std.sys.IoError) -> bool { match e.kind { std.sys.IoKind.NotFound => true, _ => false } }
+
+/// `lstat`, with "not there" as `None`.
+pub fn lstat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { PostError } {
+    let st = std.sys.Fs.lstat(path) catch { e => {
+        if is_not_found(e) { return .None }
+        match e.kind { std.sys.IoKind.NotDir => { return .None }, _ => {} }
+        fail io_failure(e)
+    } }
+    .Some(st)
+}
+
+/// Something is at `path`: a file, a directory, or a link, even a broken one.
+pub fn present(path: str) -> bool needs { std.sys.Fs } fails { PostError } { lstat_opt(path)?.is_some() }
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } fails { PostError } {
+    match lstat_opt(path)? { .Some(s) => s.kind == std.sys.FileKind.Dir, .None => false }
+}
+
+pub fn is_symlink(path: str) -> bool needs { std.sys.Fs } fails { PostError } {
+    match lstat_opt(path)? { .Some(s) => s.kind == std.sys.FileKind.Symlink, .None => false }
+}
+
+/// `stat` (links followed), with "not there" as `None`.
+fn stat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { PostError } {
+    let st = std.sys.Fs.stat(path) catch { e => {
+        if is_not_found(e) { return .None }
+        match e.kind { std.sys.IoKind.NotDir => { return .None }, _ => {} }
+        fail io_failure(e)
+    } }
+    .Some(st)
+}
+
+/// A directory, or a link that leads to one (what `Pathname#directory?` says).
+pub fn is_dir_follow(path: str) -> bool needs { std.sys.Fs } fails { PostError } {
+    match stat_opt(path)? { .Some(s) => s.kind == std.sys.FileKind.Dir, .None => false }
+}
+
+/// Anything at `path`, links followed: a broken link is not there (`Pathname#exist?`).
+pub fn exists_follow(path: str) -> bool needs { std.sys.Fs } fails { PostError } { stat_opt(path)?.is_some() }
+
+pub fn parent_of(path: str) -> str {
+    let i = path.len()
+    while i > 1 {
+        i = i - 1
+        if path.byte(i) == 47u8 { return if i == 0 { "/" } else { path[0..i].clone() } }
+    }
+    "/"
+}
+
+pub fn base_of(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i = i - 1
+        if path.byte(i) == 47u8 { return path[i + 1..path.len()].clone() }
+    }
+    path.clone()
+}
+
+pub fn join(dir: str, name: str) -> str { if dir == "/" { "/${name}" } else { "${dir}/${name}" } }
+
+/// The deepest ancestor of `path` (or `path` itself) that exists, as the file system really names it.
+fn real_ancestor(path: str) -> str needs { std.sys.Fs } fails { PostError } {
+    let p = path.clone()
+    loop {
+        if present(p)? {
+            return try { std.sys.Fs.resolve(p)? } catch { e => { fail io_failure(e) } }
+        }
+        if p == "/" { return "/" }
+        p = parent_of(p)
+    }
+}
+
+/// `path` may be created, replaced or removed: its directory, with every link on the way followed, is in the prefix.
+/// This is the check that stops `symlink X -> /etc` followed by `write X/passwd`.
+pub fn confine(c: Ctx, path: str) needs { std.sys.Fs } fails { PostError } {
+    if !decant.core.inside(c.env.prefix, path) { fail PostError.Path { why: decant.core.PathError.Outside { path: path.clone() } } }
+    let real = real_ancestor(parent_of(path))?
+    if !decant.core.inside(c.real_prefix, real) { fail PostError.Path { why: decant.core.PathError.Outside { path: real } } }
+}
+
+/// As `confine`, for an operation that also follows the last component (a write into a file, a `chmod`).
+pub fn confine_follow(c: Ctx, path: str) needs { std.sys.Fs } fails { PostError } {
+    confine(c, path)?
+    if exists_follow(path)? {
+        let real = try { std.sys.Fs.resolve(path)? } catch { e => { fail io_failure(e) } }
+        if !decant.core.inside(c.real_prefix, real) { fail PostError.Path { why: decant.core.PathError.Outside { path: real } } }
+    }
+}
+
+/// The names in a directory, sorted (the file system's order is not stable).
+pub fn names_in(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { PostError } {
+    let es = try { std.sys.Fs.list(dir)? } catch { e => { fail io_failure(e) } }
+    es.sort_by(|a, b| a.name.cmp(b.name))
+    es
+}
+
+pub fn mkdir_p(c: Ctx, path: str) needs { std.sys.Fs } fails { PostError } {
+    confine(c, path)?
+    try { std.sys.Fs.make_dir_all(path)? } catch { e => { fail io_failure(e) } }
+}
+
+/// Remove what is at `path`: a file or a link, or a directory when `recursive`. A directory without `recursive` stays, as with `rm -f`.
+/// The prefix and its first level (`Cellar`, `opt`, `bin`, `db`, `store`) are never removed.
+pub fn remove_path(c: Ctx, path: str, recursive: bool) needs { std.sys.Fs } fails { PostError } {
+    confine(c, path)?
+    if path == c.env.prefix || parent_of(path) == c.env.prefix { fail PostError.Refused { what: "removing ${decant.core.printable(path)}" } }
+    let st = match lstat_opt(path)? { .Some(s) => s, .None => { return } }
+    if st.kind == std.sys.FileKind.Dir {
+        if recursive { try { std.sys.Fs.remove_tree(path)? } catch { e => { fail io_failure(e) } } }
+        return
+    }
+    try { std.sys.Fs.remove(path)? } catch { e => { fail io_failure(e) } }
+}
+
+/// Bytes of a regular file, bounded.
+pub fn read_bounded(path: str) -> Vec<u8> needs { std.sys.Fs } fails { PostError } {
+    let b = try { std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES)? } catch { e => { fail io_failure(e) } }
+    std.bytes.Bytes.into_vec(b)
+}
+
+fn tmp_beside(path: str) -> str { "${parent_of(path)}/.decant-post-${base_of(path)}.tmp" }
+
+/// Write `bytes` as the file at `path` with `mode`, by a new file renamed over the old one, so that a hard link to the
+/// store entry keeps the old content.
+pub fn rewrite_file(c: Ctx, path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { PostError } {
+    confine(c, path)?
+    let tmp = tmp_beside(path)
+    try {
+        if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove(tmp)? }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), std.sys.OpenHow.CreateNew, mode)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, 0, bytes)?
+        std.sys.set_file_mode(fd, mode)?
+    } catch { e => { fail io_failure(e) } }
+    try { std.sys.Fs.rename(tmp, path)? } catch { e => {
+        try { std.sys.Fs.remove(tmp)? } catch { x => { let _ = dbg("could not remove a temporary file") } }
+        fail io_failure(e)
+    } }
+}
+
+/// The permission bits of the file at `path` (links followed).
+pub fn mode_of(path: str) -> u32 needs { std.sys.Fs } fails { PostError } {
+    let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_failure(e) } }
+    st.mode.to_u32() & 4095
+}
+
+/// Copy the content of `src` to `dst` as a new file renamed into place; `dst` gets `src`'s mode.
+pub fn copy_into(c: Ctx, src: str, dst: str) needs { std.sys.Fs } fails { PostError } {
+    confine(c, dst)?
+    let tmp = tmp_beside(dst)
+    try {
+        if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove(tmp)? }
+        let _ = std.sys.Fs.copy_file_with(src, tmp, std.sys.CopyOptions { overwrite: std.sys.CopyOverwrite.FailIfExists, mode: std.sys.CopyMode.Preserve })?
+        std.sys.Fs.rename(tmp, dst)?
+    } catch { e => {
+        try { if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove(tmp)? } } catch { x => { let _ = dbg("could not remove a temporary file") } }
+        fail io_failure(e)
+    } }
+}
+
+/// `chmod` on the file or directory at `path`. A file with other hard links (a keg file shared with the store) is
+/// first replaced by a copy of its own, because the mode belongs to the inode.
+pub fn set_mode(c: Ctx, path: str, mode: u32) needs { std.sys.Fs } fails { PostError } {
+    confine_follow(c, path)?
+    let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_failure(e) } }
+    if st.kind == std.sys.FileKind.File && st.nlink > 1 {
+        let data = read_bounded(path)?
+        rewrite_file(c, path, data.view_of(), mode)?
+        return
+    }
+    try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, mode)?
+    } catch { e => { fail io_failure(e) } }
+}
+
+/// Replace every file under `dir` (or `dir` itself, a file) that has another hard link by a private copy, so that a program the steps start
+/// cannot change the store entry through it. Idempotent: a second call finds nothing.
+pub fn privatize_keg(c: Ctx, dir: str) -> u64 needs { std.sys.Fs } fails { PostError } {
+    let n: u64 = 0
+    let top = match lstat_opt(dir)? { .Some(s) => s, .None => { return 0 } }
+    if top.kind == std.sys.FileKind.File {
+        if top.nlink > 1 {
+            let data = read_bounded(dir)?
+            rewrite_file(c, dir, data.view_of(), top.mode.to_u32() & 4095)?
+            return 1
+        }
+        return 0
+    }
+    if top.kind != std.sys.FileKind.Dir { return 0 }
+    for e in names_in(dir)? {
+        let p = join(dir, e.name)
+        if e.kind == std.sys.FileKind.Dir {
+            n = n + privatize_keg(c, p)?
+        } else if e.kind == std.sys.FileKind.File {
+            let st = try { std.sys.Fs.lstat(p)? } catch { x => { fail io_failure(x) } }
+            if st.nlink > 1 {
+                let data = read_bounded(p)?
+                rewrite_file(c, p, data.view_of(), st.mode.to_u32() & 4095)?
+                n = n + 1
+            }
+        }
+    }
+    n
+}
+
+/// The path from directory `from` to `to`, both absolute and normalized: `../../x/y`.
+pub fn relative_to(from: str, to: str) -> str {
+    let a: Vec<str> = []
+    let b: Vec<str> = []
+    for s in from.split("/") { if s != "" { a.push(s.clone()) } }
+    for s in to.split("/") { if s != "" { b.push(s.clone()) } }
+    let i: u64 = 0
+    while i < a.len() && i < b.len() && a[i] == b[i] { i = i + 1 }
+    let out: Vec<str> = []
+    for j in i..a.len() { out.push("..") }
+    for j in i..b.len() { out.push(b[j].clone()) }
+    if out.len() == 0 { return "." }
+    std.text.join(out, "/")
+}
+
+/// Copy the tree at `src` to `dst` (which does not exist or is replaced): files as private copies with their modes,
+/// links as links, directories made. A link in the tree is not followed.
+pub fn copy_tree(c: Ctx, src: str, dst: str) needs { std.sys.Fs } fails { PostError } {
+    let st = match lstat_opt(src)? { .Some(s) => s, .None => { fail failed("${decant.core.printable(src)} does not exist") } }
+    if st.kind == std.sys.FileKind.Symlink {
+        let text = try { std.sys.Fs.read_link(src)? } catch { e => { fail io_failure(e) } }
+        confine(c, dst)?
+        remove_path(c, dst, true)?
+        try { std.sys.Fs.symlink(text, dst)? } catch { e => { fail io_failure(e) } }
+        return
+    }
+    if st.kind == std.sys.FileKind.Dir {
+        confine(c, dst)?
+        if present(dst)? && !is_dir(dst)? { remove_path(c, dst, true)? }
+        try { std.sys.Fs.make_dir_all(dst)? } catch { e => { fail io_failure(e) } }
+        for e in names_in(src)? { copy_tree(c, join(src, e.name), join(dst, e.name))? }
+        let dir_mode = st.mode.to_u32() & 4095
+        if (dir_mode & 448) != 448 { set_mode(c, dst, dir_mode | 448)? }
+        return
+    }
+    if present(dst)? { remove_path(c, dst, true)? }
+    copy_into(c, src, dst)?
+}

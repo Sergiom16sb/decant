@@ -169,3 +169,32 @@ fn rebuild_keg(mut db: decant.db.State, prefix: str, built_for: str, n: decant.c
     }
     false
 }
+
+/// Where the link at `path` with text `text` points, as a prefix-relative path: a relative text is resolved from the link's
+/// directory, an absolute one that starts with the prefix loses it (the links the post-install steps make are absolute).
+fn target_below_prefix(prefix: str, path: str, text: str) -> Option<str> {
+    if text.starts_with("${prefix}/") { return .Some(text[prefix.len() + 1..text.len()].clone()) }
+    decant.core.resolve_link(path, text)
+}
+
+/// Record, as links of `keg`, the symlinks into its directory that no row names: the links the post-install steps made
+/// (`link_children`, `link_dir`, `symlink`, the pip links of Python). Homebrew finds them by looking for links that lead into the keg
+/// when it unlinks or removes it; decant keeps a ledger, so they are put in it, and `uninstall` removes them and `doctor` knows them.
+pub fn adopt_links(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> u64 needs { std.sys.Fs } fails { DoctorError } {
+    let found: Vec<decant.core.LinkRow> = []
+    let work: Vec<str> = []
+    for top in decant.core.link_dirs() { try { scan_links(prefix, top, mut found, mut work)? } catch { e => { fail dio(e) } } }
+    let known: Set<str> = Set.new()
+    for p in (decant.db.all_link_paths(mut db) catch { e => { fail ddb(e) } }) { known.insert(p.clone()) }
+    let below = "Cellar/${keg.name.token()}/${keg.version.raw()}/"
+    let mine: Vec<decant.core.LinkRow> = []
+    for l in found {
+        if known.contains(l.path.clone()) { continue }
+        match target_below_prefix(prefix, l.path, l.target) {
+            .Some(p) => { if p.starts_with(below) { mine.push(l.clone()) } },
+            .None => {},
+        }
+    }
+    if mine.len() > 0 { decant.db.add_links(mut db, keg.id, mine) catch { e => { fail ddb(e) } } }
+    mine.len()
+}

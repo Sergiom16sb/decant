@@ -1,0 +1,118 @@
+namespace decant.post
+
+// `Runner#run_configure_php`: make PEAR's files writable, link `pecl` into the keg, copy PEAR to the shared prefix,
+// point `pear` at it and enable OPcache when it is a separate extension.
+
+fn is_file_follow(path: str) -> bool needs { std.sys.Fs } fails { PostError } {
+    if !exists_follow(path)? { return false }
+    let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_failure(e) } }
+    st.kind == std.sys.FileKind.File
+}
+
+/// `/(?<!bin|man)_dir$/`: the settings whose value is a directory `pear` needs to exist.
+fn makes_dir(key: str) -> bool {
+    if !key.ends_with("_dir") { return false }
+    let head = key[0..key.len() - 4].clone()
+    !(head.ends_with("bin") || head.ends_with("man"))
+}
+
+priv fn fix_pear_modes(c: Ctx, pear_prefix: str) needs { std.sys.Fs } fails { PostError } {
+    let channels: Vec<str> = ["${pear_prefix}/.channels", "${pear_prefix}/.channels/.alias"]
+    for d in channels { if is_dir_follow(d)? { set_mode(c, d, 493)? } }
+    let pear_files: Vec<str> = []
+    for f in [".depdblock", ".filemap", ".depdb", ".lock"] { if is_file_follow("${pear_prefix}/${f}")? { pear_files.push("${pear_prefix}/${f}") } }
+    for d in channels {
+        if is_dir_follow(d)? { for e in names_in(d)? { if is_file_follow(join(d, e.name))? { pear_files.push(join(d, e.name)) } } }
+    }
+    for f in pear_files { set_mode(c, f, 420)? }
+}
+
+priv fn link_pecl(c: Ctx, keg: str, pecl_path: str) needs { std.sys.Fs } fails { PostError } {
+    mkdir_p(c, pecl_path)?
+    let prefix_pecl = "${keg}/pecl"
+    confine(c, prefix_pecl)?
+    if is_symlink(prefix_pecl)? { remove_path(c, prefix_pecl, false)? }
+    if !exists_follow(prefix_pecl)? {
+        try { std.sys.Fs.symlink(pecl_path, prefix_pecl)? } catch { e => { fail io_failure(e) } }
+    }
+}
+
+priv fn set_pear_config(c: Ctx, name: str, settings: Vec<(str, str)>, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let pear = "${c.env.keg()}/bin/pear"
+    for s in settings {
+        let key = s.0.clone()
+        let value = s.1.clone()
+        if makes_dir(key) { mkdir_p(c, value)? }
+        let _ = tc_output(c, name, pear, ["config-set", key, value, "system"], false, mut notes)?
+    }
+    let _ = tc_output(c, name, pear, ["update-channels"], false, mut notes)?
+}
+
+priv fn replace_zend_extension(c: Ctx, ini: str, line: str) needs { std.sys.Fs } fails { PostError } {
+    confine_follow(c, ini)?
+    let bytes = read_bounded(ini)?
+    let text = std.text.from_utf8(bytes) catch { e => { fail failed("${decant.core.printable(ini)} is not text") } }
+    let m = regex.Matcher.compile("(?m)^\\s*zend_extension\\s*=.*$$", regex.CompileOptions {}) catch { e => { fail failed("the zend_extension pattern is not one decant can read") } }
+    let out = ""
+    let at: u64 = 0
+    let hits: u64 = 0
+    for caps in m.captures_all(text) {
+        let whole = match caps.get(0) { .Some(s) => s, .None => { continue } }
+        out.push(text[at..whole.lo])
+        out.push(ruby_replacement(line, text, caps))
+        at = whole.hi
+        hits = hits + 1
+    }
+    out.push(text[at..text.len()])
+    rewrite_file(c, ini, std.bytes.of_str(out).view_of(), mode_of(ini)?)?
+    if hits == 0 { fail failed("inreplace failed\n${decant.core.printable(ini)}:\n  expected replacement of the zend_extension line") }
+}
+
+pub fn configure_php(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let prefix = c.env.prefix.clone()
+    let keg = c.env.keg()
+    let opt = c.env.opt()
+    let pear_prefix = "${keg}/share/${c.env.name}/pear"
+    fix_pear_modes(c, pear_prefix)?
+
+    let pecl_path = "${prefix}/lib/php/pecl"
+    link_pecl(c, keg, pecl_path)?
+    let ext_dir = std.text.trim(tc_output(c, name, "${keg}/bin/php-config", ["--extension-dir"], false, mut notes)?)
+    let php_basename = base_of(ext_dir)
+    if php_basename == "" || php_basename == "." || php_basename == ".." { fail failed("php-config gave the extension directory ${decant.core.printable(ext_dir)}") }
+    mkdir_p(c, "${pecl_path}/${php_basename}")?
+
+    let major_minor = c.env.version_major_minor()
+    if major_minor == "" { fail failed("PHP configuration requires a version") }
+    let pear_dir = if c.env.name == "php" { "pear" } else { "pear@${major_minor}" }
+    let pear_path = "${prefix}/share/${pear_dir}"
+    mkdir_p(c, pear_path)?
+    for e in names_in(pear_prefix)? { copy_tree(c, join(pear_prefix, e.name), join(pear_path, e.name))? }
+    let php_ext_dir = "${opt}/lib/php/${php_basename}"
+    let settings: Vec<(str, str)> = [
+        ("php_ini", "${prefix}/etc/php/${major_minor}/php.ini"),
+        ("php_dir", pear_path.clone()),
+        ("doc_dir", "${pear_path}/doc"),
+        ("ext_dir", "${pecl_path}/${php_basename}"),
+        ("bin_dir", "${opt}/bin"),
+        ("data_dir", "${pear_path}/data"),
+        ("cfg_dir", "${pear_path}/cfg"),
+        ("www_dir", "${pear_path}/htdocs"),
+        ("man_dir", "${prefix}/share/man"),
+        ("test_dir", "${pear_path}/test"),
+        ("php_bin", "${opt}/bin/php"),
+    ]
+    set_pear_config(c, name, settings, mut notes)?
+
+    let conf_d = "${prefix}/etc/php/${major_minor}/conf.d"
+    mkdir_p(c, conf_d)?
+    // OPcache is part of the PHP binary as of PHP 8.5.
+    if !exists_follow("${php_ext_dir}/opcache.so")? { return }
+    let ini = "${conf_d}/ext-opcache.ini"
+    let line = "zend_extension=\"${php_ext_dir}/opcache.so\""
+    if exists_follow(ini)? {
+        replace_zend_extension(c, ini, line)?
+    } else {
+        rewrite_file(c, ini, std.bytes.of_str("[opcache]\n${line}\n").view_of(), 420)?
+    }
+}
