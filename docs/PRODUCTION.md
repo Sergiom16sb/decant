@@ -1,6 +1,6 @@
 # What stands between decant and real use
 
-Status on 2026-12-28. decant is a learning project ([README](../README.md)); this page lists what would have to change before anyone relied on it, each with the evidence and, where there is one, the upstream issue. Posted by the owner on 2026-12-28: a comment on #10317 and the new issue #10868 (docs) are listed in UPSTREAM.md.
+Status on 2026-12-28, section 1 revised on 2026-12-29. decant is a learning project ([README](../README.md)); this page lists what would have to change before anyone relied on it, each with the evidence and, where there is one, the upstream issue. Posted by the owner on 2026-12-28: a comment on #10317 and the new issue #10868 (docs) are listed in UPSTREAM.md.
 
 ## 1. Cryptography and TLS (Blood, not decant)
 
@@ -12,20 +12,40 @@ Upstream state, read on 2026-12-28 (issues of `anomalyco/blood`, read only):
 |---|---|---|
 | #10317 | `[std.crypto]` independent audit and production-readiness roadmap: asks whether swappable audited backends are the recommended near-term path, and which milestones come before an audit | open, opened 2026-12-28, no comments |
 | #9738, #10060, #9798 | `crypto.Crypto` service with an OpenSSL 3 backend on Linux (`crypto.openssl`), and an OpenSSL 3 client backend for `tls.Tls` (`tls.openssl`) | merged into `dev` on 2026-12-27 and 28; **included in Blood 0.0.26**, which decant pins (release highlights list `tls.Tls`, `crypto.Crypto` and `tls.openssl`) |
-| #8025 | the swap point `http.Tls` only covers `http.HttpStream`; `http.ClientFetch`, the path decant uses, still calls `pkg/tls` directly | open |
+| #8025 | the swap point `http.Tls` only covers `http.HttpStream`; `http.ClientFetch` still calls `pkg/tls` directly. `http.Client.ReactorWithTls` (0.0.26) takes a caller's `http.ClientTls`, which is the way around it (spike below) | open |
 | #2789 | notes from an independent review of tls and crypto (documentation drift, constant-time test matcher, hardening) | open, 1 comment |
 | #7226, #7842 | secret erasure: `--release` drops a helper whose only effect is `volatile_zero`; `std.text.zeroize` cannot reach moved short strings | open |
 
-Reading: the OpenSSL backends are in Blood 0.0.26, but `http.ClientFetch` — the path decant uses — still calls `pkg/tls` directly while #8025 is open. The near-term path to a decant that does not depend on the unaudited code is therefore still **`http.Client` going through the swap point (#8025)**. Until then, do not use decant for anything whose integrity matters. The SHA-256 check is only as good as the hash code, and the bottle sha256 comes from the same TLS channel.
+Reading, corrected on 2026-12-29 after reading the 0.0.26 sources (tag `v0.0.26`, `pkg/http/h1/client_tls.blood`, `pkg/http/h1/egress_reactor.blood`): the seam exists. `http.Client.Live` (what `http.Client.Host` provides) is `Client.Reactor`, which hard-wires `http.ClientTls.Native`, a `pkg/tls` adapter. But `http.Client.ReactorWithTls` takes any `http.ClientTls` layer, and `ClientTls` is a public sans-I/O service. #8025 is still open for `HttpStream` and for the default layers, and `http.ClientFetch` still calls `pkg/tls` directly; the reactor does not.
+
+**Spike** (`lab/n7-tls-openssl/`, about 230 lines, no change to Blood): an `OpensslClientTls` layer on `tls.Tls` provided by `tls.openssl.Live`. Observed:
+
+- One request to `formulae.brew.sh` returns 200 through it; under `gdb`, `SSL_do_handshake` of `libssl.so.4` is the function that runs the handshake.
+- The four bad-certificate hosts of `badssl.com` (`expired`, `self-signed`, `wrong.host`, `untrusted-root`) are refused. The error a caller sees is the generic `Alert 40`: `tls.openssl.Live` itself returned `Alert { code: 40, at: ClientHello }` for all four (measured against OpenSSL 4.1.1 only), and `ClientTlsError` can only be built from a `TlsErrorKind`, so a layer could not pass on a better reason anyway.
+- The same layer in a copy of decant (`/tmp`, not committed) installed `jq`, `curl` and `git` with their dependencies (19 bottles, 214 MB) in 5 s; 168 calls to `SSL_do_handshake` and 1 586 to `SSL_read_ex` were counted by `gdb`. `doctor` reports nothing wrong and the programs run. The golden digests were not run on that copy.
+
+What it does **not** remove, and what it costs:
+
+- The bottle's SHA-256 is still `std.crypto`'s: `crypto.Crypto` (and `crypto.openssl`) has HMAC, PBKDF2, Ed25519 and AES-GCM, but no plain hash. A MITM is stopped by OpenSSL; a wrong SHA-256 implementation is not. The hash is deterministic and can be tested against vectors and `sha256sum`, which is a smaller risk than the TLS engine, but it is still unaudited code.
+- The trust anchors are still read and parsed by `tls.TrustStore.system()` (`pkg/tls`), then handed to OpenSSL. The adapter had to load them itself because `ClientTlsRoots` has a private field.
+- Linux only: `tls.openssl` has no macOS target, so the macOS binary would keep `Native`.
+- An FFI dependency (`allow_ffi`) and a runtime `libssl` (3.0 or later; this machine linked `libssl.so.4`). decant would stop being a binary that needs only libc, and its first install of `openssl@3` would need a system OpenSSL.
+- The adapter serialises `tls.Conn` access with one mutex per layer and gives up the per-reactor store of `Native`; it was run with decant's 4 concurrent fetches, not stress-tested. Closing a connection while another thread holds it leaks that connection in this spike.
+
+Filed upstream with the owner's OK on 2026-12-29: #11373 (the two private fields) and a follow-up comment on #10317 (UPSTREAM.md U12).
+
+Decision: not taken here. Adopting it means an ADR (the FFI dependency, Linux-only, and what remains unaudited) and the golden, smoke and stress runs.
 
 ## 2. Release binaries
 
-A decant built on Ubuntu 24.04 needs `GLIBC_2.38` and `GLIBC_ABI_DT_RELR` and does not start on Ubuntu 22.04 (P23; upstream #6123, #1476 for the static musl target). Release builds need either the oldest glibc to support or a static build.
+A decant **built on Ubuntu 24.04** needs `GLIBC_2.38` and `GLIBC_ABI_DT_RELR` and does not start on Ubuntu 22.04 (P23; upstream #6123, #1476 for the static musl target). Measured on 2026-12-29: the same source **built on 22.04** (container, `clang-18` from apt.llvm.org because Blood needs Clang 16+ and 22.04 ships 15) needs `GLIBC_2.34` at most and no `RELR`, starts on 22.04, installs 19 bottles there and passes `doctor` and the 36 goldens. A release build on the oldest supported host therefore works without a static target.
+
+That is not the end of it on such a host: the bottles are built against glibc 2.39 and GCC 13, so `jq` works but `xz`, `zstd`, `tmux`, `python@3.13`, `node@22` and `openssl@3` fail to start (`GLIBC_2.38`, `GLIBCXX_3.4.32` not found). Homebrew adds the `glibc` and `gcc` formulae as implicit dependencies on hosts older than its CI (`os.rb`: `LINUX_GLIBC_CI_VERSION = "2.39"`) and uses the glibc formula's loader. decant links `<prefix>/lib/ld.so` to the system loader (K5 F5) and does neither: plan item N10.
 
 ## 3. decant itself
 
 - `SIGINT` and `SIGTERM` are handled by `install` and `upgrade` only (docs/INTERRUPTS.md). A second signal, or any signal during the other commands, ends the process at once and can leave a `tmp/` directory that the next command sweeps.
-- No stress test aims at a race: the bottles of an install are fetched 4 at a time and the files of a store entry are synced 64 at a time on the real pool, and only the CI smoke and sample jobs and `interrupt.sh` run that code; the unit tests run tasks inline (docs/CONCURRENCY.md 4.2). Kegs, links and the ledger are serial by design.
+- The stress test aimed at a race (`app/app/stress_tests.blood`, `.github/stress.sh`) found nothing in 300 rounds, under ThreadSanitizer and with two real processes (docs/CONCURRENCY.md 4.2); it has not run in CI, on arm64 or on macOS, and one earlier run stopped once with a stack trace that was not reproduced. The bottles of an install are fetched 4 at a time and the files of a store entry are synced 64 at a time on the real pool. Kegs, links and the ledger are serial by design.
 - Files over 256 MiB that hold a marker are refused (`spidermonkey@140`, `julia`).
 - Post-install steps run without a sandbox (ADR-0014, S10 in docs/SECURITY.md): a bottle's `run` step is code started as the user at install time. They were checked on real bottles of 12 formulae on Linux x86_64 and by tests; the macOS-only steps and the comparison with the tree `brew install` leaves have not run (docs/POST-INSTALL.md section 3).
 - Version ordering is an approximation of Homebrew's.

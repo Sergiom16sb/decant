@@ -38,11 +38,11 @@ Gate at this point: `blood check` ok, `blood test` 211 of 211, `blood lint` 0 fi
 - **Files over 256 MiB that hold a marker are refused** (`MAX_RELOCATE_BYTES`): they are read whole. `terracognita` (449 MB), `spidermonkey@140` and `julia` are such cases (F14).
 - **Symlink targets that contain a marker are not relocated.** None was found in the samples.
 - **Keg-only formulae are linked under `opt/` only** (F11). A dependent finds them through the RPATH Homebrew wrote; a program that looks for them on `PATH` does not, as in Homebrew.
-- `aarch64` ran in CI only (F13); Ubuntu 22.04 (glibc 2.35) is not covered because decant itself needs glibc 2.38 (P23).
+- `aarch64` ran in CI only (F13); Ubuntu 22.04 (glibc 2.35) is not covered in CI; the container run of 2026-12-29 is in P23 and P29.
 
 ## Not run
 
 - A program other than `--version`: nothing was exercised beyond printing a version.
-- glibc 2.35 hosts (see P23): the bottles may run there, decant does not.
+- glibc 2.35 hosts (see P23): corrected on 2026-12-29: a decant built on 22.04 does run there, but the bottles it installs mostly do not, because Homebrew's implicit `glibc` and `gcc` formulae are not installed (P29, plan item N10).
 - Files over 256 MiB, macOS.
 - A crash sweep over relocation (the keg is built under `.tmp` and renamed, the K3 sweeps cover that path with unrelocated files; relocated copies add writes but no new states).

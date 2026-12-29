@@ -1,0 +1,265 @@
+namespace spike
+
+// Spike: an `http.ClientTls` backed by `tls.Tls` (OpenSSL), so `http.Client.ReactorWithTls` does not
+// touch `pkg/tls`'s own TLS engine. Connections live in a SlotMap because the OpenSSL layer keeps its
+// issuer private, so a `tls.Conn` cannot be rebuilt from (slot, gen).
+
+priv fn internal_err() -> tls.Error {
+    tls.Error.Protocol { rule: tls.Rule.InternalError, at: tls.Phase.Connected }
+}
+
+priv fn kind_of(err: tls.Error) -> http.TlsErrorKind {
+    match err {
+        tls.Error.Cert { fault, depth: _ } => match fault {
+            tls.CertError.Expired | tls.CertError.NotYetValid => http.TlsErrorKind.Expired
+            tls.CertError.UnknownIssuer => http.TlsErrorKind.UnknownCa
+            tls.CertError.NameMismatch | tls.CertError.NameConstraints => http.TlsErrorKind.HostnameMismatch
+            _ => http.TlsErrorKind.BadCert
+        }
+        tls.Error.Truncated { at: _ } => http.TlsErrorKind.Closed
+        tls.Error.Alert { code: _, at: _ } => http.TlsErrorKind.Handshake
+        _ => http.TlsErrorKind.Protocol
+    }
+}
+
+priv fn fail_of(err: tls.Error) -> http.ClientTlsError {
+    http.ClientTlsError.of(kind_of(err))
+}
+
+priv fn name_of(host: http.ClientTlsHost) -> tls.ServerName {
+    match host {
+        http.ClientTlsHost.Dns { name } => tls.ServerName.Dns { name: name.clone() }
+        http.ClientTlsHost.Ip4 { addr } => tls.ServerName.Ip4 { addr }
+        http.ClientTlsHost.Ip6 { hi, lo } => tls.ServerName.Ip6 { hi, lo }
+    }
+}
+
+priv fn key_of(issuer: http.ClientTls.Issuer, handle: http.ClientTls.Conn) -> std.SlotMap.Key<Option<tls.Conn>> fails { http.ClientTlsError } {
+    let .Some((slot, gen)) = http.ClientTls.Conn.parts(handle, issuer) else {
+        fail http.ClientTlsError.of(http.TlsErrorKind.Closed)
+    }
+    let .Some(key) = std.SlotMap.Key.from_raw<Option<tls.Conn>>((gen.to_u64() << 32) | slot.to_u64()) else {
+        fail http.ClientTlsError.of(http.TlsErrorKind.Closed)
+    }
+    key
+}
+
+priv fn roots_of(cell: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>) -> std.sync.Shared<tls.TrustStore> needs { std.sys.TlsRoots } fails { http.ClientTlsError } {
+    let cached: Option<std.sync.Shared<tls.TrustStore>> =
+        std.sync.Mutex.with<Option<std.sync.Shared<tls.TrustStore>>, Option<std.sync.Shared<tls.TrustStore>>>(cell, |mut st: Option<std.sync.Shared<tls.TrustStore>>| -> Option<std.sync.Shared<tls.TrustStore>> {
+            match st {
+                .Some(r) => Option.Some(std.sync.Shared.share<tls.TrustStore>(r)),
+                .None => Option.None,
+            }
+        })
+    match move cached {
+        .Some(shared) => return shared
+        .None => ()
+    }
+    let loaded: tls.TrustStore = try {
+        tls.TrustStore.system()?
+    } catch {
+        err => fail fail_of(err),
+    }
+    let fresh = std.sync.Shared.new<tls.TrustStore>(move loaded)
+    let returned = std.sync.Shared.share<tls.TrustStore>(fresh)
+    let pending: Option<std.sync.Shared<tls.TrustStore>> = Option.Some(fresh)
+    let unused: Option<std.sync.Shared<tls.TrustStore>> =
+        std.sync.Mutex.with<Option<std.sync.Shared<tls.TrustStore>>, Option<std.sync.Shared<tls.TrustStore>>>(cell, |mut st: Option<std.sync.Shared<tls.TrustStore>>| -> Option<std.sync.Shared<tls.TrustStore>> {
+            if st is .None {
+                let take = std.mem.replace<Option<std.sync.Shared<tls.TrustStore>>>(mut pending, Option.None)
+                std.mem.replace<Option<std.sync.Shared<tls.TrustStore>>>(mut st, move take)
+            } else {
+                Option.None
+            }
+        })
+    if move pending is .Some(extra0) { std.sync.Shared.release<tls.TrustStore>(move extra0) }
+    if move unused is .Some(extra) { std.sync.Shared.release<tls.TrustStore>(move extra) }
+    returned
+}
+
+priv fn claim(map: std.sync.Mutex<std.SlotMap<Option<tls.Conn>>>, key: std.SlotMap.Key<Option<tls.Conn>>) -> Option<tls.Conn> {
+    std.sync.Mutex.with<std.SlotMap<Option<tls.Conn>>, Option<tls.Conn>>(map, |mut sm: std.SlotMap<Option<tls.Conn>>| -> Option<tls.Conn> {
+        let out: Option<tls.Conn> = Option.None
+        match (try sm.update(key) { mut entry => { std.mem.swap<Option<tls.Conn>>(mut entry, mut out) } }) {
+            .Ok(()) | .Err(NotFound {}) => ()
+        }
+        move out
+    })
+}
+
+priv fn give_back(map: std.sync.Mutex<std.SlotMap<Option<tls.Conn>>>, key: std.SlotMap.Key<Option<tls.Conn>>, move conn: tls.Conn) needs { tls.Tls } {
+    let leftover: Option<tls.Conn> = std.sync.Mutex.with<std.SlotMap<Option<tls.Conn>>, Option<tls.Conn>>(map, |mut sm: std.SlotMap<Option<tls.Conn>>| -> Option<tls.Conn> {
+        let incoming: Option<tls.Conn> = Option.Some(move conn)
+        match (try sm.update(key) { mut entry => { std.mem.swap<Option<tls.Conn>>(mut entry, mut incoming) } }) {
+            .Ok(()) | .Err(NotFound {}) => ()
+        }
+        move incoming
+    })
+    if move leftover is .Some(c) { tls.Tls.close(move c) }
+}
+
+priv fn take_out(map: std.sync.Mutex<std.SlotMap<Option<tls.Conn>>>, key: std.SlotMap.Key<Option<tls.Conn>>) -> Option<tls.Conn> {
+    std.sync.Mutex.with<std.SlotMap<Option<tls.Conn>>, Option<tls.Conn>>(map, |mut sm: std.SlotMap<Option<tls.Conn>>| -> Option<tls.Conn> {
+        match sm.remove(key) {
+            .Some(entry) => move entry
+            .None => Option.None
+        }
+    })
+}
+
+priv fn key_from(parts: (u32, u32)) -> Option<std.SlotMap.Key<Option<tls.Conn>>> {
+    let (slot, gen) = parts
+    std.SlotMap.Key.from_raw<Option<tls.Conn>>((gen.to_u64() << 32) | slot.to_u64())
+}
+
+pub layer OpensslClientTls: http.ClientTls needs { tls.Tls, std.sys.TlsRoots } {
+    let issuer: http.ClientTls.Issuer = http.ClientTls.Issuer.next()
+    let map: std.sync.Mutex<std.SlotMap<Option<tls.Conn>>> = std.sync.Mutex.new<std.SlotMap<Option<tls.Conn>>>(std.SlotMap.new<Option<tls.Conn>>())
+    let roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>> = std.sync.Mutex.new<Option<std.sync.Shared<tls.TrustStore>>>(Option.None)
+    defer shutdown(move map, move roots)
+
+    fn uses_platform_roots() -> bool { true }
+
+    fn open(
+        host: http.ClientTlsHost,
+        _port: u16,
+        alpn: [str],
+        _roots: http.ClientTlsRoots,
+        seed: [u8; 32],
+        now: std.time.Timestamp,
+    ) -> http.ClientTls.Conn fails { http.ClientTlsError } {
+        let trust = roots_of(roots)?
+        let opened: Result<tls.Conn, tls.Error> = try tls.Tls.open_client(name_of(host), trust, alpn, [], seed, now)
+        std.sync.Shared.release<tls.TrustStore>(move trust)
+        let conn = match move opened {
+            .Ok(c) => c
+            .Err(err) => fail fail_of(err)
+        }
+        let key = std.sync.Mutex.with<std.SlotMap<Option<tls.Conn>>, std.SlotMap.Key<Option<tls.Conn>>>(map, |mut sm: std.SlotMap<Option<tls.Conn>>| -> std.SlotMap.Key<Option<tls.Conn>> {
+            let incoming: Option<tls.Conn> = Option.Some(move conn)
+            sm.insert(move incoming)
+        })
+        let raw = key.raw()
+        http.ClientTls.Conn.mint(issuer, (raw & 0xffff_ffff).to_u32(), (raw >> 32).to_u32())
+    }
+
+    fn step(
+        handle: http.ClientTls.Conn,
+        mut rx: std.bytes.Bytes,
+        mut tx: std.bytes.Bytes,
+    ) -> http.ClientTlsStep fails { http.ClientTlsError } {
+        let key = key_of(issuer, handle)?
+        let .Some(conn) = claim(map, key) else { fail http.ClientTlsError.of(http.TlsErrorKind.Closed) }
+        let res: Result<tls.Step, tls.Error> = rx.with_vec { mut rx_vec =>
+            tx.with_vec { mut tx_vec =>
+                try tls.Tls.step(conn, mut rx_vec, mut tx_vec)
+            }
+        }
+        give_back(map, key, move conn)
+        match move res {
+            .Ok(.NeedMore) => .NeedMore
+            .Ok(.Established { peer }) => .Established { alpn: peer.alpn }
+            .Err(err) => fail fail_of(err)
+        }
+    }
+
+    fn open_record(
+        handle: http.ClientTls.Conn,
+        mut rx: std.bytes.Bytes,
+        mut plain: std.bytes.Bytes,
+        mut tx: std.bytes.Bytes,
+    ) -> http.ClientTlsOpen fails { http.ClientTlsError } {
+        let key = key_of(issuer, handle)?
+        let .Some(conn) = claim(map, key) else { fail http.ClientTlsError.of(http.TlsErrorKind.Closed) }
+        let res: Result<tls.Opened, tls.Error> = rx.with_vec { mut rx_vec =>
+            plain.with_vec { mut plain_vec =>
+                tx.with_vec { mut tx_vec =>
+                    try tls.Tls.open_record(conn, mut rx_vec, mut plain_vec, mut tx_vec)
+                }
+            }
+        }
+        give_back(map, key, move conn)
+        match move res {
+            .Ok(opened) => match opened {
+                .Data => .Data
+                .Handled => .Handled
+                .NeedMore => .NeedMore
+                .PeerClosed => .PeerClosed
+            }
+            .Err(err) => fail fail_of(err)
+        }
+    }
+
+    fn seal_pair(
+        handle: http.ClientTls.Conn,
+        head: [u8],
+        body: [u8],
+        mut tx: std.bytes.Bytes,
+    ) fails { http.ClientTlsError } {
+        let key = key_of(issuer, handle)?
+        let .Some(conn) = claim(map, key) else { fail http.ClientTlsError.of(http.TlsErrorKind.Closed) }
+        let res: Result<(), tls.Error> = tx.with_vec { mut tx_vec =>
+            try tls.Tls.seal_pair(conn, head, body, mut tx_vec)
+        }
+        give_back(map, key, move conn)
+        if res is .Err(err) { fail fail_of(err) }
+    }
+
+    fn close_notify(move handle: http.ClientTls.Conn, mut tx: std.bytes.Bytes) -> bool {
+        let parts = match http.ClientTls.Conn.into_parts(move handle, issuer) {
+            .Ok(parts) => parts
+            .Err(foreign) => {
+                http.ClientTls.Conn.abandon(move foreign)
+                return false
+            }
+        }
+        let taken: Option<tls.Conn> = match key_from(parts) {
+            .Some(key) => take_out(map, key)
+            .None => Option.None
+        }
+        match move taken {
+            .Some(c) => tx.with_vec { mut tx_vec => tls.Tls.close_notify(move c, mut tx_vec) }
+            .None => false
+        }
+    }
+
+    fn close(move handle: http.ClientTls.Conn) {
+        match http.ClientTls.Conn.into_parts(move handle, issuer) {
+            .Ok(parts) => {
+                let taken: Option<tls.Conn> = match key_from(parts) {
+                    .Some(key) => take_out(map, key)
+                    .None => Option.None
+                }
+                if move taken is .Some(c) { tls.Tls.close(move c) }
+            }
+            .Err(foreign) => http.ClientTls.Conn.abandon(move foreign)
+        }
+    }
+}
+
+priv fn shutdown(move map: std.sync.Mutex<std.SlotMap<Option<tls.Conn>>>, move roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>) needs { tls.Tls } {
+    let sm = std.sync.Mutex.into_inner<std.SlotMap<Option<tls.Conn>>>(move map)
+    for entry in move sm.into_values() {
+        if move entry is .Some(c) { tls.Tls.close(move c) }
+    }
+    let held = std.sync.Mutex.into_inner<Option<std.sync.Shared<tls.TrustStore>>>(move roots)
+    if move held is .Some(shared) { std.sync.Shared.release<tls.TrustStore>(move shared) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.openssl.Sys, tls.openssl.Live, OpensslClientTls, http.Client.ReactorWithTls(http.ClientReactorConfig.default()) } {
+        let url = "https://formulae.brew.sh/api/formula/jq.json"
+        let req = http.ClientRequest.get(url).with_max_response_bytes(2_000_000)
+        let r = try { http.Client.execute(req)? } catch { e => {
+            dbg("fetch failed: ${http.ClientError.describe(e)}")
+            return 1u8
+        } }
+        let text = try { r.text()? } catch { e => {
+            dbg("body failed: ${http.ClientError.describe(e)}")
+            return 1u8
+        } }
+        dbg("status ${r.status}, ${text.len()} bytes")
+        0u8
+    }
+}
