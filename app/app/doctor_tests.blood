@@ -22,6 +22,20 @@ test "doctor: a clean install has nothing to report, and a user's own link is no
     }
 }
 
+test "doctor: a name with multibyte characters is read, not a trap (a cut at the length of the suffix can fall inside a character)" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        std.sys.Fs.make_dir_all("${PREFIX}/share/zzz")?
+        std.sys.Fs.symlink("/usr/bin/true", "${PREFIX}/share/zzz/ééééééééé")?
+        std.sys.Fs.make_dir_all("${PREFIX}/Cellar/hello/éééééééé1")?
+        assert findings(mut db)? == [Finding.KegDirUnknown { path: "Cellar/hello/éééééééé1" }]
+        std.sys.Fs.symlink("x", "${PREFIX}/share/zzz/ééééééééé.decant-new")?
+        assert findings(mut db)?.len() == 2
+    }
+}
+
 test "doctor: a link into the Cellar that the ledger does not know is an orphan, and is removed" {
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         let db = open_db()?
