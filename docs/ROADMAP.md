@@ -38,9 +38,11 @@ a parity check should. Of the 8 171 differing lines (counted from the two lists)
   Same result for a program that opens a path; different disk shape, more rows in the ledger, more work to install and unlink. Candidate **R10**.
   The parity script cannot judge it until it expands directory links on both sides, or until R10 is done.
 - **F2. 919 links that Homebrew made and decant did not**, almost all of `postgresql@17`: the unsuffixed programs (`bin/createdb`, `bin/initdb`, ... 38 in `bin`),
-  298 man pages, 439 `share/locale` files, 17 `share/postgresql`, some `lib/cmake`. The API says `keg_only: true` (reason `versioned_formula`), and decant
-  honours it (`opt/` link only, plus what the formula's own `link_dir` and `link_children` steps do: the `-17` suffixed programs, which both prefixes have).
-  Why Homebrew linked the rest is **unknown**; reading `formula_installer.rb` and `keg.rb` for versioned formulae is the first task of Phase 0. If Homebrew is right, decant has a bug.
+  298 man pages, 439 `share/locale` files, 17 `share/postgresql`, some `lib/cmake`. **Cause found (2026-12-29, `formula_installer.rb:135` and `:2058`):** the API says
+  `keg_only: true`, reason `:versioned_formula`, but Homebrew 7 **links a versioned keg-only formula on its own** when it was installed on request, no version of it is installed
+  and no related formula is installed (`auto_link_versioned_keg_only?`; the related ones are the unversioned name and the other versions, `link_overwrite_formulae`). Here
+  `postgresql@17` was asked for, so it was linked. decant honours `keg_only` always, so this is **a gap of decant**: 152 formulae of the API have that reason. Candidate **R11**.
+  (The same check produces the message "was installed but not linked because ...", `link_manual_command_warning`.)
 - **F3.** One file only in decant: `etc/xml/catalog`, made by the `docbook` step. Whether Homebrew's run did not do it or did it elsewhere is unknown.
 - **Not differences of ours:** `bin/brew`, `Frameworks` and Homebrew's own `share/man/man1/README.md` are in the list because the script compares a prefix that
   holds Homebrew itself; they belong in `IGNORE` of the script.
@@ -102,6 +104,7 @@ Order is a proposal. Each item that changes a rule gets an ADR, a test that fail
 | **R7** | Longer prefixes: a segment-moving ELF editor, so the interpreter is not limited to the build prefix's width ([ADR-0015](adr/0015-old-hosts-glibc-and-gcc.md)). | The prefix is limited to 13 bytes (16 on old hosts) today. | Cost; patchelf's approach is the model. |
 | **R8** | Run on what was only run once: Linux arm64 and macOS in CI (needs the Actions limit lifted), the `oldhost` job, the `uses_from_macos` rule on a Mac. | The platforms are claimed in the README on a single, older run. | A Mac. |
 | **R10** | Link a directory as one symlink when the target does not exist, as Homebrew does (F1). | Same shape as Homebrew, an order of magnitude fewer links for some kegs, and the parity job becomes meaningful. | The rule when a second keg arrives in a directory that is already one symlink (Homebrew replaces it with a real directory and per-file links); how the ledger records it; crash safety of that switch. |
+| **R11** | Link a versioned keg-only formula that was installed on request when no other version of its family is installed (F2), and say so when it is not (Homebrew's `brew link` message). | 152 formulae; `postgresql@17` in the parity job. | How `link_overwrite_formulae` is derived without Ruby: the unversioned name and the API's `versioned_formulae`, `conflicts_with` and `link_overwrite`. |
 | **R9** | Phase 0 itself: `docs/PARITY.md` and the prefix-diff CI job. | Everything above is a first pass. | Phase 0 may add rows. |
 
 ## What will not be done without a new ADR
