@@ -1,70 +1,109 @@
 # decant
 
-A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, verifies them, and can roll back.
+A Homebrew-compatible **bottle client** written in [Blood](https://github.com/anomalyco/blood). It installs prebuilt Homebrew bottles into a prefix of its own, checks their SHA-256, relocates them, links them, and can roll back. One native binary, no Ruby.
 
-Status: **K0 to K6 done (2026-12-28): `decant` installs, upgrades, rolls back, lists and cleans up statically linked bottles from Homebrew, with a state database, crash-tested linking and a formula cache. Dynamically linked bottles are relocated and installed (K5): 99 of 100 random formulae on x86_64 and on arm64 in CI, 18 programs run with `--version` in a sandbox. On macOS (Apple silicon, K6) 11 formulae with their dependencies install on a CI runner and run, and 100 of 100 random formulae install there with valid signatures. Benchmarks in [PERFORMANCE](docs/PERFORMANCE.md).** (see [docs/PLAN.md](docs/PLAN.md), [K0](docs/K0-findings.md), [K2](docs/K2-findings.md), [K3](docs/K3-findings.md), [K4](docs/K4-findings.md), [K5](docs/K5-findings.md), [K6](docs/K6-findings.md)). Problems met on the way are logged in [docs/PROBLEMS.md](docs/PROBLEMS.md). Name: `decant` (accepted); prefix `/opt/decant` proposed ([ADR-0001](docs/adr/0001-name-and-prefix.md)).
+> [!WARNING]
+> **decant is pre-1.0 and not for production.** Do not use it for installs that matter.
+>
+> - **TLS and crypto are unaudited.** decant is built on Blood 0.0.x, whose `pkg/tls` and `std.crypto` are documented upstream as pre-alpha and unaudited. The bottle's SHA-256 and the bottle itself travel over connections of the same kind, so a break in TLS lets an attacker change both. [docs/SECURITY.md](docs/SECURITY.md) has the threat model; [docs/PRODUCTION.md](docs/PRODUCTION.md) lists what stands in the way, with the upstream issues.
+> - **Bottles are third-party software.** decant installs what Homebrew publishes and runs the post-install steps of a formula **without a sandbox** ([ADR-0014](docs/adr/0014-post-install-steps.md)).
+> - **It is not Homebrew** and is not affiliated with it. It is not meant to replace it.
+>
+> Use a throwaway prefix (`--prefix`) or a machine you can wipe.
 
-## Name
+## Status
 
-`decant` is pouring wine out of its bottle into another vessel, leaving the sediment behind. Installing a bottle is the same act here: pour its contents into the prefix and leave behind what must not come along. Homebrew and Blood already share a wine vocabulary (`Cellar`, `bottle`, `tap` there; `store vintage` in `blood --version`), and decanting is also a laboratory step that separates plasma from sediment.
+| Platform | What was observed | Not observed |
+|---|---|---|
+| Linux x86_64 | 366 tests, 46 golden dependency trees, 4 install benchmarks. A batch of **247 real formulae into one prefix** in a clean `ubuntu:22.04` container: **245 installed**, 0 unresolved libraries, 0 programs on the system's libc, `doctor` clean ([COVERAGE](docs/COVERAGE.md)). | Every one of the 247 started: 210 programs were run with `--version`, the rest have no such flag or are libraries. |
+| Linux arm64 | CI on 2026-12-28: 99 of 100 random formulae installed. | Nothing since. The later work (old-host support, post-install steps, `uses_from_macos`) has not run on arm64. |
+| macOS (Apple silicon) | CI on 2026-12-28: 100 of 100 random formulae installed with valid code signatures, 11 formulae with their dependencies ran. | Nothing since, and never on a real Mac. |
+| Other | | Intel macOS, Windows, other architectures: not supported. |
 
-The metaphor names the project and nothing else: code, commands and messages use Homebrew's own words (formula, bottle, keg, Cellar, tap). Two small unrelated GitHub projects share the name; no package in Homebrew, Arch or the Blood ecosystem list does. Alternatives and checks: [ADR-0001](docs/adr/0001-name-and-prefix.md).
+GitHub Actions is blocked on the author's account (spending limit), so the CI jobs written since the dates above have not run. Everything here is measured by the author unless marked otherwise; each claim cites the page that holds the numbers.
 
-## Why this exists
+On a Linux machine older than Homebrew's bottles (glibc below 2.39 or libstdc++ below 6.0.33: Ubuntu 22.04, for one) decant installs Homebrew's `glibc` and `gcc` as dependencies of everything, as `brew` does, and the programs run on them ([ADR-0015](docs/adr/0015-old-hosts-glibc-and-gcc.md): read what it costs).
 
-1. A real, bounded Blood program that exercises the parts a systems tool needs: HTTP and TLS, gzip and tar, SHA-256, SQLite, symlinks, file locking, and binary patching.
-2. Three mature clients already exist (zerobrew in Rust, nanobrew and malt in Zig). Their designs and their security fixes are the best specification available, so we read them closely and port the design, not the feature list. See [REFERENCES](docs/REFERENCES.md).
-3. Linux first, then macOS on Apple silicon (K6): the platform-specific parts sit behind one interface ([ARCHITECTURE](docs/ARCHITECTURE.md) section 4).
+## Quick start
 
-It is **not** meant to replace Homebrew, and it is **not** safe to use for real installs: Blood's `pkg/tls` and `std.crypto` are unaudited in 0.0.26 (see [SECURITY](docs/SECURITY.md)).
+You need the Blood toolchain **0.0.26** ([blood-lang.org](https://blood-lang.org)) and `git` (Blood fetches its packages with it).
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+cd app/cli && blood build -o /tmp/decant-bin/decant
+
+# a prefix of your own: at most 13 bytes, because files are relocated at the same width
+export D=/tmp/decant-bin/decant; P=/tmp/dt
+$D --prefix $P install jq
+$P/bin/jq --version
+$D --prefix $P list
+$D --prefix $P doctor --deps
+```
+
+The default prefix is `/opt/decant`, which you create yourself (`sudo install -d -o "$USER" /opt/decant`). Put `<prefix>/bin` on your `PATH` to use what you install. Exit status: 0 done, 1 something broke, 2 refused or misused.
+
+| Command | What it does |
+|---|---|
+| `install [--dry-run] [--no-post-install] NAME...` | resolve, download, verify, extract, relocate and link the formulae and their dependencies |
+| `uninstall [--force] NAME...` | remove a keg; refused while another one needs it |
+| `upgrade [--no-post-install] [NAME...]` | move to the version the formula API serves now; the new keg is complete before the old one is touched, and the old version stays in the store for `rollback` |
+| `rollback NAME` | go back to the previous version, without the network |
+| `list` | the installed kegs |
+| `postinstall NAME...` | run the post-install steps again |
+| `doctor [--fix] [--deps]` | compare the disk with the state database and with what the machine needs; `--deps` asks the formula API whether each keg has the dependencies its formula lists |
+| `cleanup` | remove the store entries that no keg refers to, and temporary leftovers |
+
+## What it does differently
+
+- **Bottles only.** A formula without a bottle for the host is refused; there are no source builds and no casks ([ADR-0002](docs/adr/0002-scope-bottles-only.md)).
+- **State in SQLite**, links recorded in a ledger, installs and version switches crash-safe, Ctrl-C ends an install between two steps ([INTERRUPTS](docs/INTERRUPTS.md)).
+- **Relocation without Ruby:** placeholders in text files, interpreter and RPATH in ELF, load commands and ad-hoc signatures in Mach-O, the build prefix written as machine code ([ADR-0009](docs/adr/0009-relocation.md), [ADR-0017](docs/adr/0017-placeholders-in-binary-files.md), [ADR-0018](docs/adr/0018-prefix-in-machine-code.md)).
+- **Post-install steps** that Homebrew publishes as data are run natively; a formula whose `post_install` is only Ruby is refused, not guessed ([docs/POST-INSTALL.md](docs/POST-INSTALL.md)).
+
+## Speed
+
+On a 2-CPU Linux runner, cold installs took 166 ms (`tree`), 335 ms (`jq`), 3.9 s (`wget`, 9 formulae) and 4.6 s (`git`) against 3.0 s, 4.6 s, 39.7 s and 74.5 s for `brew`; zerobrew and nanobrew are in [PERFORMANCE](docs/PERFORMANCE.md). That run is from 2026-12-28 and is **out of date**: since then decant installs more dependencies and runs post-install steps. `brew` was timed with `--skip-post-install`. Four formulae on one machine are not a benchmark of Homebrew.
 
 ## Scope
 
-In: formulae with a bottle for the host platform, their dependencies, `install`, `uninstall`, `upgrade`, `rollback`, `list`, `info`, `doctor`, and the post-install steps of a formula (`postinstall`, `--no-post-install`; [ADR-0014](docs/adr/0014-post-install-steps.md), [docs/POST-INSTALL.md](docs/POST-INSTALL.md)). They run without a sandbox: read the ADR before you use them. On a Linux machine older than Homebrew's bottles (glibc below 2.39 or libstdc++ below 6.0.33, Ubuntu 22.04 for one) decant installs Homebrew's `glibc` and `gcc` as dependencies of everything, as `brew` does, and runs the programs on them ([ADR-0015](docs/adr/0015-old-hosts-glibc-and-gcc.md): read what it costs).
+In: formulae with a bottle for the host, their dependencies (including Homebrew's `uses_from_macos` entries on Linux, [ADR-0016](docs/adr/0016-uses-from-macos.md)), and the commands above.
 
-Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source builds, services, the Ruby `post_install` of a formula that has no steps, taps other than homebrew-core, TUI, `.deb` support, self-update.
+Out, on purpose: casks, source builds, services, taps other than homebrew-core, the Ruby `post_install`, a TUI, `.deb` support, self-update.
 
-## Use
+Known limits, from the 247-formula batch: `btrfs-progs` conflicts with `krb5` (both ship `bin/compile_et`; decant refuses to overwrite files it did not create); `mariadb@11.8` needs to `chown` to another user; a file over 512 MiB that holds the build prefix is refused ([COVERAGE](docs/COVERAGE.md)). A prefix made before a change may lack the dependencies that change adds: `doctor --deps --fix` finds and adds them.
 
-```
-export PATH="$HOME/.blood/bin:$PATH"
-cd app/cli && blood build -o /tmp/decant-bin/decant
-/tmp/decant-bin/decant --prefix /tmp/dt install micro      # statically linked formulae only, for now
-/tmp/decant-bin/decant --prefix /tmp/dt list
-/tmp/decant-bin/decant --prefix /tmp/dt doctor [--fix] [--deps]   # --deps asks the formula API whether each keg has the dependencies its formula lists
-/tmp/decant-bin/decant --prefix /tmp/dt upgrade | rollback micro | uninstall micro | cleanup
-```
-
-Exit status: 0 done, 1 something broke, 2 refused or misused. `--prefix` is the only way to move the prefix; the default is `/opt/decant`, which you create yourself. Use a throwaway prefix: this is a learning project (see above).
-
-## Map
+## Documents
 
 | Document | What it answers |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | layers, on-disk layout, flows, data model, the `Platform` interface |
-| [docs/REFERENCES.md](docs/REFERENCES.md) | where each design element comes from (repo, file, line), what we take and what we refuse, licence duties |
-| [docs/SECURITY.md](docs/SECURITY.md) | threat model, the checklist drawn from the three clients, how Blood enforces each item, required tests |
-| [docs/BLOOD-FIT.md](docs/BLOOD-FIT.md) | what Blood 0.0.25 provides for each need, verified or not, and the spike that settles the unknowns |
-| [docs/PROBLEMS.md](docs/PROBLEMS.md) | running log of the friction met with Blood and its tools, with measurements |
-| [docs/PLAN.md](docs/PLAN.md) | milestones, acceptance, and kill criteria |
-| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | CI benchmark against Homebrew, zerobrew and nanobrew; where the time goes |
-| [docs/INTERRUPTS.md](docs/INTERRUPTS.md) | what Ctrl-C and SIGTERM do to `install` and `upgrade`, and how it is built |
-| [docs/CONCURRENCY.md](docs/CONCURRENCY.md) | how Blood does concurrency and where decant overlaps work, for someone new to the subject |
-| [docs/PRODUCTION.md](docs/PRODUCTION.md) | what stands between decant and real use, with the upstream TLS and crypto issues |
-| [docs/adr/](docs/adr/) | decision records |
-| [docs/REFERENCE-COPIES.md](docs/REFERENCE-COPIES.md) | the local, untracked `reference/` directory: upstream files we study, how to restore them (`scripts/restore-reference.sh`) |
+| [docs/SECURITY.md](docs/SECURITY.md), [SECURITY.md](SECURITY.md) | threat model and checklist; how to report a vulnerability |
+| [docs/PRODUCTION.md](docs/PRODUCTION.md) | what stands between decant and real use |
+| [docs/COVERAGE.md](docs/COVERAGE.md) | the batch of 247 real formulae: method, results, what failed and why |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | benchmarks against Homebrew, zerobrew and nanobrew, and where the time goes |
+| [docs/CONCURRENCY.md](docs/CONCURRENCY.md), [docs/INTERRUPTS.md](docs/INTERRUPTS.md) | how Blood does concurrency and where decant uses it; what Ctrl-C does |
+| [docs/PLAN.md](docs/PLAN.md) | milestones, acceptance and kill criteria, with their status |
+| [docs/PROBLEMS.md](docs/PROBLEMS.md), [docs/UPSTREAM.md](docs/UPSTREAM.md) | friction met with Blood and its tools; what was reported upstream |
+| [docs/REFERENCES.md](docs/REFERENCES.md) | where each design element comes from (repo, file, line), what is taken and what is refused |
+| [docs/adr/](docs/adr/) | the decision records |
 
 ## Layout
 
 ```
-app/         Blood workspace of six packages: `core/` (pure: names, digests, prefix, tags, versions, formula decode, bottle selection, resolver, plan, archive path rules, link plan), `db/` (state file: schema, migrations, queries), `store/` (`.Fs`: verified blobs, streaming extraction, durable publish, lock, cellar, symlink primitives) `net/` (the live registry: formula API and GHCR flow, the only package with the network), `app/` (commands: install, uninstall, upgrade, rollback, cleanup, doctor, formula cache) and `cli/` (the `decant` program)
+app/         Blood workspace: core/ (pure: names, digests, formulae, plan, relocation), db/ (SQLite state), store/ (files: verified blobs,
+             extraction, cellar, links), post/ (post-install steps), net/ (the only package with the network), app/ (commands), cli/ (the binary)
 docs/        the documents above
+golden/      expected dependency trees checked by the smoke test
 lab/         spikes and evidence scripts (throwaway)
-reference/   not in git: upstream source copies, restored by scripts/restore-reference.sh (docs/REFERENCE-COPIES.md)
+.github/     CI and the scripts it runs (smoke, batch, benchmark)
 ```
 
-## License
+## Name
 
-decant is licensed under **MIT OR Apache-2.0**, at your option: [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). Credits and third-party notices are in [NOTICE](NOTICE). `reference/` is not part of the repository (see [docs/REFERENCE-COPIES.md](docs/REFERENCE-COPIES.md)). Bottles you install are third-party software under their own licences, and decant is not affiliated with Homebrew.
+`decant` is pouring wine out of its bottle into another vessel, leaving the sediment behind: installing a bottle is the same act. Homebrew and Blood already share a wine vocabulary (`Cellar`, `bottle`, `tap`; `store vintage` in `blood --version`). The metaphor names the project and nothing else: code, commands and messages use Homebrew's own words. Alternatives and checks: [ADR-0001](docs/adr/0001-name-and-prefix.md).
 
-decant is pre-1.0 and runs on Blood 0.0.x, whose TLS and crypto are unaudited (see [SECURITY](SECURITY.md)); do not use it for installs that matter. Contributions: [CONTRIBUTING](CONTRIBUTING.md).
+## Contributing, security, license
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the scope and the local gate (`blood check`, `test`, `lint`, `bandage`). Vulnerabilities: [SECURITY.md](SECURITY.md), by GitHub's private reporting, not a public issue.
+
+decant is licensed under **MIT OR Apache-2.0**, at your option: [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). Credits and third-party notices: [NOTICE](NOTICE). Bottles you install are third-party software under their own licences.
