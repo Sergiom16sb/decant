@@ -24,6 +24,9 @@ test "render: doctor findings and a link conflict read as sentences" {
     assert render_finding(Finding.BadLink { path: "bin/x", want: "a", have: "b" }) == "wrong link bin/x: points to b, should be a"
     assert render_error(UseError.Install { name: "micro", why: InstallError.Link { why: LinkError.Conflicts { paths: ["bin/micro", "share/x"], held: [] } } }) == "micro would overwrite files decant did not create (nothing was changed): bin/micro, share/x"
     assert render_error(UseError.Install { name: "e2fsprogs", why: InstallError.Link { why: LinkError.Conflicts { paths: ["bin/compile_et", "share/x"], held: [("bin/compile_et", "krb5")] } } }) == "e2fsprogs would overwrite links of other formulae or files decant did not create (nothing was changed): bin/compile_et (linked by krb5), share/x"
+    assert render_host_finding(HostFinding.LoaderLink { have: "", want: "/lib64/ld.so" }) == "missing loader link lib/ld.so (should be -> /lib64/ld.so)"
+    assert render_host_finding(HostFinding.LoaderLink { have: "/a", want: "/b" }) == "wrong loader link lib/ld.so: points to /a, should be /b"
+    assert render_host_finding(HostFinding.Interpreters { name: "gcc", version: "16.2.0", programs: 33 }) == "keg gcc 16.2.0 has 33 programs that name another loader than lib/ld.so (this machine needs the glibc formula)"
     assert !render_finding(Finding.StaleWork { path: "bin/\u{1b}x" }).contains("\u{1b}")
 }
 

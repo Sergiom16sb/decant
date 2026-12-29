@@ -138,3 +138,67 @@ test "doctor: the links a keg's post-install steps made are put in the ledger as
         assert exists("bin/users-own")?
     }
 }
+
+fn put_program(keg: str, rel: str, interp: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = "${PREFIX}/Cellar/${keg}/${rel}"
+    std.sys.Fs.make_dir_all(decant.store.parent_of(at))?
+    std.sys.Fs.write(at, small_elf(interp, "/x"))?
+}
+
+fn interp_of(keg: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read("${PREFIX}/Cellar/${keg}/${rel}")?
+    match decant.core.interpreter_of(data.view_of()) { .Some(i) => i.2.clone(), .None => "" }
+}
+
+fn with_loader_link(to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    fake_loader()?
+    std.sys.Fs.make_dir_all("${PREFIX}/lib")?
+    std.sys.Fs.symlink(to, "${PREFIX}/lib/ld.so")?
+}
+
+test "doctor on a machine that needs the glibc formula: a program that names another loader is found and pointed at the prefix's, glibc's own and a modern machine are left alone" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        world(mut db)?
+        put_entry("b", "glibc", "2.39", [("lib/libc.so", "c")], none())?
+        let _ = install(mut db, "b", "glibc", "2.39")?
+        with_loader_link("${PREFIX}/opt/glibc/bin/ld.so")?
+        put_program("hello/2.12.3", "bin/prog", "/lib64/ld-linux-x86-64.so.2")?
+        put_program("hello/2.12.3", "bin/ours", "${PREFIX}/lib/ld.so")?
+        put_program("glibc/2.39", "bin/ld.so", "/lib64/ld-linux-x86-64.so.2")?
+        // a keg that is not linked (what `rollback` leaves) is not judged
+        put_entry("c", "other", "1.0", [("lib/x", "x")], none())?
+        let staged = install(mut db, "c", "other", "1.0")?
+        match staged { .Ok(st) => { decant.db.set_state(mut db, st.id, decant.core.KegState.Unlinked)? }, .Err(_) => { assert false } }
+        put_program("other/1.0", "bin/p", "/lib64/ld-linux-x86-64.so.2")?
+        let old = old_host()?
+        assert check_host(mut db, PREFIX, old)? == [HostFinding.Interpreters { name: "hello", version: "2.12.3", programs: 1 }]
+        assert check_host(mut db, PREFIX, host()?)? == []
+        assert repair_host(PREFIX, old, check_host(mut db, PREFIX, old)?)? == 1
+        assert interp_of("hello/2.12.3", "bin/prog")? == "${PREFIX}/lib/ld.so"
+        assert interp_of("glibc/2.39", "bin/ld.so")? == "/lib64/ld-linux-x86-64.so.2"
+        assert check_host(mut db, PREFIX, old)? == []
+    }
+}
+
+test "doctor, the loader link: missing, or still on the machine's loader after glibc came; an empty prefix has none to check" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_db()?
+        defer db.close()
+        fake_loader()?
+        assert check_host(mut db, PREFIX, host()?)? == []
+        world(mut db)?
+        assert check_host(mut db, PREFIX, host()?)? == [HostFinding.LoaderLink { have: "", want: "/lib64/ld-linux-x86-64.so.2" }]
+        assert repair_host(PREFIX, host()?, check_host(mut db, PREFIX, host()?)?)? == 1
+        assert std.sys.Fs.read_link("${PREFIX}/lib/ld.so")? == "/lib64/ld-linux-x86-64.so.2"
+        assert check_host(mut db, PREFIX, host()?)? == []
+        std.sys.Fs.make_dir_all("${PREFIX}/opt/glibc/bin")?
+        std.sys.Fs.write("${PREFIX}/opt/glibc/bin/ld.so", std.bytes.of_str("loader"))?
+        let want = "${PREFIX}/opt/glibc/bin/ld.so"
+        assert check_host(mut db, PREFIX, host()?)? == [HostFinding.LoaderLink { have: "/lib64/ld-linux-x86-64.so.2", want: want.clone() }]
+        assert repair_host(PREFIX, host()?, check_host(mut db, PREFIX, host()?)?)? == 1
+        assert std.sys.Fs.read_link("${PREFIX}/lib/ld.so")? == want
+        assert check_host(mut db, PREFIX, host()?)? == []
+    }
+}

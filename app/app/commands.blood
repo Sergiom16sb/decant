@@ -449,6 +449,18 @@ fn audit_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, fix: b
     gaps
 }
 
+/// What the machine's loader asks of the prefix, optionally put right (`hostcheck.blood`). Linux only; nothing on macOS.
+pub fn run_host_check(prefix: str, host: decant.core.Host, fix: bool) -> (Vec<HostFinding>, u64) needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(host_check_in(mut db, prefix, host, fix)?) } catch { e => .Err(e) })?
+}
+
+fn host_check_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, fix: bool) -> (Vec<HostFinding>, u64) needs { std.sys.Fs } fails { UseError } {
+    let found = check_host(mut db, prefix, host) catch { e => { fail UseError.Doctor { why: e } } }
+    if !fix { return (found, 0) }
+    let fixed = repair_host(prefix, host, found) catch { e => { fail UseError.Doctor { why: e } } }
+    (found, fixed)
+}
+
 /// Every directory under `<prefix>/tmp`. Called with the lock held, so none of them is in use.
 fn sweep_tmp(prefix: str) -> u64 needs { std.sys.Fs } fails { UseError } {
     let dir = "${prefix}/tmp"

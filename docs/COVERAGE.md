@@ -64,6 +64,20 @@ Where the lists of the ten differ: `gcc` installs on 22.04 (its step finds the c
 
 The libraries are listed with `<prefix>/lib/ld.so --list`, not `ldd`: on a machine older than the bottles `ldd` uses the machine's loader and reports every glibc version as missing. Object files (`crtbegin.o`, `python.o`) are skipped; the first run counted eight formulae because of them.
 
+### The second run on 22.04, with every fix of the day
+
+After the limit of 512 MiB, the icon cache, the binary placeholders (ADR-0017) and the others, decant was built again inside a clean `ubuntu:22.04` and the same 247 formulae were installed into an empty prefix (a user entry for uid 1000 and for `nobody` was given to the container, so the post-install steps of `postgresql` and `mariadb` have a user to look up).
+
+| | first 22.04 run | second |
+|---|---|---|
+| installed | 237 of 247 | **245 of 247** |
+| formulae with an unresolved library | 0 of 230 | 0 of 238 |
+| programs started | 203 | 210 (plus the 3 harmless flags again) |
+| 2 485 ELF programs of `bin` and `sbin`: libc from | the prefix 2 397, the system 0 | the prefix 2 401, the system **0**, none 84 (static) |
+| `doctor`, `doctor --deps` | nothing wrong | nothing wrong |
+
+The two left: `btrfs-progs` (the real conflict with `krb5`, above) and `mariadb@11.8` (its `chown` to another user is refused to a user who is not root: the container). `postgresql@16`, `@17`, `@18`, `gcc`, `mise`, `pandoc`, `argocd`, `qalculate-gtk` and `spek` all install now. 40 GB on disk.
+
 ## Repeating it
 
 ```

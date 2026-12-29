@@ -1,0 +1,68 @@
+namespace decant.app
+
+// `doctor` on Linux: what the machine's loader asks of the prefix (docs/adr/0015). Two things belong to no keg and so are not in
+// the ledger: the link `<prefix>/lib/ld.so`, and, on a machine that needs the glibc formula, the interpreter that each program of
+// each keg names. A crash between the link of a keg and the rewrite of its programs (`install_keg` does both in one call, the
+// rewrite comes after), or a keg rebuilt from the store, leaves a program that cannot start; neither is a ledger row, so
+// `diagnose` cannot see them.
+
+@derive(Eq, Show)
+pub enum HostFinding {
+    /// `<prefix>/lib/ld.so` is not where it should be: `have` is empty when it is missing, `<not a symlink>` for anything else.
+    LoaderLink { have: str, want: str },
+    /// A linked keg with `programs` ELF programs that name another interpreter than the loader link of the prefix.
+    Interpreters { name: str, version: str, programs: u64 },
+}
+
+fn host_io(e: std.sys.IoError) -> DoctorError { DoctorError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } }
+
+/// The loader link, when the machine has a loader decant knows and the prefix has a keg.
+fn check_link(prefix: str, machine: str, mut out: Vec<HostFinding>) needs { std.sys.Fs } fails { DoctorError } {
+    let want = wanted_loader(prefix, machine) catch { e => { fail DoctorError.Io { what: std.text.show(e) } } }
+    let seen = try { decant.store.existing_at(loader_link(prefix))? } catch { e => { fail host_io(e) } }
+    let have = match seen {
+        decant.core.Existing.Symlink { target } => target.clone(),
+        decant.core.Existing.Missing => "",
+        decant.core.Existing.Other => "<not a symlink>",
+    }
+    if have != want { out.push(HostFinding.LoaderLink { have, want }) }
+}
+
+/// What is wrong with the loader link and, on a machine older than the bottles, with the interpreters of the programs.
+pub fn check_host(mut db: decant.db.State, prefix: str, host: decant.core.Host) -> Vec<HostFinding> needs { std.sys.Fs } fails { DoctorError } {
+    let out: Vec<HostFinding> = []
+    if host.built_for != decant.core.BUILT_FOR_LINUX { return out }
+    let machine = match host.loader() { .Some(l) => l, .None => { return out } }
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail DoctorError.Db { why: e.clone() } } }
+    if kegs.len() == 0 { return out }
+    check_link(prefix, machine, mut out)?
+    if !host.libc.glibc { return out }
+    for k in kegs {
+        if k.state != decant.core.KegState.Linked { continue }
+        let name = k.name.token()
+        if name == "glibc" || name.starts_with("glibc@") { continue }
+        let n = decant.store.foreign_interpreters(decant.store.keg_dir(prefix, k.name, k.version), loader_link(prefix)) catch { e => { fail DoctorError.Io { what: std.text.show(e) } } }
+        if n > 0 { out.push(HostFinding.Interpreters { name, version: k.version.raw(), programs: n }) }
+    }
+    out
+}
+
+/// Put the loader link right and point the programs at it again. Returns how many findings were fixed.
+pub fn repair_host(prefix: str, host: decant.core.Host, findings: Vec<HostFinding>) -> u64 needs { std.sys.Fs } fails { DoctorError } {
+    let machine = match host.loader() { .Some(l) => l, .None => { return 0 } }
+    let fixed: u64 = 0
+    for f in findings {
+        match f {
+            HostFinding.LoaderLink { have, want } => {
+                let _ = ensure_loader(prefix, machine) catch { e => { fail DoctorError.Io { what: std.text.show(e) } } }
+            },
+            HostFinding.Interpreters { name, version, programs } => {
+                let n = decant.core.ValidName.parse(name) catch { e => { fail DoctorError.Io { what: "keg name" } } }
+                let v = decant.core.PkgVersion.parse(version) catch { e => { fail DoctorError.Io { what: "keg version" } } }
+                let _ = decant.store.point_interpreters(decant.store.keg_dir(prefix, n, v), loader_link(prefix)) catch { e => { fail DoctorError.Io { what: "${name} ${version}: ${std.text.show(e)}" } } }
+            },
+        }
+        fixed = fixed + 1
+    }
+    fixed
+}

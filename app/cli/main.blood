@@ -111,11 +111,14 @@ priv fn do_rollback(prefix: str, built_for: str, raw: str) -> u8 needs { std.sys
 priv fn do_doctor(prefix: str, host: decant.core.Host, fix: bool, deps: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let r = try { decant.app.run_doctor(prefix, host.built_for, fix)? } catch { e => { return code_of(e) } }
     for f in r.0 { out(decant.app.render_finding(f)) }
+    let machine = try { decant.app.run_host_check(prefix, host, fix)? } catch { e => { return code_of(e) } }
+    for f in machine.0 { out(decant.app.render_host_finding(f)) }
     let gaps: Vec<decant.core.DepGap> = if deps { try { decant.app.audit_deps(prefix, host, fix)? } catch { e => { return code_of(e) } } } else { [] }
     for g in gaps { out(decant.app.render_gap(g)) }
-    if r.0.len() == 0 && gaps.len() == 0 { out("nothing wrong") }
-    if fix { out("fixed ${r.1.fixed + gaps.len()}, left ${r.1.left.len()}") }
-    if (r.0.len() == 0 && gaps.len() == 0) || (fix && r.1.left.len() == 0) { 0 } else { 1 }
+    let clean = r.0.len() == 0 && machine.0.len() == 0 && gaps.len() == 0
+    if clean { out("nothing wrong") }
+    if fix { out("fixed ${r.1.fixed + machine.1 + gaps.len()}, left ${r.1.left.len()}") }
+    if clean || (fix && r.1.left.len() == 0) { 0 } else { 1 }
 }
 
 priv fn do_cleanup(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
@@ -186,19 +189,24 @@ priv fn dotted(v: Option<Vec<u64>>) -> str {
     }
 }
 
-/// The commands that plan an install. They need to know whether this machine is older than the bottles (docs/adr/0015).
+/// The commands that plan an install. They need to know whether this machine is older than the bottles (docs/adr/0015), and say so.
 priv fn plans_installs(cmd: Cmd) -> bool {
     match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Doctor { deps, .. } => deps, _ => false }
 }
 
+/// `doctor` also asks, without saying so: it checks the loader link and the interpreters on a machine that needs the glibc formula.
+priv fn asks_the_machine(cmd: Cmd) -> bool {
+    match cmd { .Doctor { .. } => true, _ => plans_installs(cmd) }
+}
+
 /// The host, with what an old Linux needs besides the bottles: asked of the machine's loader, and said when it is something.
 priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
-    if r.post.macos || !plans_installs(r.cmd) { return r.host.clone() }
+    if r.post.macos || !asks_the_machine(r.cmd) { return r.host.clone() }
     let loader = match r.host.loader() { .Some(l) => l, .None => { return r.host.clone() } }
     let facts = decant.post.probe_libc(loader)
     let forced = decant.core.LibcNeeds { glibc: r.force_libc, gcc: r.force_compiler }
     let needs = decant.core.needs_for(facts.glibc, facts.libstdcxx).union(forced)
-    if needs.glibc || needs.gcc {
+    if (needs.glibc || needs.gcc) && plans_installs(r.cmd) {
         err("this machine has glibc ${dotted(facts.glibc)} and libstdc++ ${dotted(facts.libstdcxx)}; Homebrew's bottles need glibc ${decant.core.GLIBC_BUILT_WITH[0]}.${decant.core.GLIBC_BUILT_WITH[1]} and libstdc++ 6.0.33, so ${if needs.glibc { "glibc and gcc" } else { "gcc" }} are installed as dependencies of everything (docs/adr/0015)")
     }
     r.host.with_libc(needs)

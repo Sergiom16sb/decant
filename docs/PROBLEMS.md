@@ -40,6 +40,8 @@ Status: `open` (no workaround), `worked around`, `upstream` (reported or reporta
 | P32 | N10 | The interpreter string of an ELF program cannot grow in place: the build machine's loader leaves 28 bytes, so `<prefix>/lib/ld.so` fits only for a prefix of at most 16 characters (15 on arm64); the default `/opt/decant` does, `/home/linuxbrew/.linuxbrew` does not, and the install of `gcc` on an old host with such a prefix ends in a refusal that names the file | `set_interpreter`, `store/interp_tests.blood` |
 | P33 | N11 | decant ignored `uses_from_macos`: on Linux those entries are ordinary dependencies in Homebrew, so 1 412 of 8 811 formulae were installed without part of what they need (`curl` without `krb5` and `openldap`: `libldap.so.2` not found on Ubuntu 22.04; `git` without `curl` and `expat`). The API lists them apart from `dependencies`, with tags and bounds. **Fixed by N11 on 2026-12-29** (ADR-0016) | `brew deps --1 git` on Linux; `Formula#dependencies_hash`, `UsesFromMacOSDependency` of Homebrew 7.0.19 |
 | P34 | N11 | The formula API does not serve aliases: `/api/formula/python.json` and `/api/formula/openssl.json` are 404, and only the bulk `formula.json` (33 MB) lists them in `"aliases"`. `uses_from_macos "python"` (69 formulae at runtime) names an alias; decant resolves the two there are with a table of two entries and checks it in CI | the index of 2026-12-29 |
+| P35 | N12 | Slicing a `str` at a place that is inside a multibyte character traps (`utf8_boundary`) and ends the process with a backtrace: no value to catch. decant's `doctor` cut file names with `s[len - suffix.len()..len]` to test a suffix; a bottle with names in Korean, Arabic or Japanese (`qtvirtualkeyboard`, `mariadb@11.8`) killed `install`, and `doctor` on the whole prefix. `blood check` and `blood lint` said nothing. 3 of 247 real formulae met it | the batch of docs/COVERAGE.md, 2026-12-29; `app/app/doctor.blood` before `d7e12e9` |
+| P36 | N12 | `std.sys.Fs.stat(path: str)` is `lstat`: it answers `Symlink` for a link, and the only `str` form that follows links does not exist (`stat_follow_os` takes an `OsPath`). decant's post-install check of a program used `stat` after resolving the path, and refused `gtk3-update-icon-cache`, which is a link to `gtk-update-icon-cache` (so `qemu` did not finish its steps). The doc comment says so; the name does not | `blood show std.sys.Fs.stat`; fixed in decant by statting the resolved path (`6152d0a`) |
 
 ## P1: build time depends on the disk
 
@@ -133,6 +135,8 @@ Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that
 | P32 | A limit we keep: lifting it needs an ELF editor that moves segments (ADR-0015, alternatives); nothing upstream | |
 | P33 | decant's own gap, fixed with N11 (ADR-0016); nothing upstream | |
 | P34 | Homebrew's API, not Blood: outside the upstream rule of this repo (`anomalyco/blood`); not filed anywhere. The table and `.github/aliases.sh` are the workaround | |
+| P35 | Already upstream: #4730 (open, 0 comments: "Lint: warn when a `str` is cut at a place that wasn't checked"). Not filed again; a comment with this case (U13) is drafted. decant's own fix: `str.ends_with` | Candidate comment on #4730; the owner decides |
+| P36 | Already upstream: #7597 (open, 1 comment: add `stat_follow(path: str)`). Not filed again; a comment is drafted (U14). decant's own fix: stat the resolved path | Candidate comment on #7597; the owner decides |
 
 ### Rule that came out of this
 

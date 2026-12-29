@@ -21,8 +21,8 @@ fn io_of(e: std.sys.IoError) -> InterpError { InterpError.Io { what: "${e.path}:
 /// How much of a file is read to find out whether it is an ELF program and what its interpreter is.
 const HEAD_BYTES: u64 = 4096
 
-/// One regular file: nothing unless it is an ELF program with another interpreter than `loader`.
-fn point_one(path: str, rel: str, loader: str, mut changed: u64) needs { std.sys.Fs } fails { InterpError } {
+/// One regular file: nothing unless it is an ELF program with another interpreter than `loader`. With `dry` it only counts it.
+fn point_one(path: str, rel: str, loader: str, dry: bool, mut changed: u64) needs { std.sys.Fs } fails { InterpError } {
     let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch { e => { fail io_of(e) } }
     let buf = std.bytes.Bytes.with_capacity(HEAD_BYTES)
     let n = try { std.sys.Fs.read_at(fd, 0, HEAD_BYTES, mut buf)? } catch { e => { std.sys.Fs.close_quiet(move fd); fail io_of(e) } }
@@ -30,6 +30,7 @@ fn point_one(path: str, rel: str, loader: str, mut changed: u64) needs { std.sys
     if n < 64 { return }
     let info = match decant.core.interpreter_of(buf.view_of()) { .Some(i) => i, .None => { return } }
     if info.2 == loader || info.2.len() == 0 { return }
+    if dry { changed = changed + 1; return }
     if loader.len() + 1 > info.1 { fail InterpError.TooLong { path: rel.clone(), was: info.2.clone() } }
     let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_of(e) } }
     if st.len > decant.core.MAX_RELOCATE_BYTES { fail InterpError.TooLarge { path: rel.clone() } }
@@ -48,13 +49,13 @@ fn point_one(path: str, rel: str, loader: str, mut changed: u64) needs { std.sys
     changed = changed + 1
 }
 
-fn point_tree(dir: str, rel: str, loader: str, mut changed: u64) needs { std.sys.Fs } fails { InterpError } {
+fn point_tree(dir: str, rel: str, loader: str, dry: bool, mut changed: u64) needs { std.sys.Fs } fails { InterpError } {
     for e in try { std.sys.Fs.list(dir)? } catch { x => { fail io_of(x) } } {
         let here = if rel.len() == 0 { e.name.clone() } else { "${rel}/${e.name}" }
         let path = "${dir}/${e.name}"
         match e.kind {
-            std.sys.FileKind.Dir => { point_tree(path, here, loader, mut changed)? },
-            std.sys.FileKind.File => { point_one(path, here, loader, mut changed)? },
+            std.sys.FileKind.Dir => { point_tree(path, here, loader, dry, mut changed)? },
+            std.sys.FileKind.File => { point_one(path, here, loader, dry, mut changed)? },
             _ => {},
         }
     }
@@ -63,6 +64,13 @@ fn point_tree(dir: str, rel: str, loader: str, mut changed: u64) needs { std.sys
 /// Point every ELF program of `keg` at `loader` as its interpreter. Returns how many files were rewritten.
 pub fn point_interpreters(keg: str, loader: str) -> u64 needs { std.sys.Fs } fails { InterpError } {
     let changed: u64 = 0
-    point_tree(keg, "", loader, mut changed)?
+    point_tree(keg, "", loader, false, mut changed)?
     changed
+}
+
+/// How many ELF programs of `keg` name another interpreter than `loader`: what `point_interpreters` would rewrite, left as it is.
+pub fn foreign_interpreters(keg: str, loader: str) -> u64 needs { std.sys.Fs } fails { InterpError } {
+    let found: u64 = 0
+    point_tree(keg, "", loader, true, mut found)?
+    found
 }

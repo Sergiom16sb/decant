@@ -142,3 +142,11 @@ pub fn render_gap(g: decant.core.DepGap) -> str {
     if g.unrecorded.len() > 0 { parts.push("installed but not in its ledger row: ${names_text(g.unrecorded)}") }
     "keg ${p(g.name.token())} ${p(g.version.raw())} lacks dependencies its formula asks for (${std.text.join(parts, "; ")})"
 }
+
+/// One line per finding of `check_host`.
+pub fn render_host_finding(f: HostFinding) -> str {
+    match f {
+        .LoaderLink { have, want } => if have.len() == 0 { "missing loader link lib/ld.so (should be -> ${p(want)})" } else { "wrong loader link lib/ld.so: points to ${p(have)}, should be ${p(want)}" },
+        .Interpreters { name, version, programs } => "keg ${p(name)} ${p(version)} has ${programs} programs that name another loader than lib/ld.so (this machine needs the glibc formula)",
+    }
+}
