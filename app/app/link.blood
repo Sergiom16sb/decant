@@ -11,8 +11,9 @@ namespace decant.app
 
 @derive(Eq, Show)
 pub enum LinkError {
-    /// Paths that already exist and are not ours. Nothing was changed.
-    Conflicts { paths: Vec<str> },
+    /// Paths that already exist and are not ours. Nothing was changed. `held` says, for the paths another keg of the ledger
+    /// owns, which formula it is (`path`, `formula`); the others are files or links decant did not make.
+    Conflicts { paths: Vec<str>, held: Vec<(str, str)> },
     Db { why: decant.db.DbError },
     Io { what: str },
     Missing { what: str },
@@ -27,7 +28,7 @@ fn lift_db(e: decant.db.DbError) -> LinkError { LinkError.Db { why: e.clone() } 
 
 /// One link to make: what to do, whether the ledger already has the row, and, for a replacement,
 /// the text the symlink has now.
-struct Plan { spec: decant.core.LinkSpec, action: decant.core.LinkAction, owned: bool, was: str }
+struct Plan { spec: decant.core.LinkSpec, action: decant.core.LinkAction, owned: bool, owner: Option<i64>, was: str }
 
 /// Classify every link of `specs` for keg `keg`. Paths the keg `old` owns (a version switch of the
 /// same formula) may be re-pointed.
@@ -44,7 +45,7 @@ fn precheck(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Opt
         let eff_owner: Option<i64> = if freed { .None } else { owner }
         let action = if freed { decant.core.classify_replacing(s, seen, formula) } else { decant.core.classify(s, seen, eff_owner, keg.id) }
         let was = match seen { decant.core.Existing.Symlink { target } => target.clone(), _ => "" }
-        out.push(Plan { spec: s.clone(), action, owned: eff_owner == .Some(keg.id), was })
+        out.push(Plan { spec: s.clone(), action, owned: eff_owner == .Some(keg.id), owner: eff_owner, was })
     }
     out
 }
@@ -52,6 +53,17 @@ fn precheck(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Opt
 fn conflicts_of(plans: Vec<Plan>) -> Vec<str> {
     let out: Vec<str> = []
     for p in plans { match p.action { decant.core.LinkAction.Conflict { kind } => { out.push(p.spec.path.clone()) }, _ => {} } }
+    out
+}
+
+/// The conflicts that are links of another keg of the ledger, with that keg's formula.
+fn held_by_others(mut db: decant.db.State, plans: Vec<Plan>) -> Vec<(str, str)> needs { std.sys.Fs } fails { LinkError } {
+    let out: Vec<(str, str)> = []
+    for p in plans {
+        match p.action { decant.core.LinkAction.Conflict { kind } => { if kind != decant.core.ConflictKind.OtherKeg { continue } }, _ => { continue } }
+        let id = match p.owner { .Some(i) => i, .None => { continue } }
+        match (decant.db.keg_by_id(mut db, id) catch { e => { fail db_err(e) } }) { .Some(k) => { out.push((p.spec.path.clone(), k.name.token())) }, .None => {} }
+    }
     out
 }
 
@@ -126,7 +138,7 @@ fn drop_leftovers(prefix: str, rows: Vec<decant.core.LinkRow>, plans: Vec<Plan>)
 pub fn relink(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Option<decant.core.Keg>) -> Linked needs { std.sys.Fs } fails { LinkError } {
     let plans = precheck(mut db, prefix, keg.clone(), old.clone(), specs_for(prefix, keg)?)?
     let bad = conflicts_of(plans)
-    if bad.len() > 0 { fail LinkError.Conflicts { paths: bad } }
+    if bad.len() > 0 { fail LinkError.Conflicts { paths: bad, held: held_by_others(mut db, plans)? } }
     let old_rows: Vec<decant.core.LinkRow> = match old.clone() { .Some(o) => decant.db.links_of(mut db, o.id) catch { e => { fail db_err(e) } }, .None => [] }
     let created: u64 = 0
     let adopted: u64 = 0

@@ -58,12 +58,24 @@ fn fetch_text(name: str, e: FetchError) -> str {
     }
 }
 
+/// The paths a keg cannot link; the ones that are links of another formula say whose.
+fn conflict_text(name: str, paths: Vec<str>, held: Vec<(str, str)>) -> str {
+    if held.len() == 0 { return "${p(name)} would overwrite files decant did not create (nothing was changed): ${p(std.text.join(paths, ", "))}" }
+    let shown: Vec<str> = []
+    for path in paths {
+        let who = ""
+        for h in held { if h.0 == path { who = h.1.clone() } }
+        shown.push(if who.len() == 0 { p(path) } else { "${p(path)} (linked by ${p(who)})" })
+    }
+    "${p(name)} would overwrite links of other formulae or files decant did not create (nothing was changed): ${std.text.join(shown, ", ")}"
+}
+
 fn install_text(name: str, e: InstallError) -> str {
     match e {
         .HasDependents { names } => "cannot remove ${p(name)}: needed by ${p(std.text.join(names, ", "))} (use --force)",
         .AnotherVersionLinked { version } => "${p(name)} ${p(version)} is linked already",
         .Link { why } => match why {
-            LinkError.Conflicts { paths } => "${p(name)} would overwrite files decant did not create (nothing was changed): ${p(std.text.join(paths, ", "))}",
+            LinkError.Conflicts { paths, held } => conflict_text(name, paths, held),
             _ => "could not link ${p(name)}: ${p(std.text.show(why))}",
         },
         .Cellar { why } => match why {

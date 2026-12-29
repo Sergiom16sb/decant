@@ -35,8 +35,12 @@ test "install: doing it again changes nothing and is not an error" {
     }
 }
 
+fn refused_holders(r: Result<Staged, InstallError>) -> Vec<(str, str)> {
+    match r { .Err(InstallError.Link { why: LinkError.Conflicts { held, .. } }) => held.clone(), _ => [("<not a conflict>", "")] }
+}
+
 fn refused_paths(r: Result<Staged, InstallError>) -> Vec<str> {
-    match r { .Err(InstallError.Link { why: LinkError.Conflicts { paths } }) => paths.clone(), _ => ["<not a conflict>"] }
+    match r { .Err(InstallError.Link { why: LinkError.Conflicts { paths, .. } }) => paths.clone(), _ => ["<not a conflict>"] }
 }
 
 /// Nothing of `hello` is in the prefix: no keg row, no Cellar directory, no symlink, no opt link.
@@ -98,7 +102,9 @@ test "S16: two formulae that ship the same path: the second is refused, the firs
         let db = open_db()?
         defer db.close()
         let _ = install(mut db, "a", "hello", "2.12.3")?
-        assert refused_paths(install(mut db, "b", "other", "1.0")?) == ["bin/hello"]
+        let second = install(mut db, "b", "other", "1.0")?
+        assert refused_paths(second) == ["bin/hello"]
+        assert refused_holders(second) == [("bin/hello", "hello")]
         assert target_of("bin/hello")? == "../Cellar/hello/2.12.3/bin/hello"
         assert decant.db.all_kegs(mut db)?.len() == 1
         assert !exists("Cellar/other")?
