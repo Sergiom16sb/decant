@@ -56,22 +56,11 @@ pub enum RelocError {
     Resign { what: str },
 }
 
-fn matches_at(data: [u8], i: u64, pat: [u8]) -> bool {
-    if i + pat.len() > data.len() { return false }
-    std.bytes.eq(data[i..i + pat.len()], pat)
-}
-
 /// Whether `data` holds the start of a Homebrew placeholder or the build prefix itself.
 pub fn has_placeholder(data: [u8], built_for: str) -> bool {
     let pat = std.bytes.of_str(PH_ANY)
     let lit = std.bytes.of_str(built_for)
-    let i: u64 = 0
-    loop {
-        if i >= data.len() { return false }
-        if data[i] == 64u8 && matches_at(data, i, pat.view_of()) { return true }
-        if data[i] == 47u8 && matches_at(data, i, lit.view_of()) { return true }
-        i = i + 1
-    }
+    std.bytes.find(data, 0, data.len(), pat.view_of()) < data.len() || std.bytes.find(data, 0, data.len(), lit.view_of()) < data.len()
 }
 
 /// `data` with `@@HOMEBREW_PREFIX@@` and the build prefix replaced by `prefix`, and `@@HOMEBREW_CELLAR@@` by
@@ -82,23 +71,19 @@ pub fn fill_placeholders(data: [u8], prefix: str, built_for: str) -> Vec<u8> {
     let pats: Vec<Vec<u8>> = []
     let with: Vec<Vec<u8>> = []
     for t in table { pats.push(std.bytes.of_str(t.0)); with.push(std.bytes.of_str(t.1)) }
-    let out: Vec<u8> = []
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let next = first_markers(data, pats)
     let i: u64 = 0
     loop {
-        if i >= data.len() { break }
-        let hit = marker_at(data, i, pats)
-        if hit >= pats.len() {
-            out.push(data[i])
-            i = i + 1
-            continue
-        }
-        for b in with[hit].view_of() { out.push(b) }
-        i = i + pats[hit].len()
+        let found = copy_until_marker(data, pats, mut next, i, mut out)
+        if found.1 >= pats.len() { break }
+        out.push_bytes(with[found.1].view_of())
+        i = found.0 + pats[found.1].len()
     }
-    out
+    std.bytes.Bytes.into_vec(move out)
 }
 
-fn push_slashes(mut out: Vec<u8>, n: u64) { let k: u64 = 0; while k < n { out.push(47u8); k = k + 1 } }
+fn push_slashes(mut out: std.bytes.Bytes, n: u64) { let k: u64 = 0; while k < n { out.push_byte(47u8); k = k + 1 } }
 
 /// Same-width replacement for binary files: `data` as long as before, each marker replaced by the prefix and
 /// as many `/` as fill the old text (after the prefix; for the Cellar marker before `/Cellar`).
@@ -109,35 +94,51 @@ pub fn fill_padded(data: [u8], prefix: str, built_for: str) -> Result<Vec<u8>, R
     let pats: Vec<Vec<u8>> = []
     let tails: Vec<Vec<u8>> = []
     for t in table { pats.push(std.bytes.of_str(t.0)); tails.push(std.bytes.of_str(t.1)) }
-    let out: Vec<u8> = []
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let next = first_markers(data, pats)
     let i: u64 = 0
     loop {
-        if i >= data.len() { break }
-        let hit = marker_at(data, i, pats)
-        if hit >= pats.len() {
-            out.push(data[i])
-            i = i + 1
-            continue
-        }
+        let found = copy_until_marker(data, pats, mut next, i, mut out)
+        if found.1 >= pats.len() { break }
+        let hit = found.1
         let width = pats[hit].len()
         let used = pre.len() + tails[hit].len()
         if used > width { return .Err(RelocError.TooLong { what: std.text.from_utf8_lossy(pats[hit].view_of()) }) }
-        for b in pre.view_of() { out.push(b) }
+        out.push_bytes(pre.view_of())
         push_slashes(mut out, width - used)
-        for b in tails[hit].view_of() { out.push(b) }
-        i = i + width
+        out.push_bytes(tails[hit].view_of())
+        i = found.0 + width
     }
-    .Ok(out)
+    .Ok(std.bytes.Bytes.into_vec(move out))
 }
 
-/// Which of `pats` starts at `data[i]`, or `pats.len()` when none does.
-fn marker_at(data: [u8], i: u64, pats: Vec<Vec<u8>>) -> u64 {
-    let k: u64 = 0
-    while k < pats.len() {
-        if matches_at(data, i, pats[k].view_of()) { return k }
-        k = k + 1
+/// Where each of `pats` first occurs in `data` (`data.len()` when it does not).
+fn first_markers(data: [u8], pats: Vec<Vec<u8>>) -> Vec<u64> {
+    let next: Vec<u64> = []
+    for p in pats { next.push(std.bytes.find(data, 0, data.len(), p.view_of())) }
+    next
+}
+
+/// Copy `data` from `from` up to the next marker into `out` (all the rest when there is none) and say which marker
+/// it is: (where, which), or (`data.len()`, `pats.len()`).
+fn copy_until_marker(data: [u8], pats: Vec<Vec<u8>>, mut next: Vec<u64>, from: u64, mut out: std.bytes.Bytes) -> (u64, u64) {
+    let found = next_marker(data, pats, mut next, from)
+    out.push_bytes(data[from..found.0])
+    found
+}
+
+/// The marker that starts first at or after `from`, the lowest index when two start together: (where, which), or
+/// (`data.len()`, `pats.len()`) when there is none. `next[k]` remembers where `pats[k]` was last found and a marker
+/// is searched for again only once it has been passed, so `std.bytes.find` looks at each byte a few times, instead
+/// of every marker being compared at every byte (docs/PERFORMANCE.md step 7).
+fn next_marker(data: [u8], pats: Vec<Vec<u8>>, mut next: Vec<u64>, from: u64) -> (u64, u64) {
+    let at = data.len()
+    let hit = pats.len()
+    for k in 0..pats.len() {
+        if next[k] < from { next[k] = std.bytes.find(data, from, data.len(), pats[k].view_of()) }
+        if next[k] < at { at = next[k]; hit = k }
     }
-    k
+    (at, hit)
 }
 
 /// A text file: every known placeholder replaced; `Leftover` if another one remains.

@@ -239,3 +239,105 @@ test "elf: a pinned bottle's program holds only the build prefix, and that is en
     assert std.text.from_utf8_lossy(img.view_of()).contains("/tmp/dt${std.text.repeat("/", 19)}/etc/openssl")
     assert !has_placeholder(img.view_of(), BUILT_FOR_LINUX)
 }
+
+// The marker loops used to compare every marker at every byte; they now jump from marker to marker with
+// `std.bytes.find`. The old loops stay here as the specification, and both are run on the same inputs.
+
+fn slow_at(data: [u8], i: u64, pat: [u8]) -> bool { i + pat.len() <= data.len() && std.bytes.eq(data[i..i + pat.len()], pat) }
+
+fn slow_marker(data: [u8], i: u64, pats: Vec<Vec<u8>>) -> u64 {
+    let k: u64 = 0
+    while k < pats.len() {
+        if slow_at(data, i, pats[k].view_of()) { return k }
+        k = k + 1
+    }
+    k
+}
+
+fn slow_fill(data: [u8], prefix: str, built_for: str) -> Vec<u8> {
+    let table: Vec<(str, str)> = [(PH_PREFIX, prefix.clone()), (PH_CELLAR, "${prefix}/Cellar"), (built_for.clone(), prefix.clone()), (PH_PERL, PERL_PATH), (PH_JAVA, "${prefix}/opt/openjdk/libexec"), (PH_LIBRARY, "${prefix}/Library"), (PH_REPOSITORY, "${prefix}/Homebrew")]
+    let pats: Vec<Vec<u8>> = []
+    let with: Vec<Vec<u8>> = []
+    for t in table { pats.push(std.bytes.of_str(t.0)); with.push(std.bytes.of_str(t.1)) }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    loop {
+        if i >= data.len() { break }
+        let hit = slow_marker(data, i, pats)
+        if hit >= pats.len() { out.push(data[i]); i = i + 1; continue }
+        for b in with[hit].view_of() { out.push(b) }
+        i = i + pats[hit].len()
+    }
+    out
+}
+
+fn slow_padded(data: [u8], prefix: str, built_for: str) -> Result<Vec<u8>, RelocError> {
+    let pre = std.bytes.of_str(prefix)
+    let table: Vec<(str, str)> = [(PH_PREFIX, ""), (PH_CELLAR, "/Cellar"), (built_for.clone(), "")]
+    let pats: Vec<Vec<u8>> = []
+    let tails: Vec<Vec<u8>> = []
+    for t in table { pats.push(std.bytes.of_str(t.0)); tails.push(std.bytes.of_str(t.1)) }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    loop {
+        if i >= data.len() { break }
+        let hit = slow_marker(data, i, pats)
+        if hit >= pats.len() { out.push(data[i]); i = i + 1; continue }
+        let width = pats[hit].len()
+        let used = pre.len() + tails[hit].len()
+        if used > width { return .Err(RelocError.TooLong { what: std.text.from_utf8_lossy(pats[hit].view_of()) }) }
+        for b in pre.view_of() { out.push(b) }
+        let k: u64 = 0
+        while k < width - used { out.push(47u8); k = k + 1 }
+        for b in tails[hit].view_of() { out.push(b) }
+        i = i + width
+    }
+    .Ok(out)
+}
+
+fn slow_has(data: [u8], built_for: str) -> bool {
+    let a = std.bytes.of_str(PH_ANY)
+    let b = std.bytes.of_str(built_for)
+    let i: u64 = 0
+    while i < data.len() {
+        if slow_at(data, i, a.view_of()) || slow_at(data, i, b.view_of()) { return true }
+        i = i + 1
+    }
+    false
+}
+
+/// Pieces that make the hard cases: whole markers, a marker cut short, markers that overlap or touch, and filler.
+fn pieces() -> Vec<str> {
+    ["@@HOMEBREW_PREFIX@@", "@@HOMEBREW_CELLAR@@", "/home/linuxbrew/.linuxbrew", "@@HOMEBREW_PERL@@", "@@HOMEBREW_JAVA@@", "@@HOMEBREW_LIBRARY@@", "@@HOMEBREW_REPOSITORY@@",
+     "@@HOMEBREW_", "@@HOMEBREW_PREFIX", "/home/linux", "/home/linuxbrew/.linuxbrew/", "@", "@@", "/", "x", "lib/", "\n"]
+}
+
+fn input_of(seed: u64) -> Vec<u8> {
+    let ps = pieces()
+    let state = (seed + 1) * 2654435761 % 2147483648
+    let n = state / 65536 % 48
+    let out: Vec<u8> = []
+    let k: u64 = 0
+    while k < n {
+        state = (state * 1103515245 + 12345) % 2147483648
+        for b in std.bytes.of_str(ps[state / 65536 % ps.len()]).view_of() { out.push(b) }
+        k = k + 1
+    }
+    out
+}
+
+test "markers: the jumping loops give the same bytes as the loops that compare every marker at every byte, for a short and a long prefix" {
+    let seen_hits: u64 = 0
+    for seed in 0..400 {
+        let data = input_of(seed)
+        for prefix in ["/p", "/opt/a-rather-long-prefix-that-will-not-fit-in-a-marker/x"] {
+            let fast = fill_placeholders(data.view_of(), prefix, "/home/linuxbrew/.linuxbrew")
+            assert fast == slow_fill(data.view_of(), prefix, "/home/linuxbrew/.linuxbrew")
+            if fast != data { seen_hits = seen_hits + 1 }
+            assert fill_padded(data.view_of(), prefix, "/home/linuxbrew/.linuxbrew") == slow_padded(data.view_of(), prefix, "/home/linuxbrew/.linuxbrew")
+        }
+        assert fill_placeholders(data.view_of(), "/p", "/opt/homebrew") == slow_fill(data.view_of(), "/p", "/opt/homebrew")
+        assert has_placeholder(data.view_of(), "/home/linuxbrew/.linuxbrew") == slow_has(data.view_of(), "/home/linuxbrew/.linuxbrew")
+    }
+    assert seen_hits > 200
+}

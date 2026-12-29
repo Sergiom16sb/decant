@@ -162,3 +162,25 @@ The lookup side stays one `WHERE link_path = ?` query per link (about 70 ms for 
 Standalone measurement on 0.0.26 (8 687 absent keys, ledgers of 9 000, 50 000 and 200 000 rows): one by one 66, 76 and 72 ms; `IN` lists of 50, 100 and 200 keys 7, 6 and 5 ms at every ledger size; loading the whole ledger into a map 2, 18 and 70 ms, which was not chosen because it must be kept in step with every insert and rollback.
 
 Warm keg stage of `git` on the dev box, Blood 0.0.26, the same source before and after (11 alternated runs, load average 3 to 4 from other work): 760 ms (720-832) before, 673 ms (637-776) after on 16 threads (11 %); 726 ms (705-768) and 650 ms (634-707) pinned to 2 CPUs (10 %). The criterion was at least 40 ms on both; it is 87 and 76. On a CI runner, with a keg stage of 1.4 s, `[INFERENCE]` 3 to 5 % of an install. Tests: `link_owners` with 0, 1, 99, 100, 101, 200, 201 and 250 paths asked (both sides of the seam), absent paths, duplicates and an empty list; moving the seam by one path fails it, and ignoring the owners in `precheck` fails three link and upgrade tests.
+
+## Step 7: a keg stage that had got slower since K6, and the marker loops
+
+Measuring step 6 showed the warm keg stage of `git` at about 750 ms, against 557 ms after step 5. Same box, same warm store, 9 to 11 alternated runs, each binary built with the compiler of its own commit:
+
+| build | keg stage |
+|---|---|
+| before K6 (`f1f997a`, Blood 0.0.25) | 564 to 614 ms |
+| K6 feature commit (`470927e`, 0.0.25) | 691 ms |
+| the same source as `main` at that time, built with 0.0.25 and with 0.0.26 | 748 and 742 ms |
+
+So the cause was K6 and not the compiler. `strace -c` showed the same syscalls to within a few calls (54 077 `newfstatat`, 18 118 `pread64`, 17 448 `flock` in both), and `time` showed the user CPU going from 0.40 to 0.59 s: the cost was computing inside the process, which a profile would have named. None was available (no `perf`, and `ptrace` is restricted), so I read what the commit changed on the hot path: `relocate.blood` takes the build prefix as an argument (`built_for`) instead of a constant. `[INFERENCE]` that this made the byte-at-a-time marker loops slower (the needle became a runtime value); it was not isolated. It did show where the time was: `has_placeholder`, `fill_placeholders` and `fill_padded` compared every marker at every byte of every relocated file (40 files, `git` and its dependencies), and nobody had looked at them since step 3 counted 40 relocated copies inside a 390 ms `materialize`.
+
+The fix is the one `file_has_any` got in step 3: `std.bytes.find` for each marker, and a jump from marker to marker. `next_marker` remembers where each marker was last found and searches for it again only when it has been passed; ties go to the lowest index, as before; the bytes in between are copied as one slice. Same result, by three checks:
+
+- a differential test: the old loops stay in `relocate_tests.blood` as the specification and run on 400 pseudo-random inputs built from whole, cut, touching and overlapping markers, with a short and a long prefix, a Linux and a macOS build prefix, for `fill_placeholders`, `fill_padded` (errors included) and `has_placeholder`. Moving the tie-break, never searching again, and a step off by one each fail it;
+- the installed tree of `git` from the build before and after: 17 609 files and symlinks, every hash and every link target equal;
+- the existing relocation tests, 235 in all.
+
+Warm keg stage of `git`, dev box, 11 alternated runs: 592 ms (577-641) before K6, 747 ms (717-808) on `main`, 683 ms (652-734) with step 6, **255 ms (235-279) with this step**; pinned to 2 CPUs (9 runs): 748 ms (697-785) and 258 ms (230-278). On a CI runner `[INFERENCE]` the stage falls by about the same share, since the work is CPU in one thread.
+
+What it does not change: `file_has_any` (the scan that decides which files to relocate) already used `find`; the download and unpack stages; macOS, where relocation also rewrites load commands (`[mac]` was not run for this step; the differential test covers `fill_padded`, which Mach-O files use).
