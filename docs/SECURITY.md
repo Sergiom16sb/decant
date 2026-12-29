@@ -89,7 +89,7 @@ Not stopped, and said so: **the glibc bottle is now the loader and the C library
 - **`std.compress.gzip`.** `Options.max_out` exists and `Error.OutputTooLarge` is a variant (read in `std.sig`). `[INFERENCE]` that it is enforced during inflate and not after.
 - **`pkg/binfmt`.** `patch_window_ok`, `patch_preimage_ok`, `patch_plan_checked` exist for the relocation rule in S17. Behaviour not run.
 
-## 5. Residual risks we accept for a learning project
+## 5. Residual risks we accept for a pre-1.0 project
 
 - TLS and SHA-256 implementations are unaudited (Blood 0.0.26 documentation).
 - No signature verification of metadata until ADR-0004 is implemented; no verification of Homebrew's Sigstore attestations.

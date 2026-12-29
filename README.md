@@ -67,4 +67,4 @@ reference/   not in git: upstream source copies, restored by scripts/restore-ref
 
 decant is licensed under **MIT OR Apache-2.0**, at your option: [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). Credits and third-party notices are in [NOTICE](NOTICE). `reference/` is not part of the repository (see [docs/REFERENCE-COPIES.md](docs/REFERENCE-COPIES.md)). Bottles you install are third-party software under their own licences, and decant is not affiliated with Homebrew.
 
-This is a learning project: Blood's TLS and crypto are unaudited (see [SECURITY](docs/SECURITY.md)); do not use decant for real installs.
+decant is pre-1.0 and runs on Blood 0.0.x, whose TLS and crypto are unaudited (see [SECURITY](SECURITY.md)); do not use it for installs that matter. Contributions: [CONTRIBUTING](CONTRIBUTING.md).
