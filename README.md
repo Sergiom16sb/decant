@@ -31,7 +31,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 cd app/cli && blood build -o /tmp/decant-bin/decant
 /tmp/decant-bin/decant --prefix /tmp/dt install micro      # statically linked formulae only, for now
 /tmp/decant-bin/decant --prefix /tmp/dt list
-/tmp/decant-bin/decant --prefix /tmp/dt doctor [--fix]
+/tmp/decant-bin/decant --prefix /tmp/dt doctor [--fix] [--deps]   # --deps asks the formula API whether each keg has the dependencies its formula lists
 /tmp/decant-bin/decant --prefix /tmp/dt upgrade | rollback micro | uninstall micro | cleanup
 ```
 

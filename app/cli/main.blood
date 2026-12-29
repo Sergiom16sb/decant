@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | list | doctor [--fix] | cleanup | version | help
+//        | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] | cleanup | version")
+    err("usage: decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | version")
     2
 }
 
@@ -108,12 +108,14 @@ priv fn do_rollback(prefix: str, built_for: str, raw: str) -> u8 needs { std.sys
     0
 }
 
-priv fn do_doctor(prefix: str, built_for: str, fix: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
-    let r = try { decant.app.run_doctor(prefix, built_for, fix)? } catch { e => { return code_of(e) } }
+priv fn do_doctor(prefix: str, host: decant.core.Host, fix: bool, deps: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+    let r = try { decant.app.run_doctor(prefix, host.built_for, fix)? } catch { e => { return code_of(e) } }
     for f in r.0 { out(decant.app.render_finding(f)) }
-    if r.0.len() == 0 { out("nothing wrong") }
-    if fix { out("fixed ${r.1.fixed}, left ${r.1.left.len()}") }
-    if r.0.len() == 0 || (fix && r.1.left.len() == 0) { 0 } else { 1 }
+    let gaps: Vec<decant.core.DepGap> = if deps { try { decant.app.audit_deps(prefix, host, fix)? } catch { e => { return code_of(e) } } } else { [] }
+    for g in gaps { out(decant.app.render_gap(g)) }
+    if r.0.len() == 0 && gaps.len() == 0 { out("nothing wrong") }
+    if fix { out("fixed ${r.1.fixed + gaps.len()}, left ${r.1.left.len()}") }
+    if (r.0.len() == 0 && gaps.len() == 0) || (fix && r.1.left.len() == 0) { 0 } else { 1 }
 }
 
 priv fn do_cleanup(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
@@ -186,7 +188,7 @@ priv fn dotted(v: Option<Vec<u64>>) -> str {
 
 /// The commands that plan an install. They need to know whether this machine is older than the bottles (docs/adr/0015).
 priv fn plans_installs(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Doctor { deps, .. } => deps, _ => false }
 }
 
 /// The host, with what an old Linux needs besides the bottles: asked of the machine's loader, and said when it is something.
@@ -221,7 +223,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.
         .Postinstall { names } => do_postinstall(root, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
         .List => do_list(root),
-        .Doctor { fix } => do_doctor(root, host.built_for, fix),
+        .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
         .Cleanup => do_cleanup(root),
         _ => usage(),
     }
@@ -230,7 +232,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.
 /// The commands that look at `Interrupt` between steps: the ones that download. The others are short, and a
 /// Ctrl-C ends them at once, which the design survives (docs/ARCHITECTURE.md 5.4).
 priv fn polls(cmd: Cmd) -> bool {
-    match cmd { .Install { dry_run, .. } => !dry_run, .Upgrade { .. } => true, _ => false }
+    match cmd { .Install { dry_run, .. } => !dry_run, .Upgrade { .. } => true, .Doctor { deps, .. } => deps, _ => false }
 }
 
 /// The command on a worker task, and this thread watching the signals: the first Ctrl-C asks the command to stop

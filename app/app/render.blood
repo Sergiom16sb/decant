@@ -116,3 +116,17 @@ pub fn render_finding(f: Finding) -> str {
         .StaleWork { path } => "leftover temporary ${p(path)}",
     }
 }
+
+fn names_text(ns: Vec<decant.core.ValidName>) -> str {
+    let out: Vec<str> = []
+    for n in ns { out.push(p(n.token())) }
+    std.text.join(out, ", ")
+}
+
+/// One line per keg that lacks dependencies (`doctor --deps`).
+pub fn render_gap(g: decant.core.DepGap) -> str {
+    let parts: Vec<str> = []
+    if g.absent.len() > 0 { parts.push("not installed: ${names_text(g.absent)}") }
+    if g.unrecorded.len() > 0 { parts.push("installed but not in its ledger row: ${names_text(g.unrecorded)}") }
+    "keg ${p(g.name.token())} ${p(g.version.raw())} lacks dependencies its formula asks for (${std.text.join(parts, "; ")})"
+}

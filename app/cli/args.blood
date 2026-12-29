@@ -11,7 +11,7 @@ pub enum Cmd {
     Postinstall { names: Vec<str> },
     Rollback { name: str },
     List,
-    Doctor { fix: bool },
+    Doctor { fix: bool, deps: bool },
     Cleanup,
     Help,
     Version,
@@ -103,7 +103,7 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             .Ok(Cmd.Rollback { name: names[0].clone() })
         },
         "list" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "list" }) }; .Ok(Cmd.List) },
-        "doctor" => { let names = split_flags(tail, ["--fix"], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix") }) },
+        "doctor" => { let names = split_flags(tail, ["--fix", "--deps"], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
         "cleanup" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cleanup" }) }; .Ok(Cmd.Cleanup) },
         "help" | "--help" | "-h" => .Ok(Cmd.Help),
         "version" | "--version" | "-V" => .Ok(Cmd.Version),

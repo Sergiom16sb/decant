@@ -30,8 +30,21 @@ pub fn add_keg(mut db: State, name: decant.core.ValidName, version: decant.core.
     let _ = run(mut db.db, "INSERT INTO kegs(name, version, store_sha256, reason, keg_only, state, installed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [text(name.token()), text(version.raw()), text(store.hex()), text(reason.text()), int(if keg_only { 1 } else { 0 }), text(state.text()), int(installed_at)])?
     let id = db.db.last_insert_rowid()
-    for d in deps { let _ = run(mut db.db, "INSERT OR IGNORE INTO deps(keg_id, dep_name) VALUES (?, ?)", [int(id), text(d.token())])? }
+    add_deps(mut db, id, deps)?
     id
+}
+
+/// Record runtime dependencies of keg `keg_id`; one already recorded is left as it is.
+pub fn add_deps(mut db: State, keg_id: i64, deps: Vec<decant.core.ValidName>) needs { std.sys.Fs } fails { DbError } {
+    for d in deps { let _ = run(mut db.db, "INSERT OR IGNORE INTO deps(keg_id, dep_name) VALUES (?, ?)", [int(keg_id), text(d.token())])? }
+}
+
+/// The dependency names recorded for keg `keg_id`.
+pub fn deps_of(mut db: State, keg_id: i64) -> Vec<str> needs { std.sys.Fs } fails { DbError } {
+    let rs = ask(mut db.db, "SELECT dep_name FROM deps WHERE keg_id = ? ORDER BY dep_name", [int(keg_id)])?
+    let out: Vec<str> = []
+    for i in 0..rs.len() { out.push(cell_text(rs, i, 0)?) }
+    out
 }
 
 pub fn keg_by_id(mut db: State, id: i64) -> Option<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {

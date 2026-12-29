@@ -1,0 +1,44 @@
+namespace decant.core
+
+// `doctor --deps`: the kegs whose recorded dependencies are fewer than their formula asks for.
+
+fn rec(name: str, version: str, deps: Vec<str>) -> Recorded fails { NameError, VersionError } {
+    Recorded { name: nm(name)?, version: PkgVersion.parse(version)?, deps: deps.clone() }
+}
+
+fn gap_text(g: DepGap) -> str {
+    "${g.name.token()} ${g.version.raw()} absent=${std.text.join(tokens_of(g.absent), ",")} unrecorded=${std.text.join(tokens_of(g.unrecorded), ",")}"
+}
+
+fn gaps_of(kegs: Vec<Recorded>, fs: Vec<Formula>, host: Host) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in dep_gaps(kegs, catalog_of(fs), host) { out.push(gap_text(g)) }
+    out
+}
+
+test "depaudit: a keg with every dependency installed and recorded has no gap" {
+    let fs: Vec<Formula> = [fm("a", ["b"], skip())?, fm("b", [], skip())?]
+    assert gaps_of([rec("a", "1.0", ["b"])?, rec("b", "1.0", [])?], fs, text_host()?) == []
+}
+
+test "depaudit: a dependency that is not installed is absent, and one that is installed but not recorded is unrecorded" {
+    let fs: Vec<Formula> = [fm("a", ["b", "c"], skip())?, fm("b", [], skip())?, fm("c", [], skip())?]
+    assert gaps_of([rec("a", "1.0", [])?, rec("b", "1.0", [])?], fs, text_host()?) == ["a 1.0 absent=c unrecorded=b"]
+}
+
+test "depaudit: a keg of another version than the formula's is not judged" {
+    let fs: Vec<Formula> = [fm("a", ["b"], skip())?, fm("b", [], skip())?]
+    assert gaps_of([rec("a", "0.9", [])?, rec("b", "1.0", [])?], fs, text_host()?) == []
+}
+
+test "depaudit: a keg whose formula is not in the catalog is not judged" {
+    let fs: Vec<Formula> = [fm("b", [], skip())?]
+    assert gaps_of([rec("a", "1.0", [])?, rec("b", "1.0", [])?], fs, text_host()?) == []
+}
+
+test "depaudit: on an old host every keg but gcc and glibc and their trees lacks the two when they are not recorded" {
+    let fs: Vec<Formula> = [fm("a", [], skip())?, fm("gcc", ["glibc"], skip())?, fm("glibc", [], skip())?]
+    let host = text_host()?.with_libc(LibcNeeds { glibc: true, gcc: true })
+    let kegs: Vec<Recorded> = [rec("a", "1.0", [])?, rec("gcc", "1.0", ["glibc"])?, rec("glibc", "1.0", [])?]
+    assert gaps_of(kegs, fs, host) == ["a 1.0 absent= unrecorded=gcc,glibc"]
+}

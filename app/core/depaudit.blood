@@ -1,0 +1,41 @@
+namespace decant.core
+
+// Do the installed kegs have the dependencies their formula asks for today? The ledger records the dependencies
+// a keg had when it was made, so a prefix made before a rule changed (`uses_from_macos`, ADR-0016) holds kegs
+// whose list is short: `curl` without `krb5` and `openldap`. Nothing offline can tell, so this is pure and takes
+// the formulae the caller fetched. A keg whose version is not the formula's (an upgrade is pending, or the old
+// version `rollback` keeps) is not judged: the formula describes another version.
+
+/// What the ledger holds for one keg: its name, its version and the dependency names recorded.
+@derive(Eq, Show)
+pub struct Recorded { name: ValidName, version: PkgVersion, deps: Vec<str> }
+
+/// What one keg lacks. `absent` are dependencies with no keg installed; `unrecorded` are installed but not in the
+/// keg's row, so `uninstall` would not refuse to remove them.
+@derive(Eq, Show)
+pub struct DepGap { name: ValidName, version: PkgVersion, absent: Vec<ValidName>, unrecorded: Vec<ValidName> }
+
+fn has(list: Vec<str>, name: str) -> bool {
+    for x in list { if x == name { return true } }
+    false
+}
+
+/// The kegs of `kegs` that lack a dependency, in the order given. `catalog` holds the formulae of the kegs and of
+/// their dependencies (and of `gcc` and `glibc` on a host that needs them: `effective_deps`).
+pub fn dep_gaps(kegs: Vec<Recorded>, catalog: Map<str, Formula>, host: Host) -> Vec<DepGap> {
+    let installed: Set<str> = Set.new()
+    for k in kegs { installed.insert(k.name.token()) }
+    let trees = implicit_trees(catalog, host)
+    let out: Vec<DepGap> = []
+    for k in kegs {
+        let f = match catalog.lookup(k.name.token()) { .Some(f) => f, .None => { continue } }
+        if f.version != k.version { continue }
+        let absent: Vec<ValidName> = []
+        let unrecorded: Vec<ValidName> = []
+        for d in effective_deps(f, host, trees) {
+            if !installed.contains(d.token()) { absent.push(d.clone()) } else if !has(k.deps, d.token()) { unrecorded.push(d.clone()) }
+        }
+        if absent.len() + unrecorded.len() > 0 { out.push(DepGap { name: k.name.clone(), version: k.version.clone(), absent, unrecorded }) }
+    }
+    out
+}

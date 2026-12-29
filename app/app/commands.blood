@@ -196,7 +196,7 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
 }
 
 pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names, post)?) } catch { e => .Err(e) })?
+    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names, post, decant.core.Reason.Direct)?) } catch { e => .Err(e) })?
 }
 
 /// Stop the command, between two steps, if the user asked to. `done` is what it finished, `left` the steps it has not started.
@@ -204,7 +204,7 @@ fn stop_if_asked(done: Vec<str>, left: u64) needs { decant.core.Interrupt } fail
     if decant.core.Interrupt.requested() { fail UseError.Interrupted { installed: done.clone(), left } }
 }
 
-fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool, asked_as: decant.core.Reason) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix)?
     let installed = names_installed(mut db)?
     let t0 = std.sys.Clock.now()
@@ -238,20 +238,20 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
         stop_if_asked(report.installed, total - at)?
         let got = ready[at].clone()
         at = at + 1
-        keg_step(mut db, prefix, host, names, s, got, post, mut report)?
+        keg_step(mut db, prefix, host, names, asked_as, s, got, post, mut report)?
     }
     report
 }
 
 /// Make one keg of the plan and add what it cost to the report.
-fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, s: decant.core.Step, got: Fetched, post: bool, mut report: InstallReport) needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, s: decant.core.Step, got: Fetched, post: bool, mut report: InstallReport) needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let name = s.formula.name.token()
     let digest = got.digest.clone()
     report.phases.download = report.phases.download + got.phases.download
     report.phases.verify = report.phases.verify + got.phases.verify
     report.phases.extract = report.phases.extract + got.phases.extract
     let k0 = std.sys.Clock.now()
-    let reason = if contains_name(names, s.formula.name) { decant.core.Reason.Direct } else { decant.core.Reason.Dependency }
+    let reason = if contains_name(names, s.formula.name) { asked_as } else { decant.core.Reason.Dependency }
     let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     report.installed.push("${name} ${s.formula.version.raw()}")
     own_interpreters(prefix, host, s.formula, mut report.post)
@@ -413,6 +413,39 @@ fn doctor_in(mut db: decant.db.State, prefix: str, built_for: str, fix: bool) ->
     if !fix { return (found, Repaired { fixed: 0, left: [] }) }
     let r = repair(mut db, prefix, built_for, found) catch { e => { fail UseError.Doctor { why: e } } }
     (found, r)
+}
+
+/// The linked kegs whose formula asks for dependencies the ledger does not have or the prefix does not hold (docs/adr/0016,
+/// `doctor --deps`). It asks the formula API, so it needs the network; with `fix` it installs what is absent (as dependencies)
+/// and records the rest in the ledger. Returns the gaps found, whatever `fix` did about them.
+pub fn audit_deps(prefix: str, host: decant.core.Host, fix: bool) -> Vec<decant.core.DepGap> needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(audit_in(mut db, prefix, host, fix)?) } catch { e => .Err(e) })?
+}
+
+fn audit_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, fix: bool) -> Vec<decant.core.DepGap> needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let linked: Vec<decant.core.Keg> = []
+    let recorded: Vec<decant.core.Recorded> = []
+    let roots: Vec<decant.core.ValidName> = []
+    for k in kegs {
+        if k.state != decant.core.KegState.Linked { continue }
+        let deps = decant.db.deps_of(mut db, k.id) catch { e => { fail UseError.Db { why: e } } }
+        linked.push(k.clone())
+        recorded.push(decant.core.Recorded { name: k.name.clone(), version: k.version.clone(), deps })
+        roots.push(k.name.clone())
+    }
+    let cat = load_catalog(roots, host, Set.new()) catch { e => { fail UseError.Catalog { why: e } } }
+    let gaps = decant.core.dep_gaps(recorded, cat, host)
+    if !fix { return gaps }
+    for g in gaps {
+        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, true, decant.core.Reason.Dependency)? }
+        for k in linked {
+            if k.name != g.name { continue }
+            decant.db.add_deps(mut db, k.id, g.absent) catch { e => { fail UseError.Db { why: e } } }
+            decant.db.add_deps(mut db, k.id, g.unrecorded) catch { e => { fail UseError.Db { why: e } } }
+        }
+    }
+    gaps
 }
 
 /// Every directory under `<prefix>/tmp`. Called with the lock held, so none of them is in use.

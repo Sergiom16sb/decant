@@ -268,6 +268,77 @@ test "list and doctor report what the ledger says, and doctor --fix leaves a hea
     }
 }
 
+fn gap_lines(gaps: Vec<decant.core.DepGap>) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in gaps { out.push(render_gap(g)) }
+    out
+}
+
+fn recorded_deps(name: str) -> Vec<str> needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    decant.db.deps_of(mut db, decant.db.kegs_named(mut db, nm(name)?)?[0].id)?
+}
+
+fn forge_tool(linked: bool) needs { std.sys.Fs, std.tasks.Tasks } fails { decant.db.DbError, decant.core.NameError, decant.core.VersionError, decant.core.DigestError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    let _ = install(mut db, "c", "tool", "1.0")?
+    if !linked {
+        let id = decant.db.kegs_named(mut db, nm("tool")?)?[0].id
+        decant.db.set_state(mut db, id, decant.core.KegState.Unlinked)?
+    }
+}
+
+test "doctor --deps: a keg whose ledger row lacks an installed dependency is reported, and --fix records it so uninstall refuses" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        // a keg made before the rule changed: `tool` linked, its row without `lib`
+        put_entry("c", "tool", "1.0", hello_files(), none())?
+        forge_tool(true)?
+        assert recorded_deps("tool")? == []
+        let h = host()?
+        let found = audit_deps(PREFIX, h, false)?
+        assert gap_lines(found) == ["keg tool 1.0 lacks dependencies its formula asks for (installed but not in its ledger row: lib)"]
+        assert recorded_deps("tool")? == []
+        let fixed = audit_deps(PREFIX, h, true)?
+        assert fixed.len() == 1
+        assert recorded_deps("tool")? == ["lib"]
+        assert audit_deps(PREFIX, h, false)?.len() == 0
+        let lib = roots(["lib"])?
+        let refused: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, h, lib, false)?) } catch { e => .Err(e) }
+        assert match refused { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
+    }
+}
+
+test "doctor --deps: a keg that is not linked (what rollback leaves) is not judged" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        put_entry("c", "tool", "1.0", hello_files(), none())?
+        forge_tool(false)?
+        assert audit_deps(PREFIX, host()?, false)?.len() == 0
+    }
+}
+
+test "doctor --deps: a dependency that is not installed is reported, and --fix installs it as a dependency" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let h = host()?
+        let _ = uninstall_formulae(PREFIX, h, roots(["lib"])?, true)?
+        assert kegs_line()? == "tool 1.0 linked direct"
+        let found = audit_deps(PREFIX, h, false)?
+        assert gap_lines(found) == ["keg tool 1.0 lacks dependencies its formula asks for (not installed: lib)"]
+        assert kegs_line()? == "tool 1.0 linked direct"
+        let _ = audit_deps(PREFIX, h, true)?
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        assert read("bin/lib")? == "LIB1"
+        assert audit_deps(PREFIX, h, false)?.len() == 0
+    }
+}
+
 test "install: a keg-only formula is linked as opt/NAME only, and doctor agrees" {
     let bytes = bottle_bytes("tool", "1.0", "T")?
     let sha = sha_hex(bytes)
