@@ -20,9 +20,9 @@ It is **not** meant to replace Homebrew, and it is **not** safe to use for real 
 
 ## Scope
 
-In: formulae with a bottle for the host platform, their dependencies, `install`, `uninstall`, `upgrade`, `rollback`, `list`, `info`, `doctor`.
+In: formulae with a bottle for the host platform, their dependencies, `install`, `uninstall`, `upgrade`, `rollback`, `list`, `info`, `doctor`, and the post-install steps of a formula (`postinstall`, `--no-post-install`; [ADR-0014](docs/adr/0014-post-install-steps.md), [docs/POST-INSTALL.md](docs/POST-INSTALL.md)). They run without a sandbox: read the ADR before you use them.
 
-Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source builds, services, running `post_install` hooks, taps other than homebrew-core, TUI, `.deb` support, self-update.
+Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source builds, services, the Ruby `post_install` of a formula that has no steps, taps other than homebrew-core, TUI, `.deb` support, self-update.
 
 ## Use
 

@@ -75,7 +75,7 @@ Why these three: malt is the most complete and has the best written architecture
 |---|---|---|
 | Casks, `.app` install, Gatekeeper, `hdiutil`, `ditto` | M `core/cask.zig`; N `src/cask/` | macOS-only, 2 400+ lines in N and 367 KB in M, and needs root for `.pkg` |
 | Source builds | Z `install/source.rs`, `build/*`; N `src/build/` | a build system is a separate product (ADR-0002) |
-| Ruby `post_install` interpreter, declarative steps | M `post_install_steps.zig` (532 KB), `dsl/` | running package code is the main attack surface; formula-specific reimplementations are a maintenance treadmill (Z `installer/post_install/*`) |
+| Ruby `post_install` interpreter | M `dsl/`, Z `installer/post_install/*` | still not taken: formula-specific reimplementations are a maintenance treadmill. The declarative steps (M `post_install_steps.zig`, 532 KB) are taken since 2026-12-29 from Homebrew's own `install_steps.rb` instead, because the API publishes them as data (ADR-0014) |
 | `.deb` and APT | N `src/deb/` | different product |
 | Services (launchd, systemd) | M `core/services/` | no Linux equivalent in the core |
 | Upstream registry, telemetry worker, trust feeds, self-update | N `src/upstream/` (80 KB plus 63 KB), `worker/`, `src/trust/` | scope creep; self-update through `curl` reintroduces a subprocess trust boundary |
@@ -96,7 +96,7 @@ Why these three: malt is the most complete and has the best written architecture
 
 - The exact lines cited in the table were read by agents; before porting a function, read it in `reference/` (restore it with `scripts/restore-reference.sh`; [REFERENCE-COPIES.md](REFERENCE-COPIES.md)).
 - GHCR redirect and cross-host `Authorization` behaviour (R07, R08): capture one real request in K0.
-- Whether every `post_install_defined: true` formula is expressible as `post_install_steps` (H report, open question): irrelevant while we do not run hooks, relevant to the "not run" message.
+- Whether every `post_install_defined: true` formula is expressible as `post_install_steps`: answered on 2026-12-29, the API has `post_install_defined: false` for all 8 811 formulae and 166 with steps (ADR-0014).
 - The `requirements` field has no documented shape (Z keeps it opaque, `types.rs:149`): find a required formula before deciding what to refuse.
 - Homebrew signs `formula.jws.json`; we read the unsigned per-formula JSON. Verifying the signature is a candidate hardening step (ADR-0004).
 

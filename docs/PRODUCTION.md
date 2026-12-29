@@ -27,7 +27,7 @@ A decant built on Ubuntu 24.04 needs `GLIBC_2.38` and `GLIBC_ABI_DT_RELR` and do
 - `SIGINT` and `SIGTERM` are handled by `install` and `upgrade` only (docs/INTERRUPTS.md). A second signal, or any signal during the other commands, ends the process at once and can leave a `tmp/` directory that the next command sweeps.
 - No stress test aims at a race: the bottles of an install are fetched 4 at a time and the files of a store entry are synced 64 at a time on the real pool, and only the CI smoke and sample jobs and `interrupt.sh` run that code; the unit tests run tasks inline (docs/CONCURRENCY.md 4.2). Kegs, links and the ledger are serial by design.
 - Files over 256 MiB that hold a marker are refused (`spidermonkey@140`, `julia`).
-- `post_install` steps are not run, so some formulae install but do not work as Homebrew's do.
+- Post-install steps run without a sandbox (ADR-0014, S10 in docs/SECURITY.md): a bottle's `run` step is code started as the user at install time. They were checked on real bottles of 12 formulae on Linux x86_64 and by tests; the macOS-only steps and the comparison with the tree `brew install` leaves have not run (docs/POST-INSTALL.md section 3).
 - Version ordering is an approximation of Homebrew's.
 - The tar reader runs raw with decant's own checks (K5-findings F6); an outside review of that code has not happened.
 - Linux (x86_64 and arm64, glibc 2.38 or newer) and macOS on Apple silicon (K6, docs/K6-findings.md). No Intel Mac: Blood has no x86_64 macOS toolchain. macOS is checked on a CI runner only: 11 formulae run, and a sample of 100 installs with its signatures checked (K6-findings F10).

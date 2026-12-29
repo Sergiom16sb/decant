@@ -13,7 +13,8 @@ These come from reading three clients that took different roads to the same shap
 5. **A ledger of what we linked.** Every symlink we create is a row in the database; uninstall removes only those (R12). nanobrew's alternative, scanning for symlinks that point into the keg, is the fallback for `doctor`, not the primary mechanism.
 6. **Fail closed.** If the database cannot be read, refuse to write it (R26). If a path is odd, refuse the package. If a step cannot be undone, do it last.
 7. **Platform differences behind one interface.** Linux and macOS differ in four operations (section 4). Nothing else may call `cfg`-style platform checks; zerobrew's scattered `cfg!(target_os)` inside the domain crate is the example to avoid (R01 note).
-8. **No scripts.** A bottle client that does not run package code has a much smaller attack surface (R21 table, "unsandboxed install scripts"). `post_install` is reported, never executed, in v1.
+8. **Scripts are data, and run in one place.** A bottle client that runs no package code has a much smaller attack surface (R21 table, "unsandboxed install scripts"). Homebrew now publishes `post_install_steps` as data, so decant runs those steps (ADR-0014) and nothing else: decoded strictly in `decant.core`, run in `decant.post`, the only package that starts programs, reached through the `PostRunner` service. There is no sandbox (S10).
+
 
 ## 2. Layers and packages
 
@@ -39,6 +40,7 @@ flowchart TD
 | `decant.store` | content-addressed store, extraction, materialize, linker, atomic helpers, locks | `.Fs` | filesystem only |
 | `decant.db` | `State` (the open state file; only this package names the SQL engine), schema, migrations, typed queries, `atomically` | `.Fs`, `.Clock`, `.Stdio` | the grants `bsqlite` asks for (docs/PROBLEMS.md P14) |
 | `decant.net` | the live `Registry` layer (formula API, GHCR flow, streaming download) over `http.Client` | `.Clock`, `.Fs`, `.Net`, `.Process`, `.Random`, `.Scheduler` | the only package with the network; `http` demands the whole set (K0-findings F13). The service itself (`Registry`, `NetError`, URL rules) is in `decant.core`, so the use cases never depend on this package; only the composition root does |
+| `decant.post` | the post-install steps: file steps, programs, the ports of Homebrew's bespoke actions, the live `PostRunner` | `.Fs`, `.Process` | the only package that starts programs (ADR-0014, S10); depends on `decant.core` only |
 | `decant.platform.linux` | `Platform` implementation: tags, hard-link/copy, ELF and text relocation | `.Fs` | |
 | `decant.app` | use cases: stage, install, uninstall, switch, upgrade, rollback, cleanup, doctor, the formula cache layer, error rendering; the linker that needs both the ledger and the filesystem | `.Fs`, `.Clock`, `.Stdio` | a package holds the caps of everything it depends on (K3-findings F9) |
 | `decant.cli` | argument parsing (by hand), rendering, exit codes, the composition root (`provide { http.Client.Host, RegistryLive }` and the formula cache layer) | every capability the program has | the only package that depends on `decant.net`; `bandage` `layers` keeps it that way |
@@ -95,7 +97,7 @@ Which of these steps overlap and which are serial: docs/CONCURRENCY.md.
 4. For each bottle, in parallel and bounded: if `store/<sha>` exists, skip the download. Otherwise stream to `tmp/<pid>-<n>/blob` while hashing, compare to the metadata digest, and only then extract (R06, R25). Extract with limits into `tmp/<pid>-<n>/tree`, then publish with one rename to `store/<sha>` (R09, R10). A rival that published first is not an error.
 5. In dependency order, serially: materialize into `Cellar/<name>/<pkg_version>.tmp`, relocating on the way (a file with a marker is written as a relocated copy, any other is hard-linked; K5-findings F9), and rename into place (R11, R18). Before the first keg, `<prefix>/lib/ld.so` is linked to the machine's loader.
 6. Stage (the keg in the Cellar and the ledger, unlinked) and link are two commits; a crash between them leaves a staged keg, which a retry links. Link phase in one SQLite transaction: check for conflicts with files we do not own, create symlinks, write ledger rows, create `opt/<name>`, record the keg (R12, R13). If any step fails, remove what this transaction created and leave the previous state.
-7. Report `post_install` formulae as "not run" (ADR-0002).
+7. Copy the bottle's `.bottle/etc` and `.bottle/var` into the prefix, run the post-install steps of the formula, record the links they made (ADR-0014). A step that stops leaves the keg installed and the exit status 1.
 
 ### 5.2 uninstall `<name>`
 

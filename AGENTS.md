@@ -44,8 +44,8 @@ Everything that goes into git is in English: docs, comments, commit messages, br
 ## Security rules (mandatory)
 
 - Package names, tags, versions, digests and archive entry names are **untrusted input**. They are validated by the checks in `docs/SECURITY.md` before they reach a path join or a command.
-- No package script is executed. No `post_install`, no `postinst`, no shell. Subprocesses are argv arrays with absolute tool paths, never through a shell.
-- The core package's manifest never has `.Net` or `.Process` in `caps`. Network and process access live in separate adapter packages so that `blood check` enforces the boundary. Review every change to `caps` as a security change.
+- Package scripts run only as the declared post-install steps of a formula (ADR-0014, docs/SECURITY.md S10), and only from `decant.post`: paths inside the prefix, programs from the prefix or the short list in `app/post/exec.blood`, argv arrays with absolute paths, an environment built from nothing, never a shell, never `sudo`, no sandbox. Do not add a way to start a program anywhere else (`bandage` forbids it).
+- The core package's manifest never has `.Net` or `.Process` in `caps`. Network access lives in `decant.net` and process access in `decant.post` (and `http`'s own, inside `decant.net`), separate adapter packages so that `blood check` enforces the boundary. Review every change to `caps` as a security change.
 - `pkg/tls` and `std.crypto` are unaudited in Blood 0.0.26: nothing built here is for real installs until that changes. Say so in the README of every release.
 - All tests that touch the filesystem use a short prefix under `/tmp` (see ADR-0001); none touch `/opt/decant` or the owner's home.
 - Third-party binaries are never run. Downloads go to `/tmp` or `.sandbox/`, with the SHA-256 checked against the value the metadata gives.

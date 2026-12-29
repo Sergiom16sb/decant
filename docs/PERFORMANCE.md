@@ -34,6 +34,7 @@ Small commands (median of 15): `decant --version` 2 ms (brew 18), `decant list` 
 ## Limits of these numbers
 
 - Four formulae, three runs each, one runner type. A runner is shared and noisy; treat differences under about 20 % as a tie.
+- (Since 2026-12-29 decant runs the post-install steps too, ADR-0014; every number in this file was measured before, with the steps skipped, and has not been repeated.)
 - decant skips `post_install`, which Homebrew and zerobrew run (`ca-certificates` alone costs Homebrew seconds on macOS, per zerobrew's README). Homebrew was timed with `--skip-post-install` to compare like with like; zerobrew was not, because it has no such flag that I found.
 - The cold run of decant starts without its formula cache but with a warm DNS and TLS path on the runner; a laptop on a home link is bandwidth-bound.
 - No parallelism was measured: the runner has 2 CPUs. On 8 or 16 cores serial extraction costs relatively more.

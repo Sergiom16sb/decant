@@ -42,7 +42,7 @@ Nothing here is started. Order and reasons; the owner decides. `[INFERENCE]` mar
 | **N7** TLS through OpenSSL | Check whether `http.Client` can use `tls.openssl` in 0.0.26 (#8025 is still open, so `[INFERENCE]` that `http.ClientFetch` still calls `pkg/tls`) | PRODUCTION.md section 1: the only path to a decant that does not depend on the unaudited TLS | A yes or a no with the call path read from the 0.0.26 sources; if yes, a spike that downloads one bottle through it | Reading first, code only if the seam exists |
 | **N8** Licence | The owner chooses; the study is in `research/private/DECANT-LICENSE-REPORT.md` (suggested MIT OR Apache-2.0, copyright line open) | Blocks publishing and ADR-0012 | `LICENSE` files and the ADR updated | None technical |
 
-Left out on purpose: running the `post_install` blocks (a scope change, ADR-0002), parallel keg placement (measured, no gain on 2 CPUs), starting a keg while later bottles still download (it would end the guarantee that a failed bottle stops the install before any keg is made), CI scripts in Blood (a CV and cleanliness gain, not a product one; later).
+Left out on purpose: parallel keg placement (measured, no gain on 2 CPUs), starting a keg while later bottles still download (it would end the guarantee that a failed bottle stops the install before any keg is made), CI scripts in Blood (a CV and cleanliness gain, not a product one; later).
 
 Order: **N0, N1** (one session, no CI minutes beyond Linux), then **N3** and **N5** (Linux only), then **N2 with N4** in one macOS push, with **N6, N7, N8** in parallel because they do not touch the same files.
 
@@ -91,3 +91,19 @@ To change a golden line on purpose, delete the lines of the bottles that changed
 | dev box, before and after the marker fix | 632 (621-682) against 242 (239-247), -61 % | reported as faster |
 
 Not built: V3, V5. V3b (instruction counts) still needs its spike.
+
+### Built on 2026-12-29: N9, the post-install steps
+
+Not in the N-plan above: found while answering whether `post_install` should be supported (the API had 166 formulae with declarative steps, and the "not run" report had gone silent because `post_install_defined` is false for all of them). Decision in [ADR-0014](adr/0014-post-install-steps.md), behaviour and checks in [POST-INSTALL.md](POST-INSTALL.md).
+
+| Piece | Where | State |
+|---|---|---|
+| Strict decoder of the 28 step types | `app/core/steps.blood` | done, tests and mutations |
+| Templates, bases, confinement, globs, `chmod` | `app/core/stepctx.blood` | done, tests and mutations |
+| Runner, file steps, programs, fixed tools | `app/post/` (new package, the only one with `.Process` besides `http`'s own) | done, tests on a real prefix, mutations |
+| Bespoke actions: GCC, glibc, clang, PHP, CPython, PyPy | `app/post/action_*.blood` | done, ported from Homebrew's Ruby by two agents, mutation-tested; the macOS parts run with the platform faked |
+| `install_etc_var` | `app/store/etcvar.blood` | done, tests |
+| `PostRunner` service, commands, `postinstall`, `--no-post-install`, ledger adoption of step links | `app/core/postrun.blood`, `app/app/commands.blood`, `doctor.blood`, `cli/` | done, tests |
+| Real bottles | 12 formulae on Linux x86_64 | done, docs/POST-INSTALL.md section 3 |
+| Comparison with the tree `brew install` leaves | `.github/parity.sh`, job `parity` (`[parity]`) | written, not run: the Actions limit of the account was reached |
+| macOS run of the macOS-only steps | `[mac]` job | not run, same reason |
