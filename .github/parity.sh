@@ -1,0 +1,68 @@
+#!/bin/bash
+# Parity of the post-install steps with Homebrew (docs/POST-INSTALL.md section 3, ADR-0014): install the same formulae with
+# `brew install` and with `decant install`, list what each left in its prefix outside the kegs, and diff the lists.
+# Runs on a GitHub runner only (it installs formulae into the runner's Homebrew; it refuses anywhere else).
+#
+#   usage: parity.sh DECANT FORMULA...
+#
+# What is listed (one line per path, relative to the prefix, sorted):
+#   d PATH                  a directory
+#   l PATH -> TARGET        a symlink, the prefix in TARGET written @P
+#   f PATH x|- HASH         a regular file, whether it is executable, and for files under etc/ the SHA-256 of its text
+#                           with the prefix written @P (other files: their names and the executable bit only, because
+#                           a data directory made by initdb differs from run to run)
+# Left out: the kegs (Cellar), decant's own store, state and work directories, Homebrew's own tree and caches. A
+# difference that is only brew's own bookkeeping goes in IGNORE below, with the reason.
+set -uo pipefail
+export LC_ALL=C
+if [ "${GITHUB_ACTIONS:-}" != "true" ] && [ "${PARITY_FORCE:-}" != "1" ]; then
+    echo "parity.sh installs formulae into Homebrew: it runs on GitHub Actions only" >&2
+    exit 2
+fi
+decant=$1; shift
+brew_prefix=/home/linuxbrew/.linuxbrew
+dt=/tmp/dt
+out=${PARITY_OUT:-/tmp/parity}
+rm -rf "$out" "$dt"; mkdir -p "$out"
+
+# Homebrew's own files, and noise that is not an effect of a formula's steps.
+IGNORE='^(Homebrew|Caskroom|Cellar|store|db|tmp|cache|\.|var/homebrew|var/log/brew|share/doc/homebrew|share/man/man1/brew\.1|etc/bash_completion\.d/brew|completions|lib/ld\.so)'
+
+effects() { # PREFIX LABEL
+    local p=$1 label=$2
+    (cd "$p" && find . -mindepth 1 \( -type d -o -type l -o -type f \) -print0 | sort -z | while IFS= read -r -d '' path; do
+        rel=${path#./}
+        if [[ $rel =~ $IGNORE ]]; then continue; fi
+        if [ -L "$path" ]; then
+            t=$(readlink "$path"); t=${t//$p/@P}
+            echo "l $rel -> $t"
+        elif [ -d "$path" ]; then
+            echo "d $rel"
+        else
+            x=-; [ -x "$path" ] && x=x
+            h=-
+            case $rel in
+                etc/*) h=$(sed "s|$p|@P|g" "$path" 2>/dev/null | sha256sum | cut -c1-64) ;;
+            esac
+            echo "f $rel $x $h"
+        fi
+    done) > "$out/$label.txt"
+    wc -l < "$out/$label.txt"
+}
+
+before=$("$brew_prefix/bin/brew" list --formula 2>/dev/null | sort | tr '\n' ' ')
+echo "brew has installed already: ${before:-nothing}"
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 "$brew_prefix/bin/brew" install --force-bottle "$@" 2>&1 | tail -40
+echo "brew: $(effects "$brew_prefix" brew) entries"
+
+"$decant" --prefix "$dt" install "$@" 2>&1 | tail -40
+echo "decant: $(effects "$dt" decant) entries"
+
+# Homebrew shows the same formulae under other names for some paths; compare what both listed.
+if diff -u "$out/brew.txt" "$out/decant.txt" > "$out/diff.txt"; then
+    echo "PARITY: the two prefixes hold the same entries"
+    exit 0
+fi
+echo "PARITY: the prefixes differ ($(grep -c '^[-+][^-+]' "$out/diff.txt") lines):"
+head -200 "$out/diff.txt"
+exit 1
