@@ -63,6 +63,57 @@ pub fn has_placeholder(data: [u8], built_for: str) -> bool {
     std.bytes.find(data, 0, data.len(), pat.view_of()) < data.len() || std.bytes.find(data, 0, data.len(), lit.view_of()) < data.len()
 }
 
+/// The placeholders that Homebrew fills in text files only (`keg_relocate.rb` never edits a binary file's strings for them, and
+/// they cannot be filled at the same width). A binary file that holds one as data keeps it (`mise` carries the names of
+/// all of Homebrew's placeholders in a table).
+fn text_only_markers() -> Vec<str> { [PH_PERL, PH_JAVA, PH_LIBRARY, PH_REPOSITORY] }
+
+fn text_only_at(data: [u8], at: u64) -> bool {
+    for m in text_only_markers() {
+        let pat = std.bytes.of_str(m)
+        if at + pat.len() <= data.len() && std.bytes.find(data, at, at + pat.len(), pat.view_of()) == at { return true }
+    }
+    false
+}
+
+/// How many placeholders of `text_only_markers` `data` holds.
+pub fn kept_markers(data: [u8]) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    let any = std.bytes.of_str(PH_ANY)
+    loop {
+        let at = std.bytes.find(data, from, data.len(), any.view_of())
+        if at >= data.len() { break }
+        if text_only_at(data, at) { n = n + 1 }
+        from = at + 1
+    }
+    n
+}
+
+/// Whether a binary file still holds what it must not keep once it is filled: the build prefix itself, or a placeholder that
+/// is not one of `text_only_markers` (a whole name decant does not know is a refusal, not a guess; a piece of one is data).
+fn refuses_binary(data: [u8], built_for: str) -> bool {
+    let lit = std.bytes.of_str(built_for)
+    if std.bytes.find(data, 0, data.len(), lit.view_of()) < data.len() { return true }
+    let from: u64 = 0
+    let any = std.bytes.of_str(PH_ANY)
+    loop {
+        let at = std.bytes.find(data, from, data.len(), any.view_of())
+        if at >= data.len() { return false }
+        if complete_marker_at(data, at) && !text_only_at(data, at) { return true }
+        from = at + 1
+    }
+    false
+}
+
+/// Whether the text at `at` (which starts with `@@HOMEBREW_`) is a whole placeholder, name and closing `@@`, and not a piece of one:
+/// `mise` holds `@@HOMEBREW_PREFI` as data, cut short by the table it sits in.
+fn complete_marker_at(data: [u8], at: u64) -> bool {
+    let i = at + PH_ANY.len()
+    while i < data.len() && ((data[i] >= 65u8 && data[i] <= 90u8) || data[i] == 95u8) { i = i + 1 }
+    i + 1 < data.len() && data[i] == 64u8 && data[i + 1] == 64u8 && i > at + PH_ANY.len()
+}
+
 /// `data` with `@@HOMEBREW_PREFIX@@` and the build prefix replaced by `prefix`, and `@@HOMEBREW_CELLAR@@` by
 /// `prefix/Cellar`. Other placeholders stay, so the caller can see them.
 pub fn fill_placeholders(data: [u8], prefix: str, built_for: str) -> Vec<u8> {
@@ -287,7 +338,7 @@ pub fn relocate_elf(mut image: Vec<u8>, prefix: str, built_for: str) -> Result<(
         let at: u64 = 0
         while at < padded.len() { image[at] = padded[at]; at = at + 1 }
     }
-    if has_placeholder(image.view_of(), built_for) { return .Err(RelocError.Leftover { what: "elf" }) }
+    if refuses_binary(image.view_of(), built_for) { return .Err(RelocError.Leftover { what: "elf" }) }
     .Ok(())
 }
 
@@ -383,7 +434,7 @@ pub fn relocate_file(move data: Vec<u8>, prefix: str, built_for: str) -> Result<
         if b == 0u8 {
             // a binary file that is not ELF (a static archive, say): same width, or a refusal
             let padded = fill_padded(data.view_of(), prefix, built_for)?
-            if has_placeholder(padded.view_of(), built_for) { return .Err(RelocError.Leftover { what: "a binary file that is not ELF" }) }
+            if refuses_binary(padded.view_of(), built_for) { return .Err(RelocError.Leftover { what: "a binary file that is not ELF" }) }
             if is_macho(data.view_of()) { return resign(data.view_of(), padded) }
             return .Ok(padded)
         }

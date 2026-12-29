@@ -20,8 +20,12 @@ pub enum CellarError {
     Io { what: str },
 }
 
-@derive(Eq, Show, Copy)
-pub struct Materialized { dirs: u64, hard_links: u64, copies: u64, symlinks: u64, relocated: u64 }
+/// What `materialize` made. `kept` are the files, relative to the keg, that hold a placeholder only text files get and keep it
+/// (`decant.core.kept_markers`).
+@derive(Eq, Show)
+pub struct Materialized { dirs: u64, hard_links: u64, copies: u64, symlinks: u64, relocated: u64, kept: Vec<str> }
+
+pub fn Materialized.empty() -> Materialized { Materialized { dirs: 0, hard_links: 0, copies: 0, symlinks: 0, relocated: 0, kept: [] } }
 
 /// Why a tree could not be cloned: the disk, or a file that cannot be relocated.
 @derive(Eq, Show)
@@ -44,12 +48,13 @@ struct Spot { from: str, to: str }
 
 /// A relocated copy of `spot.from` at `spot.to`, with the executable bit the store entry has. `rel` is the path
 /// inside the keg, for error messages.
-fn write_relocated(spot: Spot, rel: str, prefix: str, built_for: str) needs { std.sys.Fs } fails { CloneError } {
+fn write_relocated(spot: Spot, rel: str, prefix: str, built_for: str, mut done: Materialized) needs { std.sys.Fs } fails { CloneError } {
     let st = try { std.sys.Fs.stat(spot.from)? } catch { e => { fail disk(e) } }
     if st.len > decant.core.MAX_RELOCATE_BYTES { fail CloneError.Big { path: rel.clone() } }
     let data = try { std.sys.Fs.read(spot.from)? } catch { e => { fail disk(e) } }
     let out = match decant.core.relocate_file(data, prefix, built_for) { .Ok(o) => o, .Err(why) => { fail CloneError.Reloc { path: rel.clone(), why } } }
     let mode: u32 = if (st.mode & 73) != 0 { 493 } else { 420 }
+    if decant.core.kept_markers(out.view_of()) > 0 { done.kept.push(rel.clone()) }
     try {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(spot.to), std.sys.OpenHow.CreateNew, mode)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -61,7 +66,7 @@ fn write_relocated(spot: Spot, rel: str, prefix: str, built_for: str) needs { st
 fn place_file(spot: Spot, rel: str, prefix: str, built_for: str, mut done: Materialized) needs { std.sys.Fs } fails { CloneError } {
     let marked = try { file_has_any(spot.from, [decant.core.PH_ANY, built_for.clone()])? } catch { x => { fail disk(x) } }
     if marked {
-        write_relocated(spot, rel, prefix, built_for)?
+        write_relocated(spot, rel, prefix, built_for, mut done)?
         done.relocated = done.relocated + 1
         return
     }
@@ -98,13 +103,12 @@ fn clone_tree(dirs: Spot, rel: str, prefix: str, built_for: str, mut done: Mater
 pub fn materialize(prefix: str, built_for: str, entry: str, name: decant.core.ValidName, version: decant.core.PkgVersion) -> Materialized needs { std.sys.Fs, std.tasks.Tasks } fails { CellarError } {
     let src = "${entry}/${name.token()}/${version.raw()}"
     let dest = keg_dir(prefix, name, version)
-    let none = Materialized { dirs: 0, hard_links: 0, copies: 0, symlinks: 0, relocated: 0 }
     let there = try { std.sys.Fs.exists(dest)? } catch { e => { fail CellarError.Io { what: io_what(e) } } }
-    if there { return none }
+    if there { return Materialized.empty() }
     let present = try { std.sys.Fs.exists(src)? } catch { e => { fail CellarError.Io { what: io_what(e) } } }
     if !present { fail CellarError.NoSuchEntry { path: src } }
     let tmp = "${dest}.tmp"
-    let done = none
+    let done = Materialized.empty()
     try {
         if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove_tree(tmp)? }
         std.sys.Fs.make_dir_all(tmp)?

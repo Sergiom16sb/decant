@@ -184,11 +184,31 @@ test "text: Homebrew's Library and repository placeholders become directories un
     assert relocate_text(src.view_of(), "/tmp/dt", BUILT_FOR_MACOS)? == std.bytes.of_str("CC = /tmp/dt/Library/Homebrew/shims/mac/super/clang\nR = /tmp/dt/Homebrew\n").view_of().to_vec()
 }
 
-test "text: the Perl placeholder becomes the system's perl, and only in text" {
+test "text: the Perl placeholder becomes the system's perl in text; a binary file keeps it" {
     let src = std.bytes.of_str("#!@@HOMEBREW_PERL@@ -w\nuse strict;\n")
     assert relocate_text(src.view_of(), "/tmp/dt", BUILT_FOR_LINUX)? == std.bytes.of_str("#!/usr/bin/perl -w\nuse strict;\n").view_of().to_vec()
     let bin = std.bytes.of_str("a\u{0}@@HOMEBREW_PERL@@\u{0}")
-    assert relocate_file(bin.view_of().to_vec(), "/tmp/dt", BUILT_FOR_LINUX) == .Err(RelocError.Leftover { what: "a binary file that is not ELF" })
+    assert relocate_file(bin.view_of().to_vec(), "/tmp/dt", BUILT_FOR_LINUX)? == bin.view_of().to_vec()
+}
+
+test "elf: placeholder names that only text files get stay in a binary as data, the others are filled, an unknown one is a refusal" {
+    let table = "@@HOMEBREW_PREFIX@@@@HOMEBREW_CELLAR@@@@HOMEBREW_REPOSITORY@@@@HOMEBREW_LIBRARY@@@@HOMEBREW_PERL@@@@HOMEBREW_JAVA@@ then @@HOMEBREW_PREFIX@@/x"
+    let img = elf_of(Parts { interp: ABDUCO_INTERP, rpath: "/ok", slack: 0, tail: table, rpath_tag: 15 })
+    relocate_elf(mut img, "/tmp/dt", BUILT_FOR_LINUX)?
+    let text = std.text.from_utf8_lossy(img.view_of())
+    assert text.contains("@@HOMEBREW_REPOSITORY@@@@HOMEBREW_LIBRARY@@@@HOMEBREW_PERL@@@@HOMEBREW_JAVA@@ then /tmp/dt")
+    assert !text.contains("@@HOMEBREW_PREFIX@@") && !text.contains("@@HOMEBREW_CELLAR@@")
+    assert kept_markers(img.view_of()) == 4
+    let odd = elf_of(Parts { interp: ABDUCO_INTERP, rpath: "/ok", slack: 0, tail: "@@HOMEBREW_PERL@@ @@HOMEBREW_NEWTHING@@", rpath_tag: 15 })
+    assert relocate_elf(mut odd, "/tmp/dt", BUILT_FOR_LINUX) == .Err(RelocError.Leftover { what: "elf" })
+    let piece = elf_of(Parts { interp: ABDUCO_INTERP, rpath: "/ok", slack: 0, tail: "x@@HOMEBREW_PREFI/y @@HOMEBREW_ and @@HOMEBREW_NEWTHING and @@HOMEBREW_@@", rpath_tag: 15 })
+    relocate_elf(mut piece, "/tmp/dt", BUILT_FOR_LINUX)?
+    assert std.text.from_utf8_lossy(piece.view_of()).contains("x@@HOMEBREW_PREFI/y @@HOMEBREW_ and @@HOMEBREW_NEWTHING and @@HOMEBREW_@@")
+}
+
+test "kept_markers: counts only the placeholders that text files get" {
+    assert kept_markers(std.bytes.of_str("@@HOMEBREW_PERL@@ @@HOMEBREW_JAVA@@ @@HOMEBREW_PREFIX@@ @@HOMEBREW_LIBRARX@@").view_of()) == 2
+    assert kept_markers(std.bytes.of_str("no marker here").view_of()) == 0
 }
 
 test "text: both placeholders are filled at any length, others are left and reported" {

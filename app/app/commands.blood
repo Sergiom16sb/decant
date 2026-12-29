@@ -252,7 +252,8 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     report.phases.extract = report.phases.extract + got.phases.extract
     let k0 = std.sys.Clock.now()
     let reason = if contains_name(names, s.formula.name) { asked_as } else { decant.core.Reason.Dependency }
-    let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+    let staged = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+    if staged.kept.len() > 0 { report.post.notes.push("${name}: ${decant.core.printable(std.text.join(staged.kept, ", "))} holds Homebrew placeholders that only text files get; they stay as they are, as in Homebrew") }
     report.installed.push("${name} ${s.formula.version.raw()}")
     own_interpreters(prefix, host, s.formula, mut report.post)
     etc_var(prefix, s.formula)?

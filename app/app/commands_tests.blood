@@ -114,6 +114,20 @@ test "install: a script with a Homebrew placeholder is relocated into the keg, t
     }
 }
 
+test "install: a binary file that holds the names of placeholders only text files get installs, keeps them, and the report says which file" {
+    let bytes = bottle_bytes("tool", "1.0", "ab\u{0}@@HOMEBREW_PERL@@ @@HOMEBREW_JAVA@@ @@HOMEBREW_PREFIX@@/x\u{0}")?
+    let sha = sha_hex(bytes)
+    let w = single("tool", formula_text("tool", "1.0", [], sha, ":any_skip_relocation"), sha, bytes)
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.post.notes == ["tool: bin/tool holds Homebrew placeholders that only text files get; they stay as they are, as in Homebrew"]
+        let got = read("bin/tool")?
+        assert got.contains("@@HOMEBREW_PERL@@ @@HOMEBREW_JAVA@@ /dt")
+        assert !got.contains("@@HOMEBREW_PREFIX@@")
+    }
+}
+
 test "install: a marker decant cannot place refuses the install, links nothing and keeps nothing in the Cellar" {
     let bytes = bottle_bytes("tool", "1.0", "#!/bin/sh\nexec @@HOMEBREW_LIBRARX@@/x\n")?
     let sha = sha_hex(bytes)
