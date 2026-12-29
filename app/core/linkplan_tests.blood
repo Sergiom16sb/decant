@@ -32,6 +32,22 @@ test "plan: libexec, hidden receipts, top-level files and share/info/dir are not
     assert specs(es) == ["share/info/hello.info -> ../../Cellar/hello/2.12.3/share/info/hello.info", "opt/hello -> ../Cellar/hello/2.12.3"]
 }
 
+test "plan: the files Homebrew does not link are not linked: alias tables and the cache of an icon theme, at any depth" {
+    let es: Vec<KegEntry> = [
+        ent("share/locale/locale.alias", EntryKind.File), ent("lib/charset.alias", EntryKind.File),
+        ent("share/icons/hicolor/icon-theme.cache", EntryKind.File), ent("share/icons/Adwaita/32x32/icon-theme.cache", EntryKind.File),
+        ent("share/icons/hicolor/index.theme", EntryKind.File), ent("share/locale/de/LC_MESSAGES/x.mo", EntryKind.File),
+        ent("share/other/icon-theme.cache", EntryKind.File), ent("lib/charset.alias.d", EntryKind.File),
+    ]
+    assert specs(es) == [
+        "share/icons/hicolor/index.theme -> ../../../Cellar/hello/2.12.3/share/icons/hicolor/index.theme",
+        "share/locale/de/LC_MESSAGES/x.mo -> ../../../../Cellar/hello/2.12.3/share/locale/de/LC_MESSAGES/x.mo",
+        "share/other/icon-theme.cache -> ../../Cellar/hello/2.12.3/share/other/icon-theme.cache",
+        "lib/charset.alias.d -> ../Cellar/hello/2.12.3/lib/charset.alias.d",
+        "opt/hello -> ../Cellar/hello/2.12.3",
+    ]
+}
+
 test "plan: an empty keg still gets its opt link" {
     let es: Vec<KegEntry> = []
     assert specs(es) == ["opt/hello -> ../Cellar/hello/2.12.3"]

@@ -46,13 +46,21 @@ pub fn opt_spec(name: str, version: str) -> LinkSpec {
 /// Links for the files and symlinks of a keg that sit under a link directory, in the order given,
 /// then the `opt` link. `share/info/dir` is never linked (every package has one; Homebrew skips it).
 /// A keg-only keg gets the `opt` link alone: other kegs reach it through `opt/<name>`.
+/// Files Homebrew's `Keg#link` skips (`keg.rb`: `:skip_file`, and `share/info/dir` in `link_dir`): the index of Info files that
+/// every package has, the two alias tables that several formulae ship, and the cache of an icon theme, which a
+/// post-install step (`gtk3-update-icon-cache`) makes for the whole theme: linked, it would stop that step's file.
+fn never_linked(path: str) -> bool {
+    if path == "share/info/dir" || path == "share/locale/locale.alias" || path == "lib/charset.alias" { return true }
+    path.starts_with("share/icons/") && path.ends_with("/icon-theme.cache")
+}
+
 pub fn plan_links(name: str, version: str, entries: Vec<KegEntry>, keg_only: bool) -> Vec<LinkSpec> {
     let dirs = link_dirs()
     let out: Vec<LinkSpec> = []
     if keg_only { out.push(opt_spec(name, version)); return out }
     for e in entries {
         if e.kind == EntryKind.Dir { continue }
-        if e.path == "share/info/dir" { continue }
+        if never_linked(e.path) { continue }
         let top = first_segment(e.path)
         if e.path == top { continue }
         let wanted = false
