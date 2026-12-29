@@ -11,12 +11,12 @@ Upstream state, read on 2026-12-28 (issues of `anomalyco/blood`, read only):
 | Issue | What | State |
 |---|---|---|
 | #10317 | `[std.crypto]` independent audit and production-readiness roadmap: asks whether swappable audited backends are the recommended near-term path, and which milestones come before an audit | open, opened 2026-12-28, no comments |
-| #9738, #10060, #9798 | `crypto.Crypto` service with an OpenSSL 3 backend on Linux (`crypto.openssl`), and an OpenSSL 3 client backend for `tls.Tls` (`tls.openssl`) | merged into `dev` on 2026-12-27 and 28; **not in Blood 0.0.25**, which decant uses |
+| #9738, #10060, #9798 | `crypto.Crypto` service with an OpenSSL 3 backend on Linux (`crypto.openssl`), and an OpenSSL 3 client backend for `tls.Tls` (`tls.openssl`) | merged into `dev` on 2026-12-27 and 28; **included in Blood 0.0.26**, which decant pins (release highlights list `tls.Tls`, `crypto.Crypto` and `tls.openssl`) |
 | #8025 | the swap point `http.Tls` only covers `http.HttpStream`; `http.ClientFetch`, the path decant uses, still calls `pkg/tls` directly | open |
 | #2789 | notes from an independent review of tls and crypto (documentation drift, constant-time test matcher, hardening) | open, 1 comment |
 | #7226, #7842 | secret erasure: `--release` drops a helper whose only effect is `volatile_zero`; `std.text.zeroize` cannot reach moved short strings | open |
 
-Reading: the near-term path to a decant that does not depend on the unaudited code is **the OpenSSL backends, once they are in a release and `http.Client` goes through the swap point (#8025)**. `[INFERENCE]` that the first release to have them is 0.0.26; not stated anywhere I read. Until then, do not use decant for anything whose integrity matters. The SHA-256 check is only as good as the hash code, and the bottle sha256 comes from the same TLS channel.
+Reading: the OpenSSL backends are in Blood 0.0.26, but `http.ClientFetch` — the path decant uses — still calls `pkg/tls` directly while #8025 is open. The near-term path to a decant that does not depend on the unaudited code is therefore still **`http.Client` going through the swap point (#8025)**. Until then, do not use decant for anything whose integrity matters. The SHA-256 check is only as good as the hash code, and the bottle sha256 comes from the same TLS channel.
 
 ## 2. Release binaries
 

@@ -16,7 +16,7 @@ The metaphor names the project and nothing else: code, commands and messages use
 2. Three mature clients already exist (zerobrew in Rust, nanobrew and malt in Zig). Their designs and their security fixes are the best specification available, so we read them closely and port the design, not the feature list. See [REFERENCES](docs/REFERENCES.md).
 3. Linux first, then macOS on Apple silicon (K6): the platform-specific parts sit behind one interface ([ARCHITECTURE](docs/ARCHITECTURE.md) section 4).
 
-It is **not** meant to replace Homebrew, and it is **not** safe to use for real installs: Blood's `pkg/tls` and `std.crypto` are unaudited in 0.0.25 (see [SECURITY](docs/SECURITY.md)).
+It is **not** meant to replace Homebrew, and it is **not** safe to use for real installs: Blood's `pkg/tls` and `std.crypto` are unaudited in 0.0.26 (see [SECURITY](docs/SECURITY.md)).
 
 ## Scope
 

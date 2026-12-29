@@ -19,7 +19,7 @@ A package manager runs other people's binaries with the owner's rights. A flaw i
 
 Adversaries considered: a network attacker; a compromised or malicious bottle; a malicious formula name or JSON field; a hostile archive; a local user racing our temp files; a confused agent passing arguments from untrusted text.
 
-**Weakest link, stated plainly.** The metadata gives the expected SHA-256, and the bottle is fetched over the same kind of connection. If TLS is broken, an attacker can change both. In Blood 0.0.25 `pkg/tls` and `std.crypto` are documented as **unaudited**. Therefore decant is a learning project and must not install anything the owner depends on (AGENTS.md, README). Hardening options are in ADR-0004 and ADR-0005: verify Homebrew's signature over `formula.jws.json`, or let an audited tool (`curl`) do the transport while Blood does the verification.
+**Weakest link, stated plainly.** The metadata gives the expected SHA-256, and the bottle is fetched over the same kind of connection. If TLS is broken, an attacker can change both. In Blood 0.0.26 `pkg/tls` and `std.crypto` are documented as **unaudited**. Therefore decant is a learning project and must not install anything the owner depends on (AGENTS.md, README). Hardening options are in ADR-0004 and ADR-0005: verify Homebrew's signature over `formula.jws.json`, or let an audited tool (`curl`) do the transport while Blood does the verification.
 
 ## 3. Checklist
 
@@ -56,7 +56,7 @@ Columns: the class of flaw; the upstream evidence that it is real; where decant 
 
 ## 5. Residual risks we accept for a learning project
 
-- TLS and SHA-256 implementations are unaudited (Blood 0.0.25 documentation).
+- TLS and SHA-256 implementations are unaudited (Blood 0.0.26 documentation).
 - No signature verification of metadata until ADR-0004 is implemented; no verification of Homebrew's Sigstore attestations.
 - Bottles are third-party binaries; decant proves they match the digest Homebrew published, not that they are benign.
 - Relocation patches binaries; a bug there corrupts a program silently. Mitigation: verify after patching, keep the unrelocated store entry, `doctor` re-checks.
