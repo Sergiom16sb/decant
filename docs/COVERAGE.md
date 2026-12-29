@@ -1,0 +1,54 @@
+# Coverage: 247 real formulae in one prefix
+
+What happens when decant installs formulae nobody picked to suit it. Run on 2026-12-29 with `.github/batch.sh`, in a bare `ubuntu:24.04` container (only `ca-certificates` added), as a normal user, with the prefix on disk (`/opt/decant` mounted from the host). x86_64 Linux only.
+
+## Method
+
+- **The list.** The 150 most installed formulae of the last 30 days (`analytics/install-on-request/30d.json`) that have an `x86_64_linux` bottle and are not deprecated or disabled, plus 97 drawn at random (`shuf`, seed 29) from the 7 091 that have one. 247 names.
+- **One prefix.** They go in one after the other into the same prefix, so shared dependencies are reused and a conflict between two formulae shows up. 598 kegs and 39 GB at the end (every bottle is kept unpacked in the store and again, relocated, in the Cellar).
+- **Why a bare container.** A machine that has the libraries hides a bottle that lacks them: on the dev box the system `libssl.so.4` let `curl` start after the one in the prefix was deleted. In the container the same deletion is reported as `LOADFAIL` and `MISSING` (checked before the run).
+- **What is looked at after the installs** (no network, the prefix read-only, a scratch working directory): up to six programs of each keg are started with `--version`, `-V` or `--help` (a loader error in the output, or a crash signal, is a finding); every ELF file of the keg, up to 400, goes through `ldd` (any `not found` is a finding).
+- **Not covered:** Ubuntu 22.04 (the old-host path of ADR-0015), aarch64, macOS, a prefix longer than 16 bytes. A program that answers none of the three flags is not judged (31 formulae); only its libraries are.
+
+## Result
+
+| | formulae |
+|---|---|
+| installed | 237 of 247 (96 %) |
+| programs started or none to start | 234 (203 started; 31 answered no flag) |
+| flagged by the program check | 3, all harmless: `git-receive-pack --version` takes the flag for a repository, `assistant` of `qttools` aborts without a display, `bt4_plugin_manifest` tries to load `--version` as a plugin |
+| with an ELF file that has an unresolved library (`ldd`) | **0** of 230 that have one |
+| `doctor` after the run | 7 findings, see "What the run broke" |
+
+### The 10 that did not install
+
+| formulae | what happened | whose |
+|---|---|---|
+| `mise`, `pandoc`, `argocd` | a file over 256 MiB that holds the build prefix is refused (`MAX_RELOCATE_BYTES`, K5-findings): 358, 322 and 270 MiB | decant's limit |
+| `btrfs-progs` | `e2fsprogs` and `krb5` link the same files (`compile_et`, `com_err.h`); `krb5` is there because `curl` needs it (ADR-0016). neither declares `conflicts_with`, and both are keg-only only on macOS; whether `brew link` stops on the same files was not run `[INFERENCE]` | a conflict between formulae |
+| `spek` | `qalculate-gtk` and `spek` both ship `share/icons/hicolor/icon-theme.cache` | a conflict between formulae |
+| `postgresql@16`, `@17`, `@18` | the post-install `initdb --locale=en_US.UTF-8` fails: the container has no such locale | the machine; Homebrew's formula asks the same |
+| `gcc` | the post-install step `configure_gcc_runtime` runs `/usr/bin/cc -print-file-name=crti.o`: the container has no C compiler | the machine; Homebrew's formula needs a compiler too |
+| `mariadb@11.8` | the post-install `chown` fails for an unprivileged user in the container | the machine `[INFERENCE]`: not looked at further |
+
+The last six leave the keg installed and linked; only its post-install step did not finish (`decant postinstall NAME` retries it).
+
+## What the run found in decant, and what was done
+
+Each has a test that fails without the change.
+
+1. **A trap in `doctor` and `install`** (`mariadb@11.8`, `qtvirtualkeyboard`, and `doctor` on the whole prefix). `ends_with` cut a name at `len - suffix` and trapped when that fell inside a multibyte character; the bottles ship files with names in Korean, Arabic and Japanese. Replaced by `str.ends_with`.
+2. **PHP's `pear` refused its configuration** (`php`, so `composer`'s dependency never finished its post-install). `pear.conf` and the `.registry/*.reg` files are PHP `serialize` output, which writes each string's length in front of it, counted for the build prefix (`/home/linuxbrew/.linuxbrew`). Replacing the placeholder with a shorter prefix left the lengths wrong. `relocate_text` writes the lengths again for files that start as serialized PHP and held a placeholder. A prefix made before the change keeps its broken `etc/php/*/pear.conf` (decant never overwrites `etc`): delete it and reinstall.
+3. **A post-install program that is a link** (`gtk+3`: `gtk3-update-icon-cache` is a link to `gtk-update-icon-cache`, and `qemu` depends on it). The check looked at the link, not at what it leads to; it now looks at the resolved path, which is already confined to the prefix.
+4. **A conflict message that blamed the user** (`btrfs-progs`). Files that another keg of the ledger linked were reported as "files decant did not create". The message now names the formula that holds each one.
+
+## What the run broke, and why it is not decant
+
+`doctor` found six links of the ledger missing (`lib/terminfo`, `lib/icu/current`, `lib/gcc/16/gcc`, three under `lib/bullet/single`). `doctor --fix` put them back ("fixed 6, left 1"). The cause was the check, not an install: it started `cleanlinks` of `imake`, which deletes dangling links under the directory it runs in, and the working directory was a parent of the prefix. The harness now runs everything in a scratch directory with the prefix read-only. The seventh finding stays: `gtk3-update-icon-cache` (the step that now works) replaced `qalculate-gtk`'s link to `icon-theme.cache` by a real file, which `doctor` rightly will not overwrite.
+
+## Repeating it
+
+```
+cd app/cli && blood build -o /tmp/decant-bin/decant
+.github/batch.sh /path/to/decant list.txt out      # in a bare container; see the header of the script
+```
