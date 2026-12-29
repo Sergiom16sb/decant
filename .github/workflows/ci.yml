@@ -399,8 +399,9 @@ jobs:
           "$HOME/.local/bin/zb" --version
           /opt/homebrew/bin/bash --version | head -1
       - name: Bench
-        run: BREW_RUNS=2 /opt/homebrew/bin/bash .github/bench.sh "$RUNNER_TEMP/decant" 3 "jq wget git"
+        run: BREW_RUNS=2 BREW_KEEP='^(gettext|bash)$' /opt/homebrew/bin/bash .github/bench.sh "$RUNNER_TEMP/decant" 3 "jq wget git"
       - name: Where the warm keg stage of git goes (user and system CPU against wall clock)
+        shell: /bin/bash -e {0}
         run: |
           rm -rf /tmp/dt && "$RUNNER_TEMP/decant" --prefix /tmp/dt install git >/dev/null 2>&1
           mkdir "$RUNNER_TEMP/warm" && cp -a /tmp/dt/store /tmp/dt/cache "$RUNNER_TEMP/warm/"
@@ -409,6 +410,7 @@ jobs:
             /usr/bin/time -l "$RUNNER_TEMP/decant" --prefix /tmp/dt install git 2>&1 >/dev/null | grep -E "decant: time:|real|maximum resident|voluntary|page (faults|reclaims)" | tr '\n' ' '; echo
           done
       - name: Cost of making 3000 files durable here
+        shell: /bin/bash -e {0}
         run: |
           df -h "$HOME" | tail -1
           for size in 9 40000; do

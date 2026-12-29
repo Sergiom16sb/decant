@@ -22,6 +22,7 @@ now_ms() { local t=${EPOCHREALTIME/./}; echo $(( t / 1000 )); }   # bash 5 (macO
 ms_of() { # command... -> prints wall ms; returns the command's status
   local s e rc
   s=$(now_ms); "$@" >"$OUT/last.log" 2>&1; rc=$?; e=$(now_ms)
+  echo "$rc" > "$OUT/last.rc"
   echo $(( e - s )); return $rc
 }
 median() { sort -n | awk '{a[NR]=$1} END { if (NR == 0) print "n/a"; else print a[int((NR + 1) / 2)] }'; }
@@ -46,7 +47,8 @@ dns_reset_cold() { rm -rf "$DT"; }
 dns_have() { command -v eatmydata >/dev/null && [ -x "$DECANT" ]; }
 
 brew_install() { "$BREW" install --skip-post-install "$@"; }
-brew_reset_warm() { "$BREW" uninstall --force --ignore-dependencies $("$BREW" deps --formula "$@" 2>/dev/null) "$@" >/dev/null 2>&1; }
+# BREW_KEEP is an extended regex of dependencies that stay installed: on macOS this script runs with Homebrew's own bash, which needs gettext.
+brew_reset_warm() { "$BREW" uninstall --force --ignore-dependencies $("$BREW" deps --formula "$@" 2>/dev/null | grep -vE "${BREW_KEEP:-^\$}") "$@" >/dev/null 2>&1; }
 brew_reset_cold() { brew_reset_warm "$@"; rm -rf "$("$BREW" --cache)/downloads"; }
 brew_have() { [ -x "$BREW" ]; }
 
@@ -73,7 +75,10 @@ stat() { sort -n | awk '{a[NR]=$1} END { if (NR == 0) print "n/a"; else printf "
 measure() { # tool formula mode: one timed install, recorded under tool|formula|mode
   local tool=$1 f=$2 mode=$3 t
   if t=$(ms_of "${tool}_install" $f); then TIMES["$tool|$f|$mode"]+="$t"$'\n'
-  else echo "  $tool $f $mode failed: $(tail -2 "$OUT/last.log" | tr '\n' ' ' | cut -c1-200)" >&2; fi
+  else
+    cp "$OUT/last.log" "$OUT/fail-$tool-$f-$mode.log" 2>/dev/null
+    echo "  $tool $f $mode failed (status $(cat "$OUT/last.rc")): $(tail -6 "$OUT/last.log" | tr '\n' ' ' | cut -c1-700)" >&2
+  fi
   case $tool in decant|dns|base|mid) grep 'time:' "$OUT/last.log" > "$OUT/$tool-$f-$mode.phases" 2>/dev/null || true;; esac
 }
 
@@ -147,4 +152,5 @@ brew_have && L_brew_version=$(lat "$BREW" --version) && L_brew_list=$(lat "$BREW
   fi
 } | tee "$OUT/bench.md"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$OUT/bench.md" >> "$GITHUB_STEP_SUMMARY"
+rm -rf "$OUT/store-keep" "$OUT/nb-empty" "$OUT/mt-empty"
 true
