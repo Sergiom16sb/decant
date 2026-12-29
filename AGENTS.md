@@ -33,13 +33,13 @@ Everything that goes into git is in English: docs, comments, commit messages, br
 
 **Limits.** It indexes code, not documents; `chain` and `callers` can miss call lines (confirm with `rg`, which the `callers` output already does); the compiler is the final word on arity. Do not install its hooks or skill, and do not give it a model key, without the owner's OK.
 
-## `reference/` is read-only
+## `reference/` is read-only and local
 
-`reference/` holds copies of files from zerobrew, malt and nanobrew at pinned commits (`docs/REFERENCES.md` lists them). Rules:
+`reference/` holds copies of files from zerobrew, malt and nanobrew at pinned commits (`docs/REFERENCES.md` lists them). It is **not in git** (`.gitignore`): `scripts/restore-reference.sh` rebuilds it and checks it against `docs/reference.sha256`; run it in a fresh checkout before following a citation (`docs/REFERENCE-COPIES.md`). Rules:
 
-- Never edit a file there; never build it; never run anything from it. To change a pin, re-copy and update `docs/REFERENCES.md` in the same commit.
+- Never edit a file there; never build it; never run anything from it. To change a pin, update `scripts/restore-reference.sh`, `docs/reference.sha256` and `docs/REFERENCES.md` in the same commit.
 - Never paste upstream code into `app/` without the attribution header and the licence duty listed in `docs/REFERENCES.md` section 6. Prefer to re-derive from the design and the tests.
-- Keep every upstream `LICENSE` next to its files.
+- Keep every upstream `LICENSE` next to its files (the restore script copies them with the rest).
 
 ## Security rules (mandatory)
 

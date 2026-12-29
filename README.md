@@ -52,7 +52,7 @@ Exit status: 0 done, 1 something broke, 2 refused or misused. `--prefix` is the 
 | [docs/CONCURRENCY.md](docs/CONCURRENCY.md) | how Blood does concurrency and where decant overlaps work, for someone new to the subject |
 | [docs/PRODUCTION.md](docs/PRODUCTION.md) | what stands between decant and real use, with the upstream TLS and crypto issues |
 | [docs/adr/](docs/adr/) | decision records |
-| [reference/](reference/) | read-only copies of upstream files we study (not built, not ours) |
+| [docs/REFERENCE-COPIES.md](docs/REFERENCE-COPIES.md) | the local, untracked `reference/` directory: upstream files we study, how to restore them (`scripts/restore-reference.sh`) |
 
 ## Layout
 
@@ -60,5 +60,5 @@ Exit status: 0 done, 1 something broke, 2 refused or misused. `--prefix` is the 
 app/         Blood workspace of six packages: `core/` (pure: names, digests, prefix, tags, versions, formula decode, bottle selection, resolver, plan, archive path rules, link plan), `db/` (state file: schema, migrations, queries), `store/` (`.Fs`: verified blobs, streaming extraction, durable publish, lock, cellar, symlink primitives) `net/` (the live registry: formula API and GHCR flow, the only package with the network), `app/` (commands: install, uninstall, upgrade, rollback, cleanup, doctor, formula cache) and `cli/` (the `decant` program)
 docs/        the documents above
 lab/         spikes and evidence scripts (throwaway)
-reference/   upstream source copies with their licences; see reference/README.md
+reference/   not in git: upstream source copies, restored by scripts/restore-reference.sh (docs/REFERENCE-COPIES.md)
 ```

@@ -94,7 +94,7 @@ Why these three: malt is the most complete and has the best written architecture
 
 ## 5. Open items to verify in code (not yet read by us)
 
-- The exact lines cited in the table were read by agents; before porting a function, read it in `reference/` (section 6 of [reference/README.md](../reference/README.md)).
+- The exact lines cited in the table were read by agents; before porting a function, read it in `reference/` (restore it with `scripts/restore-reference.sh`; [REFERENCE-COPIES.md](REFERENCE-COPIES.md)).
 - GHCR redirect and cross-host `Authorization` behaviour (R07, R08): capture one real request in K0.
 - Whether every `post_install_defined: true` formula is expressible as `post_install_steps` (H report, open question): irrelevant while we do not run hooks, relevant to the "not run" message.
 - The `requirements` field has no documented shape (Z keeps it opaque, `types.rs:149`): find a required formula before deciding what to refuse.
