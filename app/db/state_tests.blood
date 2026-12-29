@@ -2,6 +2,11 @@ namespace decant.db
 
 fn lr(path: str, target: str) -> decant.core.LinkRow { decant.core.LinkRow { path: path.clone(), target: target.clone() } }
 
+fn owner_of(mut db: State, path: str) -> Option<i64> needs { std.sys.Fs } fails { DbError } {
+    let found = link_owners(mut db, [path.clone()])?
+    found.lookup(path.clone())
+}
+
 test "a new state file gets schema version 1, and opening it again changes nothing" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         let v1 = open_version()?
@@ -70,8 +75,35 @@ test "add_links: every row lands, in order, whether the count is a multiple of t
         for i in 0..100 { rows_b.push(lr("b/${i}", "t${i}")) }
         add_links(mut db, b, rows_b)?
         assert links_of(mut db, b)? == rows_b
-        assert link_owner(mut db, "a/119")? == .Some(a)
-        assert link_owner(mut db, "b/99")? == .Some(b)
+        assert owner_of(mut db, "a/119")? == .Some(a)
+        assert owner_of(mut db, "b/99")? == .Some(b)
+    }
+}
+
+test "link_owners: every path is answered on both sides of the chunk seam, absent paths are left out, duplicates and an empty list are fine" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let a = add_keg(mut db, nm("a")?, ver("1")?, dg("a")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
+        let b = add_keg(mut db, nm("b")?, ver("1")?, dg("b")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
+        let rows_a: Vec<decant.core.LinkRow> = []
+        for i in 0..250 { rows_a.push(lr("a/${i}", "t${i}")) }
+        add_links(mut db, a, rows_a)?
+        add_links(mut db, b, [lr("b/0", "t")])?
+        for n in [0u64, 1u64, 99u64, 100u64, 101u64, 200u64, 201u64, 250u64] {
+            let asked: Vec<str> = []
+            for i in 0..n { asked.push("a/${i}") }
+            asked.push("none/x")
+            asked.push("b/0")
+            let got = link_owners(mut db, asked)?
+            assert got.len() == n + 1
+            for i in 0..n { assert got.lookup("a/${i}") == .Some(a) }
+            assert got.lookup("b/0") == .Some(b)
+            assert got.lookup("none/x") == .None
+        }
+        let dup = link_owners(mut db, ["a/1", "a/1", "a/1"])?
+        assert dup.len() == 1
+        assert link_owners(mut db, [])?.len() == 0
     }
 }
 
@@ -82,8 +114,8 @@ test "the ledger: owner lookup, one owner per path, cascade on remove, foreign k
         let a = add_keg(mut db, nm("a")?, ver("1")?, dg("a")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
         let b = add_keg(mut db, nm("b")?, ver("1")?, dg("b")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
         add_links(mut db, a, [lr("bin/a", "../Cellar/a/1/bin/a")])?
-        assert link_owner(mut db, "bin/a")? == .Some(a)
-        assert link_owner(mut db, "bin/none")? == .None
+        assert owner_of(mut db, "bin/a")? == .Some(a)
+        assert owner_of(mut db, "bin/none")? == .None
         let dup: Result<i64, DbError> = try { add_links(mut db, b, [lr("bin/a", "x")])?; .Ok(1) } catch { e => .Err(e) }
         assert failure_of(dup) == .Some(DbError.Constraint)
         let orphan: Result<i64, DbError> = try { add_links(mut db, 999, [lr("bin/z", "x")])?; .Ok(1) } catch { e => .Err(e) }
@@ -91,7 +123,7 @@ test "the ledger: owner lookup, one owner per path, cascade on remove, foreign k
         assert links_of(mut db, a)? == [decant.core.LinkRow { path: "bin/a", target: "../Cellar/a/1/bin/a" }]
         remove_keg(mut db, a)?
         assert links_of(mut db, a)?.len() == 0
-        assert link_owner(mut db, "bin/a")? == .None
+        assert owner_of(mut db, "bin/a")? == .None
         assert all_link_paths(mut db)?.len() == 0
     }
 }
@@ -125,7 +157,7 @@ test "S11: a value that decant would never write is Corrupt, and quotes in a pat
         defer db.close()
         let k = add_keg(mut db, nm("a")?, ver("1")?, dg("a")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
         add_links(mut db, k, [lr("bin/a'; DROP TABLE kegs; --", "t")])?
-        assert link_owner(mut db, "bin/a'; DROP TABLE kegs; --")? == .Some(k)
+        assert owner_of(mut db, "bin/a'; DROP TABLE kegs; --")? == .Some(k)
         assert all_kegs(mut db)?.len() == 1
     }
 }

@@ -34,8 +34,11 @@ struct Plan { spec: decant.core.LinkSpec, action: decant.core.LinkAction, owned:
 fn precheck(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Option<decant.core.Keg>, specs: Vec<decant.core.LinkSpec>) -> Vec<Plan> needs { std.sys.Fs } fails { LinkError } {
     let out: Vec<Plan> = []
     let formula = keg.name.token()
+    let paths: Vec<str> = []
+    for s in specs { paths.push(s.path.clone()) }
+    let owners = decant.db.link_owners(mut db, paths) catch { e => { fail db_err(e) } }
     for s in specs {
-        let owner = decant.db.link_owner(mut db, s.path) catch { e => { fail db_err(e) } }
+        let owner: Option<i64> = owners.lookup(s.path.clone())
         let seen = try { decant.store.existing_at("${prefix}/${s.path}")? } catch { e => { fail io_err(e) } }
         let freed = match owner { .Some(o) => match old { .Some(k) => k.id == o, .None => false }, .None => false }
         let eff_owner: Option<i64> = if freed { .None } else { owner }

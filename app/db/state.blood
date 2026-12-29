@@ -95,12 +95,33 @@ pub fn links_of(mut db: State, keg_id: i64) -> Vec<decant.core.LinkRow> needs { 
     out
 }
 
-/// The keg that owns the link at `path` (relative to the prefix), if the ledger has one.
-pub fn link_owner(mut db: State, path: str) -> Option<i64> needs { std.sys.Fs } fails { DbError } {
-    let rs = ask(mut db.db, "SELECT keg_id FROM links WHERE link_path = ?", [text(path)])?
-    if rs.len() == 0 { return .None }
-    .Some(cell_int(rs, 0, 0)?)
+/// The keg that owns each of `paths` (relative to the prefix): a path with no row in the ledger is not in the
+/// result. The ledger is asked `OWNERS_PER_QUERY` paths to a statement, so a keg with 8 000 links costs 87
+/// statements, not 8 000 (8 687 keys: 66 ms one by one, 6 ms in lists of 100, docs/PERFORMANCE.md step 6). The
+/// text of the statement holds placeholders only, never a value.
+pub fn link_owners(mut db: State, paths: Vec<str>) -> Map<str, i64> needs { std.sys.Fs } fails { DbError } {
+    let owners: Map<str, i64> = Map.new()
+    let at: u64 = 0
+    loop {
+        if at >= paths.len() { break }
+        let end = if at + OWNERS_PER_QUERY < paths.len() { at + OWNERS_PER_QUERY } else { paths.len() }
+        let marks: Vec<str> = []
+        let params: Vec<bsqlite.OwnedVal> = []
+        for i in at..end {
+            marks.push("?")
+            params.push(text(paths[i]))
+        }
+        let rs = ask(mut db.db, "SELECT link_path, keg_id FROM links WHERE link_path IN (${std.text.join(marks, ",")})", params)?
+        for i in 0..rs.len() { owners.insert(cell_text(rs, i, 0)?, cell_int(rs, i, 1)?) }
+        at = end
+    }
+    owners
 }
+
+/// Paths to a statement in `link_owners`. Kept under 256: from 256 keys on, bsqlite 0.0.26 answers an `IN` on a
+/// small table with a scan that costs more than reading the table (anomalyco/blood#11169). Under it, a list of 100
+/// is about a tenth of the cost of 100 single-path queries.
+const OWNERS_PER_QUERY: u64 = 100
 
 pub fn delete_links(mut db: State, keg_id: i64) needs { std.sys.Fs } fails { DbError } {
     let _ = run(mut db.db, "DELETE FROM links WHERE keg_id = ?", [int(keg_id)])?
