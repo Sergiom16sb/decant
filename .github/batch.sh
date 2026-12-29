@@ -5,6 +5,8 @@
 #   usage: batch.sh PATH_TO_DECANT LIST OUTDIR       LIST: one formula name per line
 #   env:   BATCH_PREFIX (default /var/tmp/db: 11 bytes, on disk, not on a tmpfs), LIMIT (seconds per install, 900),
 #          MAX_MB (stop when the prefix is larger, 40000), BATCH_ONLY (`install` or `check`: do one half),
+#          BATCH_LDD (the command that lists a file's libraries, default `ldd`; on a machine older than the bottles
+#          `ldd` uses the machine's loader and reports every glibc version as missing: use "<prefix>/lib/ld.so --list"),
 #          BATCH_NOBWRAP=1 (run the programs directly: inside a container that has no network for the check, and the
 #          prefix mounted read-only, because the programs of the formulae are run and some of them delete files)
 # Run it in a bare container (ubuntu:24.04, ubuntu:22.04), not on your own machine: a machine that has the libraries
@@ -17,6 +19,7 @@ decant=$1 list=$2 out=$3
 prefix=${BATCH_PREFIX:-/var/tmp/db}
 limit=${LIMIT:-900}
 max_mb=${MAX_MB:-40000}
+lddcmd=${BATCH_LDD:-ldd}
 mkdir -p "$out/logs" "$out/home" "$out/tmp"
 
 dec() { env -i PATH=/usr/bin:/bin HOME="$out/home" TMPDIR="$out/tmp" nice -n 10 timeout "$limit" "$decant" --prefix "$prefix" "$@" </dev/null; }
@@ -57,8 +60,10 @@ run_ldd() {
   local keg=$1 f n=0 miss="" bad=0 text
   while IFS= read -r -d '' f; do
     [ "$(head -c4 "$f" 2>/dev/null | od -An -c | tr -d ' ')" = '177ELF' ] || continue
+    # only programs and shared objects (ET_EXEC, ET_DYN): an object file (`crtbegin.o`, `python.o`) cannot be loaded
+    case "$(od -An -tu1 -j16 -N1 "$f" 2>/dev/null | tr -d ' ')" in 2|3) ;; *) continue;; esac
     n=$((n + 1)); [ "$n" -gt 400 ] && break
-    text=$(sandbox ldd "$f" 2>&1 </dev/null | grep -E 'not found' | head -2 | tr -s ' \t' ' ' | tr '\n' ';')
+    text=$(sandbox $lddcmd "$f" 2>&1 </dev/null | grep -E 'not found|cannot open shared object|error while loading' | head -2 | tr -s ' \t' ' ' | tr '\n' ';')
     if [ -n "$text" ]; then bad=$((bad + 1)); [ -z "$miss" ] && miss="${f#"$keg"/}: $text"; fi
   done < <(find "$keg" -type f \( -perm /111 -o -name '*.so*' \) -print0 2>/dev/null)
   if [ "$bad" -gt 0 ]; then printf 'MISSING\t%s\n' "$bad of $n ELF files; first $miss" | cut -c1-260; elif [ "$n" -gt 0 ]; then printf 'ok\t-\n'; else printf 'none\t-\n'; fi

@@ -1,6 +1,6 @@
 # Coverage: 247 real formulae in one prefix
 
-What happens when decant installs formulae nobody picked to suit it. Run on 2026-12-29 with `.github/batch.sh`, in a bare `ubuntu:24.04` container (only `ca-certificates` added), as a normal user, with the prefix on disk (`/opt/decant` mounted from the host). x86_64 Linux only.
+What happens when decant installs formulae nobody picked to suit it. Run twice on 2026-12-29 with `.github/batch.sh`, in a bare container (only `ca-certificates` added), as a normal user, with the prefix on disk (`/opt/decant` mounted from the host): first `ubuntu:24.04` (a machine as new as the bottles), then `ubuntu:22.04` (glibc 2.35: decant adds Homebrew's glibc and gcc, ADR-0015). x86_64 Linux only. The sections below are the 24.04 run unless they say 22.04.
 
 ## Method
 
@@ -8,7 +8,7 @@ What happens when decant installs formulae nobody picked to suit it. Run on 2026
 - **One prefix.** They go in one after the other into the same prefix, so shared dependencies are reused and a conflict between two formulae shows up. 598 kegs and 39 GB at the end (every bottle is kept unpacked in the store and again, relocated, in the Cellar).
 - **Why a bare container.** A machine that has the libraries hides a bottle that lacks them: on the dev box the system `libssl.so.4` let `curl` start after the one in the prefix was deleted. In the container the same deletion is reported as `LOADFAIL` and `MISSING` (checked before the run).
 - **What is looked at after the installs** (no network, the prefix read-only, a scratch working directory): up to six programs of each keg are started with `--version`, `-V` or `--help` (a loader error in the output, or a crash signal, is a finding); every ELF file of the keg, up to 400, goes through `ldd` (any `not found` is a finding).
-- **Not covered:** Ubuntu 22.04 (the old-host path of ADR-0015), aarch64, macOS, a prefix longer than 16 bytes. A program that answers none of the three flags is not judged (31 formulae); only its libraries are.
+- **Not covered:** aarch64, macOS, a prefix longer than 16 bytes. A program that answers none of the three flags is not judged (31 formulae); only its libraries are.
 
 ## Result
 
@@ -26,7 +26,7 @@ What happens when decant installs formulae nobody picked to suit it. Run on 2026
 |---|---|---|
 | `mise`, `pandoc`, `argocd` | a file over 256 MiB that holds the build prefix is refused (`MAX_RELOCATE_BYTES`, K5-findings): 358, 322 and 270 MiB | decant's limit |
 | `btrfs-progs` | `e2fsprogs` and `krb5` link the same files (`compile_et`, `com_err.h`); `krb5` is there because `curl` needs it (ADR-0016). neither declares `conflicts_with`, and both are keg-only only on macOS; whether `brew link` stops on the same files was not run `[INFERENCE]` | a conflict between formulae |
-| `spek` | `qalculate-gtk` and `spek` both ship `share/icons/hicolor/icon-theme.cache` | a conflict between formulae |
+| `spek` | `qalculate-gtk` and `spek` both ship `share/icons/hicolor/icon-theme.cache` | decant: Homebrew does not link that file; fixed, see 5 below |
 | `postgresql@16`, `@17`, `@18` | the post-install `initdb --locale=en_US.UTF-8` fails: the container has no such locale | the machine; Homebrew's formula asks the same |
 | `gcc` | the post-install step `configure_gcc_runtime` runs `/usr/bin/cc -print-file-name=crti.o`: the container has no C compiler | the machine; Homebrew's formula needs a compiler too |
 | `mariadb@11.8` | the post-install `chown` fails for an unprivileged user in the container | the machine `[INFERENCE]`: not looked at further |
@@ -42,13 +42,33 @@ Each has a test that fails without the change.
 3. **A post-install program that is a link** (`gtk+3`: `gtk3-update-icon-cache` is a link to `gtk-update-icon-cache`, and `qemu` depends on it). The check looked at the link, not at what it leads to; it now looks at the resolved path, which is already confined to the prefix.
 4. **A conflict message that blamed the user** (`btrfs-progs`). Files that another keg of the ledger linked were reported as "files decant did not create". The message now names the formula that holds each one.
 
+5. **`icon-theme.cache` was linked** (`spek`; on 22.04 also `qalculate-gtk`, once `gtk+3`'s step ran). Homebrew's `Keg#link` skips `share/icons/*/icon-theme.cache`, `share/locale/locale.alias` and `lib/charset.alias` (`keg.rb`, `:skip_file`); decant linked them, so two formulae that ship the cache refused each other and the cache `gtk3-update-icon-cache` makes was in the way of both. decant now skips the same three. Both formulae then install on 22.04 and `doctor` is clean.
+
 ## What the run broke, and why it is not decant
 
-`doctor` found six links of the ledger missing (`lib/terminfo`, `lib/icu/current`, `lib/gcc/16/gcc`, three under `lib/bullet/single`). `doctor --fix` put them back ("fixed 6, left 1"). The cause was the check, not an install: it started `cleanlinks` of `imake`, which deletes dangling links under the directory it runs in, and the working directory was a parent of the prefix. The harness now runs everything in a scratch directory with the prefix read-only. The seventh finding stays: `gtk3-update-icon-cache` (the step that now works) replaced `qalculate-gtk`'s link to `icon-theme.cache` by a real file, which `doctor` rightly will not overwrite.
+`doctor` found six links of the ledger missing (`lib/terminfo`, `lib/icu/current`, `lib/gcc/16/gcc`, three under `lib/bullet/single`). `doctor --fix` put them back ("fixed 6, left 1"). The cause was the check, not an install: it started `cleanlinks` of `imake`, which deletes dangling links under the directory it runs in, and the working directory was a parent of the prefix. The harness now runs everything in a scratch directory with the prefix read-only. The seventh finding was `gtk3-update-icon-cache` (the step that now works) replacing `qalculate-gtk`'s link to `icon-theme.cache` by a real file, which `doctor` rightly will not overwrite; with the skip of 5 that link no longer exists.
+
+## Ubuntu 22.04 (glibc 2.35)
+
+decant was built inside the container (Blood 0.0.26, clang-18 from apt.llvm.org as in the `oldhost` job): it needs `GLIBC_2.34` at most and has no `RELR`. The container has no C compiler, no locales and no user entry for uid 1000.
+
+| | 24.04 | 22.04 |
+|---|---|---|
+| installed | 237 of 247 | 237 of 247 |
+| programs started / none to start / flagged | 203 / 31 / 3 | 203 / 31 / 3 (the same three, harmless) |
+| formulae with an unresolved library | 0 of 230 | 0 of 230 |
+| 2480 ELF programs of `bin` and `sbin`: libc taken from | not asked | the prefix's glibc for 2397, the system's for **0**, none for 83 (static) |
+| `doctor`, `doctor --deps` after the installs | six links missing (the harness, see above) | nothing wrong |
+
+Where the lists of the ten differ: `gcc` installs on 22.04 (its step finds the compiler of the prefix, not `/usr/bin/cc`); the three `postgresql` fail on "user does not exist" (uid 1000 has no entry in the image) instead of a missing locale; `qalculate-gtk` joins `spek` (the icon cache, item 5). With a user entry in `/etc/passwd`, `postinstall postgresql@17` creates its data directory, using the `en_US.UTF-8` that the glibc formula installed. `mariadb@11.8` still fails: its script wants a user `nobody`, which that test passwd lacked `[INFERENCE]` for a real machine.
+
+The libraries are listed with `<prefix>/lib/ld.so --list`, not `ldd`: on a machine older than the bottles `ldd` uses the machine's loader and reports every glibc version as missing. Object files (`crtbegin.o`, `python.o`) are skipped; the first run counted eight formulae because of them.
 
 ## Repeating it
 
 ```
 cd app/cli && blood build -o /tmp/decant-bin/decant
 .github/batch.sh /path/to/decant list.txt out      # in a bare container; see the header of the script
+# on 22.04 build decant in a 22.04 container (the binary of a newer host needs GLIBC_2.38) and set
+# BATCH_LDD="/opt/decant/lib/ld.so --list" for the check
 ```
