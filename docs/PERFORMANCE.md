@@ -181,6 +181,8 @@ The fix is the one `file_has_any` got in step 3: `std.bytes.find` for each marke
 - the installed tree of `git` from the build before and after: 17 609 files and symlinks, every hash and every link target equal;
 - the existing relocation tests, 235 in all.
 
+CI run 52425695835 on the branch: gate and smoke on both architectures green, and the Linux sample (seed 20261228, 100 random formulae) installed 100 of 100 on x86_64 and on arm64.
+
 Warm keg stage of `git`, dev box, 11 alternated runs: 592 ms (577-641) before K6, 747 ms (717-808) on `main`, 683 ms (652-734) with step 6, **255 ms (235-279) with this step**; pinned to 2 CPUs (9 runs): 748 ms (697-785) and 258 ms (230-278). On a CI runner `[INFERENCE]` the stage falls by about the same share, since the work is CPU in one thread.
 
 What it does not change: `file_has_any` (the scan that decides which files to relocate) already used `find`; the download and unpack stages; macOS, where relocation also rewrites load commands (`[mac]` was not run for this step; the differential test covers `fill_padded`, which Mach-O files use).
