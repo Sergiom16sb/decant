@@ -186,3 +186,13 @@ CI run 52425695835 on the branch: gate and smoke on both architectures green, an
 Warm keg stage of `git`, dev box, 11 alternated runs: 592 ms (577-641) before K6, 747 ms (717-808) on `main`, 683 ms (652-734) with step 6, **255 ms (235-279) with this step**; pinned to 2 CPUs (9 runs): 748 ms (697-785) and 258 ms (230-278). On a CI runner `[INFERENCE]` the stage falls by about the same share, since the work is CPU in one thread.
 
 What it does not change: `file_has_any` (the scan that decides which files to relocate) already used `find`; the download and unpack stages; macOS, where relocation also rewrites load commands (`[mac]` was not run for this step; the differential test covers `fill_padded`, which Mach-O files use).
+
+## Step 8: the formula JSON of a dependency level at a time
+
+`load_catalog` asked the resolver what was missing and fetched it one formula after another. The formulae of one round do not depend on each other (what they need is what the next round asks for), so the round now runs as bounded tasks (`for_n_bounded`, `CATALOG_AT_ONCE = 8`) and the results are read in the order of the round: same catalog order, same plan, and a failure is the first one in that order. The number of rounds is the depth of the dependency graph, which on the API of 2026-12-28 is 3 for `git` (5 formulae: 1, 2, 2), `python@3.13` (7: 1, 4, 2) and `ffmpeg` (15: 1, 11, 3).
+
+Cold plan (`install --dry-run` into an empty prefix, so one request per formula, real network, dev box, 11 alternated runs, whole process wall time with about 240 ms of start-up in it): `git` 288 ms (244-472) before and 280 (241-328) after; `python@3.13` 392 (353-554) and 276 (240-348); `ffmpeg` 1 910 (1 795-2 418) and 544 (468-745), 72 % less. Pinned to 2 CPUs (9 runs): `ffmpeg` 2 014 and 607. A warm plan (the cache of step "metadata cache", 600 s) was already 0 ms and does not change. The criterion was 25 % less for `ffmpeg`.
+
+Same plan: `install --dry-run` of 100 formulae of the x86_64 Linux pool (seed: SHA-256 of `20261228` plus the name, first 100), once with each build, output and exit status compared: 100 of 100 identical, 1 122 planned steps in all, every run exit 0. Tests: three, on a fake registry with `Tasks.Deterministic`: a diamond (each formula asked once, catalog in the order of the rounds, each key holds its own formula), a round of 19 (more than twice `CATALOG_AT_ONCE`) and a round with two failures (the error names the first). Never advancing the index, reading the round backwards and dropping the last request each fail them.
+
+On the CI runners, where the cold plan of the smoke test took 1.5 to 3.5 s, `[INFERENCE]` the saving is of the same share: a request there costs about 100 ms and the closure has 5 or 6 levels at most.

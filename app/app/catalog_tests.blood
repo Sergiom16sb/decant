@@ -1,0 +1,54 @@
+namespace decant.app
+
+// `load_catalog` asks for one round of formulae at a time, several at once. What the callers rely on is the order:
+// the catalog is filled in the order of the rounds, each formula is asked for once, and a failure is the first
+// one in that order, whatever the tasks finish first.
+
+const ZERO_SHA: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+fn served(name: str, deps: Vec<str>) -> (str, str) { (name.clone(), formula_text(name, "1.0", deps, ZERO_SHA, ":any_skip_relocation")) }
+
+fn catalog_of(top: str, shop: Vec<(str, str)>) -> Result<(Vec<str>, Vec<str>), CatalogError> needs { std.sys.Fs, std.tasks.Tasks } fails { decant.core.NameError, decant.core.PrefixError } {
+    let h = host()?
+    let r = roots([top.clone()])?
+    let installed: Set<str> = Set.new()
+    provide { FakeRegistry(shop.clone(), []) } {
+        try {
+            let cat = load_catalog(r, h, installed)?
+            let keys: Vec<str> = []
+            for k in cat.keys_view() {
+                let named = match cat.lookup(k.clone()) { .Some(f) => f.name.token(), .None => "" }
+                keys.push(if named == k { k.clone() } else { "${k}!${named}" })
+            }
+            .Ok((keys, RegProbe.asked()))
+        } catch { e => .Err(e) }
+    }
+}
+
+test "load_catalog: a diamond is asked for round by round, each formula once, and the catalog is in the order of the rounds" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        let shop: Vec<(str, str)> = [served("top", ["left", "right"]), served("left", ["base"]), served("right", ["base"]), served("base", [])]
+        assert catalog_of("top", shop)? == .Ok((["top", "left", "right", "base"], ["formula top", "formula left", "formula right", "formula base"]))
+    }
+}
+
+test "load_catalog: a round larger than the number asked for at once is complete, in order" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        let names: Vec<str> = []
+        for i in 0..(CATALOG_AT_ONCE * 2 + 3) { names.push("dep${i}") }
+        let shop: Vec<(str, str)> = [served("top", names)]
+        for n in names { shop.push(served(n, [])) }
+        let want: Vec<str> = ["top"]
+        for n in names { want.push(n.clone()) }
+        let got = catalog_of("top", shop)?
+        assert match got { .Ok(g) => g.0 == want && g.1.len() == want.len(), .Err(_) => false }
+    }
+}
+
+test "load_catalog: when several formulae of a round fail, the one named is the first in the round, not the first to finish" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
+        let shop: Vec<(str, str)> = [served("top", ["gone1", "fine", "gone2"]), served("fine", [])]
+        let r = catalog_of("top", shop)?
+        assert match r { .Err(CatalogError.Net { name, .. }) => name == "gone1", _ => false }
+    }
+}

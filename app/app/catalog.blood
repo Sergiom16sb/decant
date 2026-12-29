@@ -18,13 +18,26 @@ fn fetch_one(n: decant.core.ValidName) -> decant.core.Formula needs { decant.cor
     f
 }
 
+/// `fetch_one` as a value, for a task: every outcome is kept and the caller reads them in order.
+fn fetch_result(n: decant.core.ValidName) -> Result<decant.core.Formula, CatalogError> needs { decant.core.Registry } {
+    try { .Ok(fetch_one(n)?) } catch { e => .Err(e) }
+}
+
+/// How many formulae of one round are asked for at the same time. Small JSON documents from one host, so this is
+/// about latency, not bandwidth.
+pub const CATALOG_AT_ONCE: u64 = 8
+
 /// One formula, fetched.
 pub fn load_formula(n: decant.core.ValidName) -> decant.core.Formula needs { decant.core.Registry } fails { CatalogError } {
     fetch_one(n)?
 }
 
-/// The formulae reachable from `roots` that are not installed, as a catalog the planner can use.
-pub fn load_catalog(roots: Vec<decant.core.ValidName>, host: decant.core.Host, installed: Set<str>) -> Map<str, decant.core.Formula> needs { decant.core.Registry } fails { CatalogError } {
+/// The formulae reachable from `roots` that are not installed, as a catalog the planner can use. Each round asks for
+/// everything the resolver is missing, up to `CATALOG_AT_ONCE` at a time: the formulae of one round do not depend on
+/// each other (what they need is what the next round asks for), so a cold plan costs one round trip per level of the
+/// dependency graph (3 for git, python and ffmpeg), not one per formula. The results come back in the order of
+/// `need`, so the catalog is filled in the same order as before and the first failure is the first in that order.
+pub fn load_catalog(roots: Vec<decant.core.ValidName>, host: decant.core.Host, installed: Set<str>) -> Map<str, decant.core.Formula> needs { decant.core.Registry, std.tasks.Tasks } fails { CatalogError } {
     let cat: Map<str, decant.core.Formula> = Map.new()
     let rounds: u64 = 0
     loop {
@@ -32,9 +45,14 @@ pub fn load_catalog(roots: Vec<decant.core.ValidName>, host: decant.core.Host, i
         if need.len() == 0 { break }
         rounds = rounds + 1
         if rounds > decant.core.MAX_NODES { fail CatalogError.TooMany }
+        let got = std.tasks.for_n_bounded(need.len(), CATALOG_AT_ONCE, |i| fetch_result(need[i].clone()))
+        let at: u64 = 0
         for n in need {
-            let f = fetch_one(n)?
-            cat.insert(n.token(), f)
+            match got[at].clone() {
+                .Ok(f) => { cat.insert(n.token(), f) },
+                .Err(e) => { fail e },
+            }
+            at = at + 1
         }
     }
     cat

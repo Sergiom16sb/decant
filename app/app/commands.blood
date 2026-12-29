@@ -86,7 +86,7 @@ pub struct InstallReport {
 }
 
 /// The plan only: what `install` would do, with no lock and no write.
-pub fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs } fails { UseError } {
+pub fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let db = open_state_at(prefix)?
     defer decant.db.State.close(move db)
     let installed = names_installed(mut db)?
