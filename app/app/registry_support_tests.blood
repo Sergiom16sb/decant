@@ -65,8 +65,9 @@ fn formula_text_with(name: str, version: str, deps: Vec<str>, sha: str, cellar: 
     let j: Vec<str> = []
     j.push("{\"name\":\"${name}\",\"versions\":{\"stable\":\"${version}\"},\"revision\":0,")
     j.push("\"dependencies\":[${std.text.join(ds, ",")}],\"keg_only\":${odd.keg_only},\"post_install_defined\":${odd.post_install},${if odd.steps.len() > 0 { "\"post_install_steps\":${odd.steps}," } else { "" }}")
-    j.push("\"bottle\":{\"stable\":{\"files\":{\"x86_64_linux\":{\"cellar\":\"${cellar}\",")
-    j.push("\"url\":\"https://ghcr.io/v2/homebrew/core/${name}/blobs/sha256:${sha}\",\"sha256\":\"${sha}\"}}}}}")
+    // the same bottle under the tag of each Linux architecture, so a test that picks the host by the machine finds one on arm64 too
+    let one = "{\"cellar\":\"${cellar}\",\"url\":\"https://ghcr.io/v2/homebrew/core/${name}/blobs/sha256:${sha}\",\"sha256\":\"${sha}\"}"
+    j.push("\"bottle\":{\"stable\":{\"files\":{\"x86_64_linux\":${one},\"arm64_linux\":${one}}}}}")
     std.text.join(j, "")
 }
 
