@@ -203,9 +203,12 @@ What does exercise real threads:
 
 - the CI **smoke** job: a real install on `ubuntu-24.04` and `ubuntu-24.04-arm`, with `PoolTasks`;
 - the **sample** jobs: 100 random formulae, 4 bottles at a time (100 of 100 on Linux x86_64, Linux arm64 and macOS arm64);
-- `.github/interrupt.sh`: 12 checks with real signals sent by `kill`.
+- `.github/interrupt.sh`: 12 checks with real signals sent by `kill`;
+- the **stress** tests (`app/app/stress_tests.blood`, run by `.github/stress.sh`, CI job `[stress]`): 30 small bottles that depend on each other in a tree, served by an in-memory registry, installed on a real disk with `std.tasks.PoolTasks`, then `doctor`, a second install that must change nothing, an uninstall of everything and `doctor` again; the second test makes two installs of different halves race for one prefix and checks that the lock lets them through one at a time. The names start with `stress:` so that `blood test -k "stress:"` with `BLOOD_NO_VERDICT_CACHE=1` repeats them (a cached verdict would not run them again) and `--tsan` runs them under ThreadSanitizer. The script also starts two real decant processes on one prefix with the real network.
 
-A race in decant would have to survive those. Nothing in the repo is a stress test aimed at provoking one. If concurrency grows, add one (many small bottles, `FETCH_AT_ONCE` raised, run a few hundred times).
+What the stress run showed, on the dev box on 2026-12-29: 300 rounds of both tests (6 rounds each inside a test, so 1 800 installs of 30 bottles per test) with no finding, one run under `--tsan` with no report, and 20 rounds of two real processes with no finding. Two mutations were caught: letting go of the lock before the work, and not removing the temporary directory of a fetch. One mutation survived and is equivalent: skipping the "already in the store" check only downloads and ingests the same bottle again. An earlier run of 200 rounds stopped at round 7 with a native stack trace; the output was not kept, the next 340 rounds did not reproduce it, and two stress runs had overlapped on the same prefix a few minutes before `[INFERENCE: that overlap is the cause; not shown]`. The script now keeps the whole output of a failing round in `/tmp/stress-fail-N.log`.
+
+What it does not cover: the HTTP layer (the registry is in memory, so `http.Client` and TLS are not exercised), a signal during the race (`interrupt.sh` covers signals alone), and macOS and arm64 (the CI job runs x86_64 only and has not run: the Actions limit of the account was reached).
 
 ### 4.3 Where decant is serial and could change
 

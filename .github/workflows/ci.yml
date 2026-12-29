@@ -201,6 +201,37 @@ jobs:
           path: /tmp/parity
           retention-days: 30
 
+  stress:
+    # Only when the commit message contains [stress]: the in-process stress tests repeated with the real thread pool,
+    # once under ThreadSanitizer, then two real processes on one prefix (docs/CONCURRENCY.md 4.2, .github/stress.sh).
+    if: contains(github.event.head_commit.message, '[stress]')
+    name: stress (${{ matrix.arch }})
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            blood_sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+            bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "${{ matrix.bandage_sha }}"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: Stress
+        run: ROUNDS=100 PROCESS_ROUNDS=10 .github/stress.sh "$RUNNER_TEMP/decant"
+
   fsbench:
     # Only when the commit message contains [fsbench]: how much does running fsyncs at the same time help on
     # this runner? 3000 small files per mode, one process per mode.
