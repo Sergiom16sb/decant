@@ -44,7 +44,7 @@ Nothing here is started. Order and reasons; the owner decides. `[INFERENCE]` mar
 | **N12** Real formulae in bulk (**done 2026-12-29, locally in a container**; [COVERAGE](COVERAGE.md)) | `.github/batch.sh`: install 247 formulae (150 most installed, 97 random) into one prefix on `ubuntu:24.04`, then start their programs and run `ldd` on their ELF files with the prefix read-only | the smoke covers 11 formulae and `sample.sh` only whether an install ends | 237 of 247 installed; 0 of 230 formulae with an unresolved library; 5 decant bugs found and fixed (a trap on multibyte file names, PHP serialized lengths, a post-install program that is a link, a conflict message, the icon cache that Homebrew does not link); the same run on `ubuntu:22.04` with decant built inside it: 237 of 247, then 245 of 247 with every fix of the day, 0 unresolved libraries, 0 of 2 485 programs on the system's libc; 10 not installed: 3 files over 256 MiB, all three install now (`pandoc` and `argocd` install after the limit went to 512 MiB; `mise` carries placeholder names as data: ADR-0017, now installs), 1 conflict between formulae, 1 icon cache decant should not have linked (fixed), 5 post-install steps that need a locale, a compiler or a user the container lacks | aarch64 and macOS not run (no `qemu-user` on this machine; registering one is a change to the host); the harness once deleted links of its own prefix (`cleanlinks`), now fixed |
 | **N13** The prefix as machine code (**done 2026-12-29**, ADR-0018) | `patch_movabs` in `relocate_elf`, `movabs_probe` in `materialize`; real `glib`, `poppler`, `graphviz` installed and read back | 14 of 272 bottles scanned have it | Not seen: aarch64, and the programs were not started | None |
 | **N7** TLS through OpenSSL (**done 2026-12-29**, spike in `lab/n7-tls-openssl/`) | Check whether `http.Client` can use `tls.openssl` in 0.0.26 | PRODUCTION.md section 1: the only path to a decant that does not depend on the unaudited TLS | **Yes**: `http.Client.ReactorWithTls` plus a 230-line `http.ClientTls` layer on `tls.openssl.Live`. It fetched one URL, refused 4 bad-certificate hosts, and installed `jq`, `curl` and `git` (19 bottles) in a copy of decant. SHA-256 is still `std.crypto`'s; Linux only; needs FFI and `libssl` | Not adopted: that needs an ADR
-| **N8** Licence | **Done 2026-12-28** (ADR-0012): MIT OR Apache-2.0, holder line `Copyright (c) 2026 Sergiom16sb`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`; `reference/` out of git. Left open for the owner: the holder name (handle or legal name) and the history (below) | Publishing | The two open points answered | None technical |
+| **N8** Licence | **Done 2026-12-28** (ADR-0012): MIT OR Apache-2.0, holder line `Copyright (c) 2026 Sergiom16sb`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`; `reference/` out of git. Holder: the handle. History rewritten without `reference/` (2026-12-29) | Publishing | The two open points answered | None technical |
 
 Left out on purpose: parallel keg placement (measured, no gain on 2 CPUs), starting a keg while later bottles still download (it would end the guarantee that a failed bottle stops the install before any keg is made), CI scripts in Blood (a CV and cleanliness gain, not a product one; later).
 
@@ -52,9 +52,9 @@ Order: **N0, N1** (one session, no CI minutes beyond Linux), then **N3** and **N
 
 ## Verification that finds regressions: design, proposed 2026-12-28
 
-Nothing here is built. It exists because K6 made the warm keg stage of `git` 22 % slower (564 to 691 ms at `470927e`; user CPU 0.40 to 0.59 s) and three days passed before a measurement made for something else showed it (PERFORMANCE.md step 7). Nothing in CI compares one commit with another, and the `time:` line is printed and not read.
+Nothing here is built. It exists because K6 made the warm keg stage of `git` 22 % slower (564 to 691 ms at `da77b81`; user CPU 0.40 to 0.59 s) and three days passed before a measurement made for something else showed it (PERFORMANCE.md step 7). Nothing in CI compares one commit with another, and the `time:` line is printed and not read.
 
-**What a check must do.** On the pair `f1f997a` (before K6) and `470927e` (K6) it must raise an alarm, and on `f1f997a` against itself it must stay quiet. Both binaries can be rebuilt (they need `BLOOD_TOOLCHAIN=0.0.25`). A check that does not pass this pair is not accepted.
+**What a check must do.** On the pair `a327cd1` (before K6) and `da77b81` (K6) it must raise an alarm, and on `a327cd1` against itself it must stay quiet. Both binaries can be rebuilt (they need `BLOOD_TOOLCHAIN=0.0.25`). A check that does not pass this pair is not accepted.
 
 **Inputs that do not vary.** A warm store of fixed bottles (kept by digest, restored from a CI cache), a fixed prefix of the same length every time (`/tmp/dt`; relocation writes the prefix into files, so its text matters), no network after the store is warm.
 
@@ -70,7 +70,7 @@ Nothing here is built. It exists because K6 made the warm keg stage of `git` 22 
 
 **Order of construction.** V1 and V4 first (they need nothing new), then the V3b spike (does `callgrind` run a decant binary, and is the count stable between two runs on two runners), then V3a and V3c, then V5. V2 applies from now on.
 
-**Acceptance of the whole.** A run of V1 to V4 on the pair above flags K6 through V3b and V4, stays quiet on the same commit against itself, and V1 reports no difference between `f1f997a` and `470927e` (both install the same bytes: the regression was only speed).
+**Acceptance of the whole.** A run of V1 to V4 on the pair above flags K6 through V3b and V4, stays quiet on the same commit against itself, and V1 reports no difference between `a327cd1` and `da77b81` (both install the same bytes: the regression was only speed).
 
 **Not covered, on purpose.** Network time (it varies with the server and the route), and anything that depends on a runner's disk, which `fsbench` measures separately.
 
@@ -78,7 +78,7 @@ Nothing here is built. It exists because K6 made the warm keg stage of `git` 22 
 
 **V1, golden trees** (`.github/golden.sh`, `.github/treehash.pl`, `golden/trees.tsv`; both smoke scripts end with it). Each keg of the install is digested (every file with its mode and SHA-256, every symlink with its target, every directory, and the rows the ledger holds for it) and looked up by `(platform, SHA-256 of its bottle)`. A digest with no line is printed as `GOLDEN-NEW` and is not a failure, so a bottle Homebrew rebuilds costs a new line and nothing else; a digest that has a line and differs fails the smoke test. The file holds 109 lines: 36 kegs on Linux x86_64, 36 on Linux arm64, 37 on macOS arm64, all of the 11-formula smoke test at the prefix `/tmp/dt`. Checks made:
 
-- the three builds `f1f997a`, `470927e` (K6) and `main` install the same 36 trees: V1 sees no difference where the regression was only speed, as intended;
+- the three builds `a327cd1`, `da77b81` (K6) and `main` install the same 36 trees: V1 sees no difference where the regression was only speed, as intended;
 - a build with one padding byte changed (`/` to `_`) fails 11 of the 36;
 - the 36 x86_64 digests made on the dev box matched on the CI runner (36 of 36), and the 37 macOS digests made by one run matched a second run (37 of 37): the trees do not depend on the machine.
 
@@ -88,9 +88,9 @@ To change a golden line on purpose, delete the lines of the bottles that changed
 
 | pair | CPU time, median ms (min-max) | result |
 |---|---|---|
-| CI, `60096d4` (before the marker fix) against `01eb716` (the fix) as head and base | 540 (521-576) against 855 (831-874), +58 % | job failed, as it must |
-| CI, `01eb716` against its own rebuild | 693 (684-723) against 691 (667-713), +0 % | job passed |
-| dev box, K6: `f1f997a` against `470927e` | 577 (552-592) against 695 (669-733), +20 % | fails |
+| CI, `10d41bf` (before the marker fix) against `846958a` (the fix) as head and base | 540 (521-576) against 855 (831-874), +58 % | job failed, as it must |
+| CI, `846958a` against its own rebuild | 693 (684-723) against 691 (667-713), +0 % | job passed |
+| dev box, K6: `a327cd1` against `da77b81` | 577 (552-592) against 695 (669-733), +20 % | fails |
 | dev box, one binary against itself | 241 (238-247) against 238 (236-242) | passes |
 | dev box, before and after the marker fix | 632 (621-682) against 242 (239-247), -61 % | reported as faster |
 

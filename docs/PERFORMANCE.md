@@ -170,8 +170,8 @@ Measuring step 6 showed the warm keg stage of `git` at about 750 ms, against 557
 
 | build | keg stage |
 |---|---|
-| before K6 (`f1f997a`, Blood 0.0.25) | 564 to 614 ms |
-| K6 feature commit (`470927e`, 0.0.25) | 691 ms |
+| before K6 (`a327cd1`, Blood 0.0.25) | 564 to 614 ms |
+| K6 feature commit (`da77b81`, 0.0.25) | 691 ms |
 | the same source as `main` at that time, built with 0.0.25 and with 0.0.26 | 748 and 742 ms |
 
 So the cause was K6 and not the compiler. `strace -c` showed the same syscalls to within a few calls (54 077 `newfstatat`, 18 118 `pread64`, 17 448 `flock` in both), and `time` showed the user CPU going from 0.40 to 0.59 s: the cost was computing inside the process, which a profile would have named. None was available (no `perf`, and `ptrace` is restricted), so I read what the commit changed on the hot path: `relocate.blood` takes the build prefix as an argument (`built_for`) instead of a constant. `[INFERENCE]` that this made the byte-at-a-time marker loops slower (the needle became a runtime value); it was not isolated. It did show where the time was: `has_placeholder`, `fill_placeholders` and `fill_padded` compared every marker at every byte of every relocated file (40 files, `git` and its dependencies), and nobody had looked at them since step 3 counted 40 relocated copies inside a 390 ms `materialize`.
@@ -212,7 +212,7 @@ Job `bench-mac` (`[bench-mac]`), run 52436118190: `macos-15`, 5 CPUs, 14 GB, mac
 
 An earlier run of the same job (52434064219) gave decant 644 (623-772) for `jq` cold, 3 183 for `wget` and 2 489 for `git`, so the spread between runs of a shared runner is of the order of the differences with malt. malt installs by `clonefile` and runs the post-install steps decant skips, so it does not do the same work. What was not measured, and why (the failure text is kept by `bench.sh` now):
 
-- **nanobrew**: every install ended `incomplete relocation (run sudo nb init and retry)`; the job ran `nb init` without `sudo`. Fixed in `e0246fc`.
+- **nanobrew**: every install ended `incomplete relocation (run sudo nb init and retry)`; the job ran `nb init` without `sudo`. Fixed in `190dbe1`.
 - **Homebrew, `wget` and `git`**: the cleanup between runs uninstalled `libpsl`, a dependency of `wget` and of the `curl` that Homebrew had installed and uses for its downloads, so the next download died in `dyld: Library not loaded`. The job now makes Homebrew use `/usr/bin/curl` (`HOMEBREW_CURL_PATH`) and keeps `gettext` and `bash` installed because the script runs under Homebrew's bash (the first run broke its own shell that way). The cold `wget` and `git` of Homebrew will start with `gettext` already installed.
 - **zerobrew, `wget` and `git`**: its Ruby shim of the formula fails (`zerobrew_shim.rb`, `dep(...)` for `wget`, `resource` for `git`). That is zerobrew's limit on these formulae, not ours.
 

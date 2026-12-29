@@ -2,7 +2,7 @@
 
 `reference/` holds read-only copies of upstream files that we study. **Not built, not run, not ours**, and **not tracked**: the directory is in `.gitignore`. `scripts/restore-reference.sh` rebuilds it from the pins below and checks every file against `docs/reference.sha256` (65 files, the list of what was copied). Each project keeps its own licence next to its files, and those files come back with the rest.
 
-The copies are in the history of this repository from `f150221` until the commit that stopped tracking them. Before the repository is made public, decide whether to publish that history or to start a clean one (docs/adr/0012-licensing-and-attribution.md).
+The copies are not in the history of this repository either: it was rewritten on 2026-12-29, before it was made public, to take `reference/` out of every commit (docs/adr/0012-licensing-and-attribution.md).
 
 | Directory | Upstream | Commit | Licence |
 |---|---|---|---|
