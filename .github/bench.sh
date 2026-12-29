@@ -8,6 +8,8 @@
 # Post-install steps are skipped where the tool lets us (decant never runs them).
 # usage: bench.sh PATH_TO_DECANT RUNS "formula formula ..."
 set -uo pipefail
+# It uninstalls Homebrew formulae, empties Homebrew's download cache and wipes the other tools' roots: GitHub Actions runners only (CI is set in some developer shells, so it is not the test).
+[ "${GITHUB_ACTIONS:-}" = true ] || [ -n "${BENCH_FORCE:-}" ] || { echo "bench.sh changes the Homebrew installation it finds: run it on a GitHub Actions runner (BENCH_FORCE=1 to force)" >&2; exit 2; }
 DECANT=$1 RUNS=$2 FORMULAE=$3
 DT=/tmp/dt
 ZB_ROOT=$HOME/zb/root ZB_PREFIX=$HOME/zb/prefix

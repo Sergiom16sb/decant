@@ -354,3 +354,72 @@ jobs:
       - name: Compare, alternating
         if: steps.pick.outputs.skip != 'true'
         run: .github/ab.sh "$RUNNER_TEMP/decant-base" "$RUNNER_TEMP/decant-head" "$RUNNER_TEMP/warm"
+
+  bench-mac:
+    # Only when the commit message contains [bench-mac]. One macOS arm64 runner (10 minutes of the quota for each
+    # minute of the job), so the table compares the tools with each other and with nothing else. Also, for N4 of
+    # docs/PLAN.md, where the warm keg stage spends its time (user and system CPU against the wall clock), and how
+    # long synchronising 3000 files takes here.
+    if: contains(github.event.head_commit.message, '[bench-mac]')
+    name: bench (macOS arm64)
+    needs: gate
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood (SHA-256 checked)
+        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 -
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant and the fsync benchmark
+        run: |
+          (cd app/cli && blood build -o "$RUNNER_TEMP/decant")
+          (cd bench/fsync && blood build -o "$RUNNER_TEMP/fsbench")
+      - name: Install zerobrew 0.4.2, nanobrew 0.1.216 and malt 0.25.10 (SHA-256 checked), and bash 5
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$HOME/.local/bin/zb" https://github.com/zerobrewhq/zerobrew/releases/download/v0.4.2/zb-darwin-arm64
+          echo "c58b0167df1da80f7daf65caf3815150b1eaf369991867da9fe087155e3f98dc  $HOME/.local/bin/zb" | shasum -a 256 -c -
+          chmod +x "$HOME/.local/bin/zb"
+          curl -fsSL -o "$RUNNER_TEMP/nb.tar.gz" https://github.com/justrach/nanobrew/releases/download/v0.1.216/nb-arm64-apple-darwin.tar.gz
+          echo "b577bcc573c83473239a17881de404550e5c2df3fdfe6913a116a1c290993281  $RUNNER_TEMP/nb.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/nb.tar.gz" -C "$HOME/.local/bin" nb
+          curl -fsSL -o "$RUNNER_TEMP/malt.tar.gz" https://github.com/indaco/malt/releases/download/v0.25.10/malt_0.25.10_darwin_all.tar.gz
+          echo "e9dcae554b4991a5974a0d67f2dc0e483399bfa61b624ea53c61f359ba2006c9  $RUNNER_TEMP/malt.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/malt.tar.gz" -C "$HOME/.local/bin" malt mt
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sudo mkdir -p /opt/nanobrew /opt/malt && sudo chown -R "$USER" /opt/nanobrew /opt/malt
+          "$HOME/.local/bin/nb" init || true
+          brew install bash
+          /opt/homebrew/bin/brew --version | head -1
+          "$HOME/.local/bin/zb" --version
+          /opt/homebrew/bin/bash --version | head -1
+      - name: Bench
+        run: BREW_RUNS=2 /opt/homebrew/bin/bash .github/bench.sh "$RUNNER_TEMP/decant" 3 "jq wget git"
+      - name: Where the warm keg stage of git goes (user and system CPU against wall clock)
+        run: |
+          rm -rf /tmp/dt && "$RUNNER_TEMP/decant" --prefix /tmp/dt install git >/dev/null 2>&1
+          mkdir "$RUNNER_TEMP/warm" && cp -a /tmp/dt/store /tmp/dt/cache "$RUNNER_TEMP/warm/"
+          for i in 1 2 3 4 5; do
+            rm -rf /tmp/dt && mkdir -p /tmp/dt && cp -a "$RUNNER_TEMP/warm/store" /tmp/dt/store && cp -a "$RUNNER_TEMP/warm/cache" /tmp/dt/cache
+            /usr/bin/time -l "$RUNNER_TEMP/decant" --prefix /tmp/dt install git 2>&1 >/dev/null | grep -E "decant: time:|real|maximum resident|voluntary|page (faults|reclaims)" | tr '\n' ' '; echo
+          done
+      - name: Cost of making 3000 files durable here
+        run: |
+          df -h "$HOME" | tail -1
+          for size in 9 40000; do
+            for m in serial par bounded:8 bounded:64; do
+              "$RUNNER_TEMP/fsbench" "$HOME/fsb/d" "$m" 3000 "$size"
+              sync; sleep 1
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-mac
+          path: /tmp/bench
+          retention-days: 30
