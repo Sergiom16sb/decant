@@ -51,3 +51,9 @@ Everything that goes into git is in English: docs, comments, commit messages, br
 - Third-party binaries are never run. Downloads go to `/tmp` or `.sandbox/`, with the SHA-256 checked against the value the metadata gives.
 - No `sudo`, no PATH changes, no global installs without the owner's explicit OK. Creating `/opt/decant` is the owner's one-time command, never ours.
 - No secrets, tokens or private data in the repo. The anonymous GHCR token is requested at run time and never stored.
+
+## Regression checks (docs/PLAN.md, "Verification that finds regressions")
+
+- **Golden trees.** `golden/trees.tsv` holds a digest of every keg the smoke tests install. A change that alters what relocation writes fails `smoke` with `GOLDEN MISMATCH`; if the change is meant, delete the lines of the bottles it touched and commit the `GOLDEN-NEW` lines the next run prints. Never edit a digest by hand. Do not run `.github/bench.sh` on this machine: it uninstalls Homebrew formulae (it refuses outside GitHub Actions).
+- **Base against head.** The `ab` job compares the CPU time of an install of `git` with the previous tip of the branch and fails at +10 %. A change that makes the code faster or slower on purpose says so in its commit, with the numbers, as in docs/PERFORMANCE.md.
+- A new optimisation keeps the naive version in its tests as the specification and runs both on generated inputs (docs/PERFORMANCE.md step 7).

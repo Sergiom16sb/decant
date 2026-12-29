@@ -196,3 +196,25 @@ Cold plan (`install --dry-run` into an empty prefix, so one request per formula,
 Same plan: `install --dry-run` of 100 formulae of the x86_64 Linux pool (seed: SHA-256 of `20261228` plus the name, first 100), once with each build, output and exit status compared: 100 of 100 identical, 1 122 planned steps in all, every run exit 0. Tests: three, on a fake registry with `Tasks.Deterministic`: a diamond (each formula asked once, catalog in the order of the rounds, each key holds its own formula), a round of 19 (more than twice `CATALOG_AT_ONCE`) and a round with two failures (the error names the first). Never advancing the index, reading the round backwards and dropping the last request each fail them.
 
 CI (run of the branch, one sample per runner, so it only shows the order of magnitude): the `plan` of the first install of the smoke test, a cold plan, was 1 556 ms on ubuntu-24.04-arm and 3 596 ms on ubuntu-24.04 before (the Linux sample run), and 692 and 668 ms after.
+
+## Step 9: macOS arm64 against Homebrew, zerobrew, nanobrew and malt (partial)
+
+Job `bench-mac` (`[bench-mac]`), run 52436118190: `macos-15`, 5 CPUs, 14 GB, macOS 15.8.3, 3 alternated rounds (Homebrew 2), the same `bench.sh` as Linux run with Homebrew's bash 5. A cold install is nothing installed and nothing cached; ms, median (min-max):
+
+| formula | decant | malt 0.25.10 | zerobrew 0.4.2 | Homebrew 7.0.21 |
+|---|---:|---:|---:|---:|
+| jq, cold | 875 (694-896) | 681 (665-805) | 1 206 (1 173-1 565) | 3 645 (3 645-4 155) |
+| jq, warm (downloads or store kept) | 276 (270-279) | - | - | 3 047 (3 047-3 164) |
+| jq, installed already | 3 | 5 | 148 | 286 |
+| wget, cold | 3 579 (3 456-4 317) | 5 509 (5 063-5 979) | failed | failed |
+| git, cold | 2 750 (2 654-2 878) | 2 972 (2 613-3 405) | failed | failed |
+
+An earlier run of the same job (52434064219) gave decant 644 (623-772) for `jq` cold, 3 183 for `wget` and 2 489 for `git`, so the spread between runs of a shared runner is of the order of the differences with malt. malt installs by `clonefile` and runs the post-install steps decant skips, so it does not do the same work. What was not measured, and why (the failure text is kept by `bench.sh` now):
+
+- **nanobrew**: every install ended `incomplete relocation (run sudo nb init and retry)`; the job ran `nb init` without `sudo`. Fixed in `e0246fc`.
+- **Homebrew, `wget` and `git`**: the cleanup between runs uninstalled `libpsl`, a dependency of `wget` and of the `curl` that Homebrew had installed and uses for its downloads, so the next download died in `dyld: Library not loaded`. The job now makes Homebrew use `/usr/bin/curl` (`HOMEBREW_CURL_PATH`) and keeps `gettext` and `bash` installed because the script runs under Homebrew's bash (the first run broke its own shell that way). The cold `wget` and `git` of Homebrew will start with `gettext` already installed.
+- **zerobrew, `wget` and `git`**: its Ruby shim of the formula fails (`zerobrew_shim.rb`, `dep(...)` for `wget`, `resource` for `git`). That is zerobrew's limit on these formulae, not ours.
+
+The fixed job could not start: after the three macOS runs of that day GitHub refused every job (`The job was not started because recent account payments have failed or your spending limit needs to be increased`). The numbers above are all there is until the limit is raised or the month turns.
+
+**Where the warm keg stage of `git` goes on macOS (N4).** Five warm installs with `/usr/bin/time -l`: keg stage 1 023 to 1 168 ms, real 1.08 to 1.25 s, **user CPU 0.11 to 0.13 s, system CPU 1.01 to 1.13 s**. So the stage is the kernel, not decant's code: nothing to optimise in Blood loops, and not `sign_adhoc` either (`git` has few Mach-O files; the 6.5 s of the smoke test were 37 kegs with `python@3.13` and `node@22`). Making the files durable is not it: `fsbench` on this runner synced 3 000 files in 16 to 23 ms (7 us a sync), which says only that this VM's disk does not make a sync expensive; `[INFERENCE]` that the system time is APFS metadata calls (hard links, symlinks, `lstat`, `readlink`), which `.github/fsops.pl` would price one by one on both systems (on the dev box, tmpfs: `link` 9 us, `symlink` 3.6 us, `lstat` 2.7 us; btrfs: 21, 12 and 2.7 us). It has not been run on the runner yet. Whether `SyncMode.Stable` is `F_FULLFSYNC` on macOS (the constant is in `std.os`) is not known from here.
