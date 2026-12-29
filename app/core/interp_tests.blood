@@ -1,0 +1,72 @@
+namespace decant.core
+
+// The interpreter of an ELF program, read from the start of the file and rewritten in place (docs/adr/0015).
+
+fn c16(mut v: Vec<u8>, x: u64) { v.push((x % 256).to_u8()); v.push(((x / 256) % 256).to_u8()) }
+fn c32(mut v: Vec<u8>, x: u64) { c16(mut v, x % 65536); c16(mut v, x / 65536) }
+fn c64(mut v: Vec<u8>, x: u64) { c32(mut v, x % 4294967296); c32(mut v, x / 4294967296) }
+fn cpad(mut v: Vec<u8>, n: u64) { while v.len() < n { v.push(0u8) } }
+
+fn cphdr(mut v: Vec<u8>, kind: u64, off: u64, size: u64) {
+    c32(mut v, kind); c32(mut v, 4); c64(mut v, off); c64(mut v, off); c64(mut v, off); c64(mut v, size); c64(mut v, size); c64(mut v, 4096)
+}
+
+/// An ELF64 program with a load header and an interpreter header; `room` bytes are set aside for the interpreter
+/// string. Its section header table is at the end of a file of `total` bytes, as in a real program.
+fn program(interp: str, room: u64, total: u64) -> Vec<u8> {
+    let at: u64 = 64 + 2 * 56
+    let v: Vec<u8> = []
+    for b in [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 1u8, 0u8] { v.push(b) }
+    cpad(mut v, 16)
+    c16(mut v, 3); c16(mut v, 62); c32(mut v, 1); c64(mut v, 0); c64(mut v, 64); c64(mut v, total - 64); c32(mut v, 0)
+    c16(mut v, 64); c16(mut v, 56); c16(mut v, 2); c16(mut v, 64); c16(mut v, 1); c16(mut v, 0)
+    cphdr(mut v, 1, 0, total)
+    cphdr(mut v, 3, at, room)
+    for b in std.bytes.of_str(interp).view_of() { v.push(b) }
+    cpad(mut v, total)
+    v
+}
+
+fn text_of(image: Vec<u8>, at: u64, n: u64) -> str { std.text.from_utf8_lossy(image.view_of()[at..at + n]) }
+
+test "interpreter: found in the first bytes of a file whose section headers are far away, with its place and room" {
+    let image = program("/lib64/ld-linux-x86-64.so.2", 28, 20000)
+    let head = image.view_of()[0..4096]
+    let got = interpreter_of(head)
+    assert got == .Some((176, 28, "/lib64/ld-linux-x86-64.so.2"))
+}
+
+test "interpreter: a library, a file that is not ELF and a truncated header have none" {
+    let lib: Vec<u8> = program("x", 2, 300)
+    // no interpreter header: turn the second header into a note
+    lib[64 + 56] = 4u8
+    assert interpreter_of(lib.view_of()) == .None
+    assert interpreter_of(std.bytes.of_str("#!/bin/sh\necho\n").view_of()) == .None
+    let short: Vec<u8> = []
+    for b in [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 1u8] { short.push(b) }
+    assert interpreter_of(short.view_of()) == .None
+    // a header that names a string outside the bytes given
+    let image = program("/lib64/ld.so", 13, 20000)
+    assert interpreter_of(image.view_of()[0..180]) == .None
+}
+
+test "interpreter: set in place, padded with NUL, nothing else in the file moves, and refused when it does not fit" {
+    let image = program("/lib64/ld-linux-x86-64.so.2", 28, 20000)
+    let before = image.clone()
+    set_interpreter(mut image, "/opt/decant/lib/ld.so")?
+    assert text_of(image, 176, 21) == "/opt/decant/lib/ld.so"
+    for i in 197..204 { assert image[i] == 0u8 }
+    assert image.len() == before.len()
+    for i in 0..176 { assert image[i] == before[i] }
+    for i in 204..image.len() { assert image[i] == before[i] }
+    assert interpreter_of(image.view_of()[0..4096]) == .Some((176, 28, "/opt/decant/lib/ld.so"))
+    // 28 bytes of room: 27 characters and the NUL
+    let exact = program("/lib64/ld-linux-x86-64.so.2", 28, 400)
+    set_interpreter(mut exact, "/aaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    let over = program("/lib64/ld-linux-x86-64.so.2", 28, 400)
+    assert set_interpreter(mut over, "/aaaaaaaaaaaaaaaaaaaaaaaaaaa") == .Err(RelocError.TooLong { what: "/lib64/ld-linux-x86-64.so.2" })
+    assert text_of(over, 176, 27) == "/lib64/ld-linux-x86-64.so.2"
+    let plain: Vec<u8> = []
+    for b in std.bytes.of_str("not elf").view_of() { plain.push(b) }
+    assert set_interpreter(mut plain, "/x") == .Err(RelocError.NotElf)
+}

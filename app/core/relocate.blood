@@ -241,6 +241,40 @@ pub fn relocate_elf(mut image: Vec<u8>, prefix: str, built_for: str) -> Result<(
     .Ok(())
 }
 
+/// The interpreter of an ELF64 image, and where it is kept: `(offset, room, text)`, `room` counting the NUL. `head` may be
+/// only the start of the file, as long as it holds the program headers and the interpreter string. `None` for anything that
+/// is not an ELF64 file with an interpreter (a library, a static program).
+pub fn interpreter_of(head: [u8]) -> Option<(u64, u64, str)> {
+    // Read straight from the program header table: the section headers, which `binfmt` insists on, are at the end of the file.
+    if !is_elf(head) || head.len() < 64 || head[4] != 2u8 || head[5] != 1u8 { return .None }
+    let phoff = std.bytes.load_u64_le(head, 32)
+    let phentsize = std.bytes.load_u16_le(head, 54).to_u64()
+    let phnum = std.bytes.load_u16_le(head, 56).to_u64()
+    if phentsize < 56 || phnum == 0 || phnum > 128 || phoff > head.len() || phnum * phentsize > head.len() - phoff { return .None }
+    for i in 0..phnum {
+        let at = phoff + i * phentsize
+        if std.bytes.load_u32_le(head, at) != 3u32 { continue }
+        let off = std.bytes.load_u64_le(head, at + 8)
+        let size = std.bytes.load_u64_le(head, at + 32)
+        if off >= head.len() || size > head.len() - off { return .None }
+        let slot = match slot_at(head, off, off + size) { .Ok(x) => x, .Err(_) => { return .None } }
+        return .Some((off, size, std.text.from_utf8_lossy(head[slot.at..slot.at + slot.len])))
+    }
+    .None
+}
+
+/// Make `loader` the interpreter of `image`, in place: the string is written over the old one and padded with NUL, so no
+/// offset in the file moves. `TooLong` when it does not fit (an ELF file cannot be made to grow here).
+pub fn set_interpreter(mut image: Vec<u8>, loader: str) -> Result<(), RelocError> {
+    let info = match interpreter_of(image.view_of()) { .Some(i) => i, .None => { return .Err(RelocError.NotElf) } }
+    if loader.len() + 1 > info.1 { return .Err(RelocError.TooLong { what: info.2.clone() }) }
+    let new = std.bytes.of_str(loader)
+    new.reserve(info.1 - new.len())
+    while new.len() < info.1 { new.push(0u8) }
+    binfmt.patch_write(mut image, info.0, new.view_of())
+    .Ok(())
+}
+
 /// A thin 64-bit Mach-O file, little endian: what every arm64 macOS bottle holds.
 pub fn is_macho(data: [u8]) -> bool {
     data.len() >= 4 && data[0] == 207u8 && data[1] == 250u8 && data[2] == 237u8 && data[3] == 254u8

@@ -1,0 +1,165 @@
+namespace decant.core
+
+// docs/adr/0015: what an old Linux host needs besides the bottles.
+
+fn old_host() -> Host fails { TagError, PrefixError } { text_host()?.with_libc(LibcNeeds { glibc: true, gcc: true }) }
+
+fn gcc_only_host() -> Host fails { TagError, PrefixError } { text_host()?.with_libc(LibcNeeds { glibc: false, gcc: true }) }
+
+/// The part of the catalog the rules read: glibc needs linux-headers@6.8; gcc needs gmp, zstd and, to build, make.
+fn toolchain() -> Vec<Formula> fails { NameError, VersionError, TagError, DigestError } {
+    let gcc = fm("gcc", ["gmp", "zstd"], Cellar.AnySkipRelocation)?
+    [
+        fm("glibc", ["linux-headers@6.8"], Cellar.AnySkipRelocation)?,
+        fm("linux-headers@6.8", [], Cellar.AnySkipRelocation)?,
+        Formula { name: gcc.name.clone(), version: gcc.version.clone(), deps: gcc.deps.clone(), build_deps: [nm("make")?], linux_deps: [], keg_only: false, post_install: PostInstall.Nothing, image: gcc.image.clone(), files: gcc.files.clone() },
+        fm("gmp", [], Cellar.AnySkipRelocation)?,
+        fm("zstd", [], Cellar.AnySkipRelocation)?,
+        fm("make", [], Cellar.AnySkipRelocation)?,
+    ]
+}
+
+fn no_formulae() -> Vec<Formula> { let v: Vec<Formula> = []; v }
+
+fn just(f: Formula) -> Vec<Formula> { let v: Vec<Formula> = []; v.push(f.clone()); v }
+
+fn deps_on(name: str, extra: Vec<Formula>, host: Host) -> Vec<str> fails { NameError, VersionError, TagError, DigestError } {
+    let all = toolchain()?
+    for f in extra { all.push(f.clone()) }
+    let cat = catalog_of(all)
+    let f = match cat.lookup(name) { .Some(f) => f, .None => { return [] } }
+    tokens_of(effective_deps(f, host, implicit_trees(cat, host)))
+}
+
+test "libc: the version of the loader is the first space, digits, a dot and digits, the way Homebrew reads ldd" {
+    assert glibc_version_in("ld.so (Ubuntu GLIBC 2.35-0ubuntu3.8) stable release version 2.35.\n") == .Some([2, 35])
+    assert glibc_version_in("ld.so (Debian GLIBC 2.36-9+deb12u7) stable release version 2.36.") == .Some([2, 36])
+    assert glibc_version_in("ld.so (GNU libc) release version 2.44.") == .Some([2, 44])
+    assert glibc_version_in("ldd (GNU libc) 2.39") == .Some([2, 39])
+    assert glibc_version_in("musl libc (x86_64)\nVersion 1.2.5") == .Some([1, 2])
+    assert glibc_version_in("") == .None
+    assert glibc_version_in("no numbers here") == .None
+    assert glibc_version_in("version 2") == .None
+    assert glibc_version_in(" 2.") == .None
+    // a number too long to be a version is not read (and cannot overflow)
+    assert glibc_version_in(" 99999999999999999999999.1") == .None
+    assert glibc_version_in(" 2.99999999999999999999999") == .None
+}
+
+test "libc: the libstdc++ version is read from the name of the real file" {
+    assert libstdcxx_version_in("libstdc++.so.6.0.33") == .Some([6, 0, 33])
+    assert libstdcxx_version_in("libstdc++.so.6.0.30") == .Some([6, 0, 30])
+    assert libstdcxx_version_in("libstdc++.so.6") == .Some([6])
+    assert libstdcxx_version_in("libstdc++.so.6.0.33-gdb.py") == .None
+    assert libstdcxx_version_in("libstdc++.so.5.0.7") == .None
+    assert libstdcxx_version_in("libstdc++.so.6.0.") == .None
+    assert libstdcxx_version_in("libc.so.6") == .None
+}
+
+test "libc: versions compare number by number and a missing number is zero" {
+    assert at_least([2, 39], [2, 39])
+    assert at_least([2, 40], [2, 39])
+    assert at_least([3, 0], [2, 39])
+    assert !at_least([2, 38], [2, 39])
+    assert !at_least([2, 9], [2, 39])
+    assert at_least([2, 39, 0], [2, 39])
+    assert at_least([6, 0, 33], [6, 0, 33])
+    assert !at_least([6], [6, 0, 33])
+    assert !at_least([6, 0, 32], [6, 0, 33])
+    assert at_least([6, 0, 34], [6, 0, 33])
+}
+
+test "libc: a host below glibc 2.39 gets both formulae, a host with only an old libstdc++ gets gcc, an unreadable version counts as old" {
+    assert needs_for(.Some([2, 35]), .Some([6, 0, 30])) == LibcNeeds { glibc: true, gcc: true }
+    assert needs_for(.Some([2, 38]), .Some([6, 0, 33])) == LibcNeeds { glibc: true, gcc: true }
+    assert needs_for(.Some([2, 39]), .Some([6, 0, 33])) == LibcNeeds.none()
+    assert needs_for(.Some([2, 44]), .Some([6, 0, 35])) == LibcNeeds.none()
+    assert needs_for(.Some([2, 39]), .Some([6, 0, 32])) == LibcNeeds { glibc: false, gcc: true }
+    assert needs_for(.Some([2, 41]), .None) == LibcNeeds { glibc: false, gcc: true }
+    assert needs_for(.None, .Some([6, 0, 33])) == LibcNeeds { glibc: true, gcc: true }
+    assert needs_for(.None, .None) == LibcNeeds { glibc: true, gcc: true }
+}
+
+test "libc: asking by hand adds to what the machine says and never takes away" {
+    let libc = LibcNeeds { glibc: true, gcc: false }
+    let compiler = LibcNeeds { glibc: false, gcc: true }
+    assert LibcNeeds.none().union(LibcNeeds.none()) == LibcNeeds.none()
+    assert LibcNeeds.none().union(libc) == LibcNeeds { glibc: true, gcc: true }
+    assert LibcNeeds.none().union(compiler) == LibcNeeds { glibc: false, gcc: true }
+    assert (LibcNeeds { glibc: true, gcc: true }).union(LibcNeeds.none()) == LibcNeeds { glibc: true, gcc: true }
+}
+
+test "libc: on an old host every formula depends on gcc and glibc, unless it is in the way" {
+    let h = old_host()?
+    let app = just(fm("openssl@3", ["ca-certificates"], Cellar.AnySkipRelocation)?)
+    assert deps_on("openssl@3", app, h)? == ["ca-certificates", "gcc", "glibc"]
+    // gcc needs glibc and what it lists; glibc needs only its headers; neither depends on itself
+    assert deps_on("gcc", no_formulae(), h)? == ["gmp", "zstd", "glibc"]
+    assert deps_on("glibc", no_formulae(), h)? == ["linux-headers@6.8"]
+    // what is in gcc's tree (a runtime or a build dependency, or glibc and its headers) does not get gcc; glibc is still added
+    assert deps_on("gmp", no_formulae(), h)? == ["glibc"]
+    assert deps_on("zstd", no_formulae(), h)? == ["glibc"]
+    assert deps_on("make", no_formulae(), h)? == ["glibc"]
+    assert deps_on("linux-headers@6.8", no_formulae(), h)? == []
+}
+
+test "libc: another version of a formula in the tree is in the way too, and a formula that already lists gcc is not given it twice" {
+    let h = old_host()?
+    let older = just(fm("linux-headers@5.15", [], Cellar.AnySkipRelocation)?)
+    assert deps_on("linux-headers@5.15", older, h)? == []
+    let own = just(fm("openblas", ["gcc"], Cellar.AnySkipRelocation)?)
+    assert deps_on("openblas", own, h)? == ["gcc", "glibc"]
+}
+
+test "libc: a host that needs gcc only adds gcc; a host that needs nothing changes nothing" {
+    let app = just(fm("jq", ["oniguruma"], Cellar.AnySkipRelocation)?)
+    assert deps_on("jq", app.clone(), gcc_only_host()?)? == ["oniguruma", "gcc"]
+    assert deps_on("jq", app.clone(), text_host()?)? == ["oniguruma"]
+    assert deps_on("gcc", no_formulae(), gcc_only_host()?)? == ["gmp", "zstd"]
+}
+
+test "libc: the plan for an old host installs glibc and gcc before the formula and records them as its dependencies" {
+    let fs: Vec<Formula> = toolchain()?
+    fs.push(fm("jq", ["oniguruma"], Cellar.AnySkipRelocation)?)
+    fs.push(fm("oniguruma", [], Cellar.AnySkipRelocation)?)
+    let roots: Vec<ValidName> = []
+    roots.push(nm("jq")?)
+    let steps = match make_plan(roots, catalog_of(fs), old_host()?, no_installed()) { .Ok(s) => s, .Err(_) => { assert false; return } }
+    let names: Vec<str> = []
+    for s in steps { names.push(s.formula.name.token()) }
+    // each formula comes after everything it depends on
+    let at: Map<str, u64> = Map.new()
+    let i: u64 = 0
+    for n in names.clone() { at.insert(n.clone(), i); i = i + 1 }
+    assert names.len() == 7
+    for s in steps {
+        for d in s.deps {
+            let before = at.lookup(d.token()) ?? 99
+            let after = at.lookup(s.formula.name.token()) ?? 0
+            assert before < after
+        }
+    }
+    assert names[6] == "jq"
+    assert tokens_of(steps[6].deps.clone()) == ["oniguruma", "gcc", "glibc"]
+    // make is a build dependency of gcc: it is in the tree and is not installed
+    assert at.lookup("make").is_none()
+}
+
+test "libc: the catalog is asked for glibc and gcc, and what they need, when the host needs them; not when it does not" {
+    let roots: Vec<ValidName> = []
+    roots.push(nm("jq")?)
+    let first = missing(roots.clone(), catalog_of(just(fm("jq", [], Cellar.AnySkipRelocation)?)), old_host()?, no_installed())
+    assert tokens_of(first) == ["gcc", "glibc"]
+    let none = missing(roots, catalog_of(just(fm("jq", [], Cellar.AnySkipRelocation)?)), text_host()?, no_installed())
+    assert none.len() == 0
+}
+
+test "libc: glibc and gcc that are installed already are not asked for" {
+    let installed: Set<str> = Set.new()
+    installed.insert("glibc")
+    installed.insert("gcc")
+    let roots: Vec<ValidName> = []
+    roots.push(nm("jq")?)
+    let r = missing(roots, catalog_of(just(fm("jq", [], Cellar.AnySkipRelocation)?)), old_host()?, installed)
+    assert r.len() == 0
+}

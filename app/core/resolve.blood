@@ -19,6 +19,7 @@ struct Frame { name: ValidName, deps: Vec<ValidName>, next: u64 }
 pub fn missing(roots: Vec<ValidName>, catalog: Map<str, Formula>, host: Host, installed: Set<str>) -> Vec<ValidName>
     ensures { r => r.len() <= MAX_NODES }
 {
+    let trees = implicit_trees(catalog, host)
     let out: Vec<ValidName> = []
     let seen: Set<str> = Set.new()
     let queue: Vec<ValidName> = roots.clone()
@@ -32,19 +33,19 @@ pub fn missing(roots: Vec<ValidName>, catalog: Map<str, Formula>, host: Host, in
         seen.insert(key.clone())
         match catalog.lookup(key) {
             .None => { out.push(n) },
-            .Some(f) => { for d in f.deps_for(host) { queue.push(d.clone()) } },
+            .Some(f) => { for d in effective_deps(f, host, trees) { queue.push(d.clone()) } },
         }
     }
     out
 }
 
 /// Push a formula on the stack and mark it as being visited.
-fn enter(n: ValidName, catalog: Map<str, Formula>, host: Host, mut state: Map<str, u8>, mut stack: Vec<Frame>) -> Result<(), ResolveError> {
+fn enter(n: ValidName, catalog: Map<str, Formula>, host: Host, trees: ImplicitTrees, mut state: Map<str, u8>, mut stack: Vec<Frame>) -> Result<(), ResolveError> {
     let f = match catalog.lookup(n.token()) { .Some(f) => f, .None => { return .Err(ResolveError.Unknown { name: n.token() }) } }
     if stack.len() >= MAX_DEPTH { return .Err(ResolveError.TooDeep) }
     state.insert(n.token(), 1u8)
     if state.len() > MAX_NODES { return .Err(ResolveError.TooManyNodes) }
-    stack.push(Frame { name: n.clone(), deps: f.deps_for(host), next: 0 })
+    stack.push(Frame { name: n.clone(), deps: effective_deps(f, host, trees), next: 0 })
     .Ok(())
 }
 
@@ -58,7 +59,7 @@ fn leave(mut state: Map<str, u8>, mut stack: Vec<Frame>, mut order: Vec<ValidNam
 }
 
 /// Look at the next dependency of the top frame: skip it, enter it, or fail.
-fn step(catalog: Map<str, Formula>, host: Host, installed: Set<str>, mut state: Map<str, u8>, mut stack: Vec<Frame>, mut order: Vec<ValidName>) -> Result<(), ResolveError> {
+fn step(catalog: Map<str, Formula>, host: Host, trees: ImplicitTrees, installed: Set<str>, mut state: Map<str, u8>, mut stack: Vec<Frame>, mut order: Vec<ValidName>) -> Result<(), ResolveError> {
     let top = stack.len() - 1
     if stack[top].next >= stack[top].deps.len() {
         leave(mut state, mut stack, mut order)
@@ -69,22 +70,23 @@ fn step(catalog: Map<str, Formula>, host: Host, installed: Set<str>, mut state: 
     if installed.contains(child.token()) { return .Ok(()) }
     match state.lookup(child.token()) {
         .Some(s) => { if s == 1u8 { .Err(ResolveError.Cycle { name: child.token() }) } else { .Ok(()) } },
-        .None => enter(child, catalog, host, mut state, mut stack),
+        .None => enter(child, catalog, host, trees, mut state, mut stack),
     }
 }
 
 /// A dependency order: every formula after all of its dependencies, each once, installed ones left
 /// out. Deterministic: roots in the given order, dependencies in the order the formula lists them.
 pub fn resolve(roots: Vec<ValidName>, catalog: Map<str, Formula>, host: Host, installed: Set<str>) -> Result<Vec<ValidName>, ResolveError> {
+    let trees = implicit_trees(catalog, host)
     let order: Vec<ValidName> = []
     let state: Map<str, u8> = Map.new()
     for root in roots {
         if installed.contains(root.token()) || state.contains(root.token()) { continue }
         let stack: Vec<Frame> = []
-        enter(root, catalog, host, mut state, mut stack)?
+        enter(root, catalog, host, trees, mut state, mut stack)?
         loop {
             if stack.len() == 0 { break }
-            step(catalog, host, installed, mut state, mut stack, mut order)?
+            step(catalog, host, trees, installed, mut state, mut stack, mut order)?
         }
     }
     .Ok(order)

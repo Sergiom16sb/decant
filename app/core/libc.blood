@@ -1,0 +1,164 @@
+namespace decant.core
+
+// What an old Linux host needs besides the bottles (docs/adr/0015). Homebrew's bottles are built on Ubuntu 24.04:
+// they need glibc 2.39 and libstdc++ 6.0.33. On a host with less, Homebrew adds the `glibc` formula and the `gcc`
+// formula to the dependencies of every formula, and the programs run on the loader and the libraries of the prefix.
+// This file is the pure part: the versions, the decision, and the dependencies it adds. Reading the versions from the
+// machine is `decant.post.probe_libc`.
+
+/// Homebrew 7.0.19, `os.rb`: `LINUX_GLIBC_CI_VERSION` and `LINUX_LIBSTDCXX_CI_VERSION`. A host with less gets the formulae.
+pub const GLIBC_BUILT_WITH: [u64; 2] = [2, 39]
+pub const LIBSTDCXX_BUILT_WITH: [u64; 3] = [6, 0, 33]
+
+/// Which of Homebrew's implicit dependencies this host gets. `gcc` is true whenever `glibc` is: the runtime of the
+/// compiler formula is what a bottle finds as `libstdc++.so.6` and `libgcc_s.so.1` there.
+@derive(Eq, Show, Copy)
+pub struct LibcNeeds { glibc: bool, gcc: bool }
+
+pub fn LibcNeeds.none() -> LibcNeeds { LibcNeeds { glibc: false, gcc: false } }
+
+/// What `n` and `more` need together. `more` is what was asked for by hand (`DECANT_FORCE_LIBC_FORMULA` and
+/// `DECANT_FORCE_COMPILER_FORMULA`: Homebrew's `HOMEBREW_FORCE_LIBC_FORMULA` and `HOMEBREW_FORCE_COMPILER_FORMULA`, there
+/// to try the path on a new machine): it adds to what the machine says and never takes away.
+pub fn LibcNeeds.union(n: LibcNeeds, more: LibcNeeds) -> LibcNeeds {
+    let glibc = n.glibc || more.glibc
+    LibcNeeds { glibc, gcc: n.gcc || more.gcc || glibc }
+}
+
+/// The number at `at` and the index after it. `None` when there is no digit there or the number is absurdly long.
+fn number_at(text: str, at: u64) -> Option<(u64, u64)> {
+    let n: u64 = 0
+    let i = at
+    loop {
+        if i >= text.len() { break }
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        if i - at >= 9 { return .None }
+        n = n * 10 + (b - 48u8).to_u64()
+        i = i + 1
+    }
+    if i == at { .None } else { .Some((n, i)) }
+}
+
+/// Homebrew's `/ (\d+\.\d+)/` over the first line `ld.so --version` prints (`ld.so (Ubuntu GLIBC 2.35-0ubuntu3.8)
+/// stable release version 2.35.`): the first space followed by digits, a dot and digits. `[major, minor]`.
+pub fn glibc_version_in(text: str) -> Option<Vec<u64>> {
+    for i in 0..text.len() {
+        if text.byte(i) != 32u8 { continue }
+        let a = match number_at(text, i + 1) { .Some(x) => x, .None => { continue } }
+        if a.1 >= text.len() || text.byte(a.1) != 46u8 { continue }
+        let b = match number_at(text, a.1 + 1) { .Some(x) => x, .None => { continue } }
+        return .Some([a.0, b.0])
+    }
+    .None
+}
+
+/// The version a libstdc++ file name says: `libstdc++.so.6.0.33` is `[6, 0, 33]`, and `libstdc++.so.6` alone is `[6]`
+/// (Homebrew reads the name of the real file the same way, and `6` is older than anything it asks for).
+pub fn libstdcxx_version_in(file: str) -> Option<Vec<u64>> {
+    let soname = "libstdc++.so.6"
+    if !file.starts_with(soname) { return .None }
+    let out: Vec<u64> = [6]
+    let at = soname.len()
+    loop {
+        if at >= file.len() { break }
+        if file.byte(at) != 46u8 { return .None }
+        let n = match number_at(file, at + 1) { .Some(x) => x, .None => { return .None } }
+        if out.len() >= 4 { return .None }
+        out.push(n.0)
+        at = n.1
+    }
+    .Some(out)
+}
+
+/// `have` is at least `want`, compared number by number; a missing number is 0.
+pub fn at_least(have: Vec<u64>, want: Vec<u64>) -> bool {
+    let n = if have.len() > want.len() { have.len() } else { want.len() }
+    for i in 0..n {
+        let h: u64 = if i < have.len() { have[i] } else { 0 }
+        let w: u64 = if i < want.len() { want[i] } else { 0 }
+        if h > w { return true }
+        if h < w { return false }
+    }
+    true
+}
+
+fn older_than(have: Option<Vec<u64>>, want: Vec<u64>) -> bool {
+    match have { .Some(v) => !at_least(v, want), .None => true }
+}
+
+/// What the versions say. A version that could not be read counts as older than any (Homebrew's `Version::NULL`).
+pub fn needs_for(glibc: Option<Vec<u64>>, libstdcxx: Option<Vec<u64>>) -> LibcNeeds {
+    let old_libc = older_than(glibc, [GLIBC_BUILT_WITH[0], GLIBC_BUILT_WITH[1]])
+    let old_cxx = older_than(libstdcxx, [LIBSTDCXX_BUILT_WITH[0], LIBSTDCXX_BUILT_WITH[1], LIBSTDCXX_BUILT_WITH[2]])
+    LibcNeeds { glibc: old_libc, gcc: old_libc || old_cxx }
+}
+
+/// The names in the dependency trees of the two formulae, as far as the catalog knows them. A formula that is in
+/// one of them does not get that formula as a dependency (it would be a cycle); every other formula does.
+@derive(Show)
+pub struct ImplicitTrees { glibc: Set<str>, gcc: Set<str> }
+
+pub fn ImplicitTrees.empty() -> ImplicitTrees { ImplicitTrees { glibc: Set.new(), gcc: Set.new() } }
+
+/// Everything `root` needs, directly or not, runtime and build, as far as `catalog` has it. Homebrew's
+/// `global_deps_for` counts the build dependencies too, so `make` (a build dependency of gcc) is in the tree.
+fn tree_of(root: str, catalog: Map<str, Formula>, host: Host) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let queue: Vec<str> = [root.clone()]
+    let at: u64 = 0
+    loop {
+        if at >= queue.len() || queue.len() > MAX_NODES { break }
+        let n = queue[at].clone()
+        at = at + 1
+        match catalog.lookup(n) {
+            .None => {},
+            .Some(f) => {
+                for d in f.deps_for(host) { if !out.contains(d.token()) { out.insert(d.token()); queue.push(d.token()) } }
+                for d in f.build_deps { if !out.contains(d.token()) { out.insert(d.token()); queue.push(d.token()) } }
+            },
+        }
+    }
+    out
+}
+
+/// The trees for this catalog. The tree of gcc also holds glibc and glibc's tree: gcc depends on glibc.
+pub fn implicit_trees(catalog: Map<str, Formula>, host: Host) -> ImplicitTrees {
+    if !host.libc.gcc && !host.libc.glibc { return ImplicitTrees.empty() }
+    let glibc = tree_of("glibc", catalog, host)
+    let gcc = tree_of("gcc", catalog, host)
+    gcc.insert("glibc")
+    for x in glibc.items_view() { gcc.insert(x.clone()) }
+    ImplicitTrees { glibc, gcc }
+}
+
+/// The part of a name before `@`: `linux-headers@6.8` is `linux-headers`.
+fn unversioned(name: str) -> str {
+    let i = name.find("@") ?? { return name.clone() }
+    name[0..i].clone()
+}
+
+/// Homebrew intersects the formula's own name and the names of its other `@` versions with the tree: `linux-headers@5.15`
+/// is out of glibc's way because `linux-headers@6.8` is in glibc's tree.
+fn related_in(tree: Set<str>, name: str) -> bool {
+    if tree.contains(name.clone()) { return true }
+    let at = "${unversioned(name)}@"
+    for t in tree.items_view() { if t.starts_with(at) { return true } }
+    false
+}
+
+fn add_name(mut out: Vec<ValidName>, name: str) {
+    let n = match ValidName.parse(name) { .Ok(n) => n, .Err(_) => { return } }
+    for x in out { if x == n { return } }
+    out.push(n)
+}
+
+/// The dependencies of `f` on `host`: its own, then `gcc` and `glibc` when the host needs them and `f` is not in their way
+/// (Homebrew's `gcc_dep_if_needed` and `glibc_dep_if_needed`, which API-loaded formulae get too).
+pub fn effective_deps(f: Formula, host: Host, trees: ImplicitTrees) -> Vec<ValidName> {
+    let out = f.deps_for(host)
+    let name = f.name.token()
+    if host.libc.gcc && name != "gcc" && !related_in(trees.gcc, name) { add_name(mut out, "gcc") }
+    if host.libc.glibc && name != "glibc" && !related_in(trees.glibc, name) { add_name(mut out, "glibc") }
+    out
+}

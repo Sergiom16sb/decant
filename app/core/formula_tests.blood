@@ -127,3 +127,10 @@ test "keg-only: versioned formulae and free-text reasons stay keg-only, and so d
     assert decode(with_keg_only("null"))?.keg_only == true
     assert decode(with_keg_only("\"odd\""))?.keg_only == true
 }
+
+test "build dependencies are read for the tree that keeps gcc and glibc from depending on themselves, and are not runtime dependencies" {
+    let f = decode(HELLO)?
+    assert names(f.build_deps) == ["x"]
+    assert names(f.deps).len() == 0
+    assert match refusal(HELLO.replace("\"build_dependencies\":[\"x\"]", "\"build_dependencies\":3")) { FormulaError.WrongType { .. } => true, _ => false }
+}

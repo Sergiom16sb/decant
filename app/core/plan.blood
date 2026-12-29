@@ -4,7 +4,13 @@ namespace decant.core
 // poured. Nothing is fetched or written here; a plan that fails touches nothing.
 
 @derive(Eq, Show)
-pub struct Step { formula: Formula, file: BottleFile, relocation: Relocation }
+pub struct Step {
+    formula: Formula,
+    file: BottleFile,
+    relocation: Relocation,
+    /// What the keg depends on on this host: the formula's own and the ones the host adds (`effective_deps`). The ledger records these.
+    deps: Vec<ValidName>,
+}
 
 @derive(Eq, Show)
 pub enum PlanError {
@@ -17,12 +23,13 @@ pub enum PlanError {
 /// for the host stops the whole plan: there is no source build (docs/adr/0002).
 pub fn make_plan(roots: Vec<ValidName>, catalog: Map<str, Formula>, host: Host, installed: Set<str>) -> Result<Vec<Step>, PlanError> {
     let order = match resolve(roots, catalog, host, installed) { .Ok(o) => o, .Err(e) => { return .Err(PlanError.Resolve { why: e }) } }
+    let trees = implicit_trees(catalog, host)
     let steps: Vec<Step> = []
     for n in order {
         let f = match catalog.lookup(n.token()) { .Some(f) => f, .None => { return .Err(PlanError.Resolve { why: ResolveError.Unknown { name: n.token() } }) } }
         let file = match select_bottle(f.files, host) { .Some(x) => x, .None => { return .Err(PlanError.NoBottle { name: n.token() }) } }
         let reloc = match pour_check(file, host) { .Ok(r) => r, .Err(e) => { return .Err(PlanError.Pour { name: n.token(), why: e }) } }
-        steps.push(Step { formula: f, file, relocation: reloc })
+        steps.push(Step { formula: f.clone(), file, relocation: reloc, deps: effective_deps(f, host, trees) })
     }
     .Ok(steps)
 }

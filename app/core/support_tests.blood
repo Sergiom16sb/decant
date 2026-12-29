@@ -17,7 +17,7 @@ fn bf(tag: str, c: str, cellar: Cellar) -> BottleFile fails { TagError, DigestEr
 fn host_of(tags: Vec<str>, prefix: str, relocator: Relocator) -> Host fails { TagError, PrefixError } {
     let ts: Vec<BottleTag> = []
     for s in tags { ts.push(t(s)?) }
-    Host { tags: ts, prefix: pf(prefix)?, relocator, built_for: BUILT_FOR_LINUX }
+    Host { tags: ts, prefix: pf(prefix)?, relocator, built_for: BUILT_FOR_LINUX, libc: LibcNeeds.none() }
 }
 
 /// The tag name `select_bottle` picks, or "none".
@@ -30,7 +30,7 @@ fn fm(name: str, deps: Vec<str>, cellar: Cellar) -> Formula fails { NameError, V
     let ds: Vec<ValidName> = []
     for x in deps { ds.push(nm(x)?) }
     let files: Vec<BottleFile> = [bf("all", "a", cellar)?]
-    Formula { name: nm(name)?, version: PkgVersion.parse("1.0")?, deps: ds, linux_deps: [], keg_only: false, post_install: PostInstall.Nothing, image: name.clone(), files }
+    Formula { name: nm(name)?, version: PkgVersion.parse("1.0")?, deps: ds, build_deps: [], linux_deps: [], keg_only: false, post_install: PostInstall.Nothing, image: name.clone(), files }
 }
 
 fn catalog_of(fs: Vec<Formula>) -> Map<str, Formula> {
@@ -53,5 +53,5 @@ fn tokens_of(v: Vec<ValidName>) -> Vec<str> {
 fn fm_tag(name: str, deps: Vec<str>, tag: str, cellar: Cellar) -> Formula fails { NameError, VersionError, TagError, DigestError } {
     let f = fm(name, deps, cellar)?
     let files: Vec<BottleFile> = [bf(tag, "b", cellar)?]
-    Formula { name: f.name.clone(), version: f.version.clone(), deps: f.deps.clone(), linux_deps: [], keg_only: false, post_install: PostInstall.Nothing, image: f.image.clone(), files }
+    Formula { name: f.name.clone(), version: f.version.clone(), deps: f.deps.clone(), build_deps: [], linux_deps: [], keg_only: false, post_install: PostInstall.Nothing, image: f.image.clone(), files }
 }
