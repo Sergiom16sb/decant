@@ -393,12 +393,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/malt.tar.gz" -C "$HOME/.local/bin" malt mt
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           sudo mkdir -p /opt/nanobrew /opt/malt && sudo chown -R "$USER" /opt/nanobrew /opt/malt
-          "$HOME/.local/bin/nb" init || true
+          sudo "$HOME/.local/bin/nb" init
+          sudo chown -R "$USER" /opt/nanobrew
           brew install bash
           /opt/homebrew/bin/brew --version | head -1
           "$HOME/.local/bin/zb" --version
           /opt/homebrew/bin/bash --version | head -1
       - name: Bench
+        env:
+          HOMEBREW_CURL_PATH: /usr/bin/curl
         run: BREW_RUNS=2 BREW_KEEP='^(gettext|bash)$' /opt/homebrew/bin/bash .github/bench.sh "$RUNNER_TEMP/decant" 3 "jq wget git"
       - name: Where the warm keg stage of git goes (user and system CPU against wall clock)
         shell: /bin/bash -e {0}
@@ -409,6 +412,9 @@ jobs:
             rm -rf /tmp/dt && mkdir -p /tmp/dt && cp -a "$RUNNER_TEMP/warm/store" /tmp/dt/store && cp -a "$RUNNER_TEMP/warm/cache" /tmp/dt/cache
             /usr/bin/time -l "$RUNNER_TEMP/decant" --prefix /tmp/dt install git 2>&1 >/dev/null | grep -E "decant: time:|real|maximum resident|voluntary|page (faults|reclaims)" | tr '\n' ' '; echo
           done
+      - name: Cost of one file system call here (compare with the same script on Linux)
+        shell: /bin/bash -e {0}
+        run: perl .github/fsops.pl "$HOME/fsops" 5000
       - name: Cost of making 3000 files durable here
         shell: /bin/bash -e {0}
         run: |
