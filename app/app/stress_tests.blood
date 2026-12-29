@@ -37,6 +37,12 @@ fn stress_host(p0: str) -> decant.core.Host needs { std.sys.Fs } fails { decant.
     match decant.core.linux_host(arch, move p) { .Some(h) => h, .None => { fail decant.core.PrefixError.Root } }
 }
 
+/// The stress tests install for a Linux host, which needs the machine's loader on disk; a Mac has none, and its install path is
+/// the same code with another host (the `mac` and `sample-mac` jobs run that one).
+fn stress_applicable() -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists("/lib64/ld-linux-x86-64.so.2")? || std.sys.Fs.exists("/lib/ld-linux-aarch64.so.1")?
+}
+
 fn stress_reset(p: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.exists(p)? { std.sys.Fs.remove_tree(p)? }
     std.sys.Fs.make_dir_all(p)?
@@ -69,6 +75,7 @@ fn stress_check_installed(p: str, rep: InstallReport) needs { std.sys.Fs, std.ta
 test "stress: 30 bottles on a real disk with the real pool, install, doctor, uninstall, repeated" {
     let w = stress_shop()?
     provide { std.tasks.PoolTasks, decant.core.NoInterrupt, FakePost(""), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        if !stress_applicable()? { return }
         let p = PREFIX_ONE
         let host = stress_host(p)?
         let names = roots(stress_names())?
@@ -96,6 +103,7 @@ test "stress: 30 bottles on a real disk with the real pool, install, doctor, uni
 test "stress: two installs of different halves race for one prefix, the lock lets exactly one through at a time" {
     let w = stress_shop()?
     provide { std.tasks.PoolTasks, decant.core.NoInterrupt, FakePost(""), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        if !stress_applicable()? { return }
         let p = PREFIX_TWO
         let host = stress_host(p)?
         let all = stress_names()

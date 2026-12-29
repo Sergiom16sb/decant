@@ -50,7 +50,7 @@ ok=0 failed=0
 : > /tmp/sample.out
 while read -r f; do
   rm -rf "$prefix"
-  last=$(limited "$decant" --prefix "$prefix" install "$f" 2>&1 | grep -v -e 'is keg-only' -e '^decant: time:' | tail -1 | cut -c1-200)
+  last=$(limited "$decant" --prefix "$prefix" install "$f" 2>&1 | grep -v -e 'is keg-only' -e '^decant: time:' -e '^decant: post-install ran:' | tail -1 | cut -c1-200)
   case "$last" in
     installed*|*"already installed"*)
       if [ "$mac" = 1 ]; then
