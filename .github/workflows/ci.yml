@@ -89,6 +89,43 @@ jobs:
         run: .github/interrupt.sh "$RUNNER_TEMP/decant"
 
 
+  oldhost:
+    # A machine older than Homebrew's bottles: Ubuntu 22.04 has glibc 2.35 and libstdc++ 6.0.30, the bottles need 2.39 and 6.0.33.
+    # decant adds Homebrew's glibc and gcc as dependencies there (ADR-0015) and `uses_from_macos` entries as formulae (ADR-0016).
+    # The runner is the old machine: the job fails if it is not old. Not the default prefix `/tmp/dt` of the smoke test but
+    # decant's own, `/opt/decant`: its length is what lets gcc's programs take the prefix's loader as interpreter (P32).
+    name: oldhost (${{ matrix.arch }})
+    needs: gate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04,     blood_sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-22.04-arm, blood_sha: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The alias table against the live index
+        run: .github/aliases.sh
+      - name: Clang 18 (Ubuntu 22.04 has 15, Blood needs 16)
+        run: .github/install-clang.sh
+      - name: Install Blood (SHA-256 checked)
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "-"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build decant on the old machine
+        working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: Install and run, with glibc and gcc from Homebrew
+        run: |
+          sudo mkdir -p /opt/decant
+          sudo chown "$USER" /opt/decant
+          .github/oldhost.sh "$RUNNER_TEMP/decant" /opt/decant
+
   sample:
     # Only when the commit message contains [sample]: 100 random formulae with their dependencies.
     if: contains(github.event.head_commit.message, '[sample]')

@@ -38,6 +38,8 @@ Status: `open` (no workaround), `worked around`, `upstream` (reported or reporta
 | P30 | N10 | The bottle of `gcc` (33 programs in 16.2.0; `zstd`, `xz` and the others in the container did not have the problem) names the build machine's `/lib64/ld-linux-x86-64.so.2` as interpreter, not `@@HOMEBREW_PREFIX@@/lib/ld.so`, so the placeholder relocation leaves it and it cannot run on a host with an older glibc: `gcc-16: version 'GLIBC_2.38' not found`. Homebrew rewrites every interpreter to `<prefix>/lib/ld.so` when it pours | 22.04 container, 2026-12-29; `extend/os/linux/keg_relocate.rb` of Homebrew 7.0.19 |
 | P31 | N10 | `localedef -i C -f UTF-8 C.UTF-8` of the glibc formula fails on any prefix but Homebrew's own (`cannot open locale definition file C`): the directory of the locale sources is built from pieces by the compiler and is not a string the relocation can rewrite. `fc-cache` of `fontconfig` has the same cause (docs/POST-INSTALL.md section 3) | the keg's `localedef` under `strace`, 2026-12-29 |
 | P32 | N10 | The interpreter string of an ELF program cannot grow in place: the build machine's loader leaves 28 bytes, so `<prefix>/lib/ld.so` fits only for a prefix of at most 16 characters (15 on arm64); the default `/opt/decant` does, `/home/linuxbrew/.linuxbrew` does not, and the install of `gcc` on an old host with such a prefix ends in a refusal that names the file | `set_interpreter`, `store/interp_tests.blood` |
+| P33 | N11 | decant ignored `uses_from_macos`: on Linux those entries are ordinary dependencies in Homebrew, so 1 412 of 8 811 formulae were installed without part of what they need (`curl` without `krb5` and `openldap`: `libldap.so.2` not found on Ubuntu 22.04; `git` without `curl` and `expat`). The API lists them apart from `dependencies`, with tags and bounds. **Fixed by N11 on 2026-12-29** (ADR-0016) | `brew deps --1 git` on Linux; `Formula#dependencies_hash`, `UsesFromMacOSDependency` of Homebrew 7.0.19 |
+| P34 | N11 | The formula API does not serve aliases: `/api/formula/python.json` and `/api/formula/openssl.json` are 404, and only the bulk `formula.json` (33 MB) lists them in `"aliases"`. `uses_from_macos "python"` (69 formulae at runtime) names an alias; decant resolves the two there are with a table of two entries and checks it in CI | the index of 2026-12-29 |
 
 ## P1: build time depends on the disk
 
@@ -129,6 +131,8 @@ Written 2026-12-28. "Ours" is a change on our side (code, layout, workflow) that
 | P30 | decant's own gap, fixed with N10 (ADR-0015); nothing upstream | |
 | P31 | The step now passes `I18NPATH`; the formula is Homebrew's and works on its prefix; nothing upstream | |
 | P32 | A limit we keep: lifting it needs an ELF editor that moves segments (ADR-0015, alternatives); nothing upstream | |
+| P33 | decant's own gap, fixed with N11 (ADR-0016); nothing upstream | |
+| P34 | Homebrew's API, not Blood: outside the upstream rule of this repo (`anomalyco/blood`); not filed anywhere. The table and `.github/aliases.sh` are the workaround | |
 
 ### Rule that came out of this
 
