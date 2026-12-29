@@ -20,7 +20,7 @@ It is **not** meant to replace Homebrew, and it is **not** safe to use for real 
 
 ## Scope
 
-In: formulae with a bottle for the host platform, their dependencies, `install`, `uninstall`, `upgrade`, `rollback`, `list`, `info`, `doctor`, and the post-install steps of a formula (`postinstall`, `--no-post-install`; [ADR-0014](docs/adr/0014-post-install-steps.md), [docs/POST-INSTALL.md](docs/POST-INSTALL.md)). They run without a sandbox: read the ADR before you use them.
+In: formulae with a bottle for the host platform, their dependencies, `install`, `uninstall`, `upgrade`, `rollback`, `list`, `info`, `doctor`, and the post-install steps of a formula (`postinstall`, `--no-post-install`; [ADR-0014](docs/adr/0014-post-install-steps.md), [docs/POST-INSTALL.md](docs/POST-INSTALL.md)). They run without a sandbox: read the ADR before you use them. On a Linux machine older than Homebrew's bottles (glibc below 2.39 or libstdc++ below 6.0.33, Ubuntu 22.04 for one) decant installs Homebrew's `glibc` and `gcc` as dependencies of everything, as `brew` does, and runs the programs on them ([ADR-0015](docs/adr/0015-old-hosts-glibc-and-gcc.md): read what it costs).
 
 Out, on purpose ([ADR-0002](docs/adr/0002-scope-bottles-only.md)): casks, source builds, services, the Ruby `post_install` of a formula that has no steps, taps other than homebrew-core, TUI, `.deb` support, self-update.
 

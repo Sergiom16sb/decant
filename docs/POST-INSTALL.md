@@ -17,6 +17,12 @@ decant postinstall NAME...                # run the steps of the installed versi
 - Files in the bottle's `.bottle/etc` and `.bottle/var` are copied into `<prefix>/etc` and `<prefix>/var` at install, before the steps. A file the user changed is not touched; the new default is written beside it as `NAME.default`. A file equal to the default of another installed version is replaced.
 - The links the steps make are recorded in the ledger as the keg's links: `uninstall` removes them, `doctor` does not report them.
 
+## 1.1 After every keg, on Linux: the runtime of gcc
+
+Not a step of any formula: what Homebrew's `global_post_install` does (ADR-0015). After each keg is linked, `PostRunner.runtime` makes the programs of the prefix find the runtime of the `gcc` formula: with the `glibc` formula installed, `etc/ld.so.conf.d/50-homebrew-preferred-gcc.conf` (Homebrew's text) and a new `etc/ld.so.cache` made by the glibc formula's `ldconfig`; without it, links of `libatomic.so.1`, `libgcc_s.so.1`, `libgomp.so.1` and `libstdc++.so.6` in `<prefix>/lib`. Nothing happens while `gcc` is not installed. It is not skipped by `--no-post-install`, as in Homebrew. A failure is a line of the report and does not undo the keg.
+
+`configure_glibc_runtime` starts `localedef` with `I18NPATH=<keg>/share/i18n`, which Homebrew does not: the directory of the locale sources is built by the compiler from pieces and is not rewritten, so on any prefix but Homebrew's `-i C` looked in the build directory (docs/PROBLEMS.md P31). A locale such as `es_CU` given without a charmap fails with `circular dependencies between locale definitions` also with the system's `localedef` (checked on 2026-12-29); `LANG=C.UTF-8` alone is fine.
+
 ## 2. The step types
 
 All 28 types of the API of 2026-12-29 are implemented. "Tested" means a test in `app/post/` that runs it on a real prefix with fake programs; "mutation" means a change to the code that a test caught. `n` is the number of steps of that type in the API of that day.

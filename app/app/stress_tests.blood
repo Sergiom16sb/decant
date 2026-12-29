@@ -83,7 +83,7 @@ test "stress: 30 bottles on a real disk with the real pool, install, doctor, uni
             assert again.already.len() == STRESS_FORMULAE
             assert stress_findings(p)? == []
             // and everything goes away, leaving the store (a cache) and no link behind
-            let gone = uninstall_formulae(p, names, true)?
+            let gone = uninstall_formulae(p, host, names, true)?
             assert gone.len() == STRESS_FORMULAE
             assert stress_findings(p)? == []
             assert count_in(p, "Cellar")? == 0

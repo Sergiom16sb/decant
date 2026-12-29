@@ -1,0 +1,99 @@
+namespace decant.post
+
+// What the machine's C library says about itself, for `decant.core.needs_for` (docs/adr/0015): the version of the glibc
+// the machine's loader belongs to, and the version of the libstdc++ it finds. Homebrew asks `/usr/bin/ldd --version` and
+// reads `ld.so --list-diagnostics`; this asks the loader decant is going to link anyway, with an empty environment. The
+// loader is one fixed path chosen by the code (`Host.loader`), never a name from the network or a formula.
+
+@derive(Eq, Show)
+pub struct LibcFacts { glibc: Option<Vec<u64>>, libstdcxx: Option<Vec<u64>> }
+
+/// How long the loader may take to answer. It answers in milliseconds.
+const PROBE_SECONDS: u64 = 10
+
+/// What `loader args` printed on standard output; empty when it could not be run, did not finish or failed.
+fn say(loader: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(loader)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some([])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    std.sys.timeout(mut cmd, PROBE_SECONDS * 1_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => { return "" } }
+    if out.timed_out { return "" }
+    match out.status { std.sys.Exit.Code { code } => { if code != 0u8 { return "" } }, _ => { return "" } }
+    out.stdout.clone()
+}
+
+/// The directories `ld.so --list-diagnostics` names as its own (`path.system_dirs[0x0]="/usr/lib/"`), and the configuration
+/// directory (`path.sysconfdir`), `/etc` when it does not say.
+pub fn diagnostics_dirs(text: str) -> (Vec<str>, str) {
+    let dirs: Vec<str> = []
+    let conf = "/etc"
+    for l in text.lines() {
+        if l.starts_with("path.sysconfdir=\"") && l.ends_with("\"") && l.len() > 18 { conf = l[17..l.len() - 1].clone() }
+        if l.starts_with("path.system_dirs[") && l.ends_with("\"") {
+            let q = l.find("=\"") ?? { continue }
+            if l.len() > q + 3 { dirs.push(l[q + 2..l.len() - 1].clone()) }
+        }
+    }
+    (dirs, conf)
+}
+
+/// A line of `ld.so.conf`: a directory, `include PATTERN`, a comment or nothing. `(directory, include)`, one of them empty.
+pub fn conf_line(raw: str) -> (str, str) {
+    let l = raw.clone()
+    let hash = l.find("#") ?? l.len()
+    l = l[0..hash].clone()
+    l = std.text.trim(l)
+    if l.starts_with("include ") || l.starts_with("include\t") { return ("", std.text.trim(l[8..l.len()].clone())) }
+    (l.clone(), "")
+}
+
+/// The directories an `ld.so.conf` lists, `include` lines followed one level at a time and only for `dir/*.conf` or a plain
+/// path. Bounded: a loop of includes ends at `depth` and a directory holds at most 256 files.
+fn conf_dirs(path: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 3 || out.len() > 256 { return }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => { return }, std.Malformed => { return } }
+    for raw in text.lines() {
+        let line = conf_line(raw)
+        if line.0.len() > 0 { out.push(line.0.clone()); continue }
+        if line.1.len() == 0 { continue }
+        let pattern = line.1.clone()
+        if pattern.ends_with("/*.conf") {
+            let dir = pattern[0..pattern.len() - 7].clone()
+            let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { continue } }
+            let names: Vec<str> = []
+            for e in entries { if e.name.ends_with(".conf") && names.len() < 256 { names.push(e.name.clone()) } }
+            names.sort()
+            for n in names { conf_dirs("${dir}/${n}", depth + 1, mut out) }
+        } else if !pattern.contains("*") {
+            conf_dirs(pattern, depth + 1, mut out)
+        }
+    }
+}
+
+/// The version of the first `libstdc++.so.6` in `dirs`, from the name of the file the link points at.
+fn libstdcxx_in(dirs: Vec<str>) -> Option<Vec<u64>> needs { std.sys.Fs } {
+    for d in dirs {
+        let dir = if d.ends_with("/") { d[0..d.len() - 1].clone() } else { d.clone() }
+        let link = "${dir}/libstdc++.so.6"
+        let there = std.sys.Fs.exists(link) catch { std.sys.IoError { .. } => { false } }
+        if !there { continue }
+        let real = std.sys.Fs.resolve(link) catch { std.sys.IoError { .. } => { continue } }
+        let slash = real.rfind("/") ?? 0
+        let at = if real.len() > slash && real.byte(slash) == 47u8 { slash + 1 } else { 0 }
+        match decant.core.libstdcxx_version_in(real[at..real.len()].clone()) { .Some(v) => { return .Some(v) }, .None => {} }
+    }
+    .None
+}
+
+/// Ask the machine. `loader` is the path of its dynamic loader (`Host.loader`).
+pub fn probe_libc(loader: str) -> LibcFacts needs { std.sys.Fs, std.sys.Process } {
+    let glibc = decant.core.glibc_version_in(say(loader, ["--version"]))
+    let diag = diagnostics_dirs(say(loader, ["--list-diagnostics"]))
+    let dirs: Vec<str> = []
+    conf_dirs("${diag.1}/ld.so.conf", 0, mut dirs)
+    for d in diag.0 { dirs.push(d.clone()) }
+    LibcFacts { glibc, libstdcxx: libstdcxx_in(dirs) }
+}

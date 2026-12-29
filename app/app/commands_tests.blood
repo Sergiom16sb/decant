@@ -179,18 +179,19 @@ test "uninstall: a dependency is refused while its dependent is installed, then 
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
         let lib = roots(["lib"])?
-        let r: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, lib, false)?) } catch { e => .Err(e) }
+        let hh = host()?
+        let r: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, hh, lib, false)?) } catch { e => .Err(e) }
         assert match r { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
-        let gone = uninstall_formulae(PREFIX, roots(["tool"])?, false)?
+        let gone = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
         assert gone == ["tool 1.0"]
-        let gone2 = uninstall_formulae(PREFIX, lib, false)?
+        let gone2 = uninstall_formulae(PREFIX, host()?, lib, false)?
         assert gone2 == ["lib 1.0"]
         assert kegs_line()? == ""
         assert !std.sys.Fs.exists("${PREFIX}/bin/tool")?
         assert store_entries()? == 2
         let tool = roots(["tool"])?
-        let none: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, tool, false)?) } catch { e => .Err(e) }
+        let none: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, hh, tool, false)?) } catch { e => .Err(e) }
         assert match none { .Err(UseError.NotInstalled { .. }) => true, _ => false }
     }
 }
@@ -199,7 +200,7 @@ test "cleanup: store entries nothing refers to, work directories and unknown keg
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        let _ = uninstall_formulae(PREFIX, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
         std.sys.Fs.make_dir_all("${PREFIX}/tmp/9999-1/tree")?
         std.sys.Fs.make_dir_all("${PREFIX}/Cellar/ghost/1.0/bin")?
         std.sys.Fs.make_dir_all("${PREFIX}/store/not-a-digest")?
@@ -427,7 +428,7 @@ test "install: what a bottle keeps in etc and var is copied into the prefix; a c
         assert !std.sys.Fs.exists("${PREFIX}/etc/tool.conf.default")?
         // The user edits it; the next time the keg is made (a reinstall) the edit stays.
         std.sys.Fs.write("${PREFIX}/etc/tool.conf", std.bytes.of_str("mine=1\n"))?
-        let _ = uninstall_formulae(PREFIX, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
         let _ = try_install(["tool"])?
         assert read("etc/tool.conf")? == "mine=1\n"
         assert read("etc/tool.conf.default")? == "default=1\n"

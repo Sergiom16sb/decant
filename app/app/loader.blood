@@ -1,8 +1,9 @@
 namespace decant.app
 
-// `<prefix>/lib/ld.so`: the interpreter that relocated programs name. Homebrew gets it from its own glibc
-// formula; decant points it at the machine's loader instead, so no glibc formula is needed (docs/adr/0009).
-// It belongs to no keg. A different file or link already there is not touched.
+// `<prefix>/lib/ld.so`: the interpreter that relocated programs name. It points at the loader of the glibc formula
+// when that formula is installed (`<prefix>/opt/glibc/bin/ld.so`: an old host, docs/adr/0015), and at the machine's own
+// loader otherwise (docs/adr/0009). Homebrew does the same (`symlink_ld_so`). It belongs to no keg. A file or a link
+// that is not one of those two is not touched.
 
 @derive(Eq, Show)
 pub enum LoaderError {
@@ -15,20 +16,38 @@ pub enum LoaderError {
 
 pub fn loader_link(prefix: str) -> str { "${prefix}/lib/ld.so" }
 
-/// Make sure `<prefix>/lib/ld.so` is a symlink to `target`. Returns true when it was created.
-pub fn ensure_loader(prefix: str, target: str) -> bool needs { std.sys.Fs } fails { LoaderError } {
-    let present = try { std.sys.Fs.exists(target)? } catch { e => { fail LoaderError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+/// The loader of the glibc formula, through the `opt` link that survives an upgrade.
+pub fn glibc_loader(prefix: str) -> str { "${prefix}/opt/glibc/bin/ld.so" }
+
+fn io_of(e: std.sys.IoError) -> LoaderError { LoaderError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } }
+
+/// What the link should point at: the loader of the glibc formula when it is there, `host` otherwise.
+pub fn wanted_loader(prefix: str, host: str) -> str needs { std.sys.Fs } fails { LoaderError } {
+    let own = glibc_loader(prefix)
+    let there = try { std.sys.Fs.exists(own)? } catch { e => { fail io_of(e) } }
+    if there { own } else { host.clone() }
+}
+
+/// Make sure `<prefix>/lib/ld.so` is a symlink to the loader it should have: replaced at once (a program that starts at
+/// that moment sees the old loader or the new one) when it points at the other of the two. Returns true when it was
+/// created or changed.
+pub fn ensure_loader(prefix: str, host: str) -> bool needs { std.sys.Fs } fails { LoaderError } {
+    let target = wanted_loader(prefix, host)?
+    let present = try { std.sys.Fs.exists(target)? } catch { e => { fail io_of(e) } }
     if !present { fail LoaderError.Missing { path: target.clone() } }
     let link = loader_link(prefix)
-    let seen = try { decant.store.existing_at(link)? } catch { e => { fail LoaderError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+    let seen = try { decant.store.existing_at(link)? } catch { e => { fail io_of(e) } }
+    let spec = decant.core.LinkSpec { path: "lib/ld.so", target: target.clone() }
     match seen {
         decant.core.Existing.Symlink { target: have } => {
             if have == target { return false }
-            fail LoaderError.Conflict { path: link.clone() }
+            if have != host && have != glibc_loader(prefix) { fail LoaderError.Conflict { path: link.clone() } }
+            try { decant.store.replace_symlink(prefix, spec)? } catch { e => { fail io_of(e) } }
+            return true
         },
         decant.core.Existing.Other => { fail LoaderError.Conflict { path: link.clone() } },
         decant.core.Existing.Missing => {},
     }
-    try { decant.store.make_symlink(prefix, decant.core.LinkSpec { path: "lib/ld.so", target: target.clone() })? } catch { e => { fail LoaderError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+    try { decant.store.make_symlink(prefix, spec)? } catch { e => { fail io_of(e) } }
     true
 }

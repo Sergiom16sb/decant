@@ -22,9 +22,13 @@ pub fn PostOutcome.failed(why: str) -> PostOutcome { PostOutcome { ran: 0, skipp
 pub shareable service PostRunner {
     /// Run `steps` of the keg `name` `version` of `prefix`. The keg is installed and linked.
     fn run(prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome;
+    /// What Homebrew does after every keg on Linux (`global_post_install`), apart from the loader link: make the programs of
+    /// the prefix find the runtime of the `gcc` formula (docs/adr/0015). Nothing happens while `gcc` is not installed.
+    fn runtime(prefix: str) -> PostOutcome;
 }
 
 /// Runs nothing, and says so: for tests of the commands that are not about post-install, and for a host that cannot start programs.
 pub layer NoPostRunner: PostRunner {
     fn run(prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome { PostOutcome.failed("post-install steps are not available here") }
+    fn runtime(prefix: str) -> PostOutcome { PostOutcome.ok(0, 0, []) }
 }

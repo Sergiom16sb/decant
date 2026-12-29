@@ -1,0 +1,89 @@
+namespace decant.store
+
+// The programs of a keg are pointed at the loader of the prefix without touching the store entry they are hard links to (docs/adr/0015).
+
+fn l16(mut v: Vec<u8>, x: u64) { v.push((x % 256).to_u8()); v.push(((x / 256) % 256).to_u8()) }
+fn l32(mut v: Vec<u8>, x: u64) { l16(mut v, x % 65536); l16(mut v, x / 65536) }
+fn l64(mut v: Vec<u8>, x: u64) { l32(mut v, x % 4294967296); l32(mut v, x / 4294967296) }
+fn lpad(mut v: Vec<u8>, n: u64) { while v.len() < n { v.push(0u8) } }
+fn lphdr(mut v: Vec<u8>, kind: u64, off: u64, size: u64) {
+    l32(mut v, kind); l32(mut v, 4); l64(mut v, off); l64(mut v, off); l64(mut v, off); l64(mut v, size); l64(mut v, size); l64(mut v, 4096)
+}
+
+/// A program: `interp` in `room` bytes after the headers, and `total` bytes long. `with_interp` false makes the second header a note.
+fn elf(interp: str, room: u64, total: u64, with_interp: bool) -> Vec<u8> {
+    let at: u64 = 64 + 2 * 56
+    let v: Vec<u8> = []
+    for b in [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 1u8, 0u8] { v.push(b) }
+    lpad(mut v, 16)
+    l16(mut v, 3); l16(mut v, 62); l32(mut v, 1); l64(mut v, 0); l64(mut v, 64); l64(mut v, 0); l32(mut v, 0)
+    l16(mut v, 64); l16(mut v, 56); l16(mut v, 2); l16(mut v, 0); l16(mut v, 0); l16(mut v, 0)
+    lphdr(mut v, 1, 0, total)
+    lphdr(mut v, if with_interp { 3 } else { 4 }, at, room)
+    for b in std.bytes.of_str(interp).view_of() { v.push(b) }
+    lpad(mut v, total)
+    v
+}
+
+fn put_bytes(path: str, bytes: Vec<u8>, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_of(path))?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, 0, bytes.view_of())?
+    std.sys.set_file_mode(fd, mode)?
+}
+
+fn mode_bits(path: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode.to_u32() & 4095 }
+
+const FOREIGN: str = "/lib64/ld-linux-x86-64.so.2"
+const OURS: str = "/opt/decant/lib/ld.so"
+
+test "interp: programs with another interpreter are rewritten as new files, the store entry they were linked from is not changed, modes stay" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-interp")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let entry = "${root}/store/e/gcc/1.0"
+        let keg = "${root}/Cellar/gcc/1.0"
+        put_bytes("${entry}/bin/cc1", elf(FOREIGN, 28, 6000, true), 493)?
+        put_bytes("${entry}/bin/ours", elf(OURS, 28, 6000, true), 493)?
+        put_bytes("${entry}/lib/libx.so", elf(FOREIGN, 28, 6000, false), 420)?
+        put_bytes("${entry}/share/readme", std.bytes.of_str("#!/bin/sh\necho hi\n"), 420)?
+        put_bytes("${entry}/bin/data", std.bytes.of_str("tiny"), 493)?
+        std.sys.Fs.make_dir_all("${keg}/bin")?
+        std.sys.Fs.make_dir_all("${keg}/lib")?
+        std.sys.Fs.make_dir_all("${keg}/share")?
+        for rel in ["bin/cc1", "bin/ours", "bin/data", "lib/libx.so", "share/readme"] {
+            std.sys.Fs.link_os(std.path.OsPath.from_str("${entry}/${rel}"), std.path.OsPath.from_str("${keg}/${rel}"))?
+        }
+        std.sys.Fs.symlink("cc1", "${keg}/bin/cc")?
+        let n = point_interpreters(keg, OURS)?
+        assert n == 1
+        let now = std.sys.Fs.read("${keg}/bin/cc1")?
+        assert decant.core.interpreter_of(now.view_of()[0..4096]) == .Some((176, 28, OURS))
+        assert mode_bits("${keg}/bin/cc1")? == 493
+        // the store entry still has the build machine's loader, and the others were not touched (still linked)
+        let old = std.sys.Fs.read("${entry}/bin/cc1")?
+        assert decant.core.interpreter_of(old.view_of()[0..4096]) == .Some((176, 28, FOREIGN))
+        assert std.sys.Fs.stat("${keg}/bin/cc1")?.nlink == 1
+        assert std.sys.Fs.stat("${keg}/bin/ours")?.nlink == 2 && std.sys.Fs.stat("${keg}/lib/libx.so")?.nlink == 2
+        assert std.sys.Fs.stat("${keg}/share/readme")?.nlink == 2
+        assert !std.sys.Fs.exists("${keg}/bin/cc1.decant-interp.tmp")?
+        // a second run finds nothing to do
+        assert point_interpreters(keg, OURS)? == 0
+    }
+}
+
+test "interp: a loader that does not fit is named with its file and the keg is left as it was" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-interp")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put_bytes("${root}/k/bin/ok", elf(FOREIGN, 28, 6000, true), 493)?
+        put_bytes("${root}/k/sbin/long", elf(FOREIGN, 28, 6000, true), 493)?
+        let r: Result<u64, InterpError> = try { .Ok(point_interpreters("${root}/k", "/home/linuxbrew/.linuxbrew/lib/ld.so")?) } catch { e => .Err(e) }
+        assert match r { .Err(InterpError.TooLong { path, was }) => was == FOREIGN && (path == "bin/ok" || path == "sbin/long"), _ => false }
+        let still = std.sys.Fs.read("${root}/k/sbin/long")?
+        assert decant.core.interpreter_of(still.view_of()[0..4096]) == .Some((176, 28, FOREIGN))
+    }
+}

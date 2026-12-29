@@ -1,6 +1,6 @@
 # ADR-0009: Relocation is a Platform operation, scripts are never run
 
-Status: proposed. Revised 2026-12-28 after K4: see "What K4 found".
+Status: proposed. Revised 2026-12-28 after K4: see "What K4 found". Amended 2026-12-29 by [ADR-0015](0015-old-hosts-glibc-and-gcc.md): `<prefix>/lib/ld.so` points at the glibc formula's loader when that formula is installed (an old host), not always at the machine's.
 
 ## Context
 

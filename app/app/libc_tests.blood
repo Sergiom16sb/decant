@@ -1,0 +1,188 @@
+namespace decant.app
+
+// docs/adr/0015: an install on a machine older than the bottles, and the link to the loader that follows the glibc formula.
+
+const HOST_LOADER: str = "/lib64/ld-linux-x86-64.so.2"
+
+/// A tarball whose files are given as bytes (an ELF program has bytes that are not text).
+struct BEnt { h: tar.Header, data: Vec<u8> }
+
+fn bfile(path: str, data: Vec<u8>) -> BEnt { BEnt { h: tar.Header { mode: 493, ..tar.Header.file(path, data.len()) }, data: data.clone() } }
+fn bdir(path: str) -> BEnt { BEnt { h: tar.Header.dir(path), data: [] } }
+
+fn btarball(es: Vec<BEnt>) -> Vec<u8> fails { tar.Error } {
+    let w = tar.Writer.with_options(tar.Options.raw())
+    let out: Vec<u8> = []
+    for e in es { w.write_entry(e.h, e.data.view_of(), mut out)? }
+    w.finish(mut out)?
+    out
+}
+
+const FOREIGN_LOADER: str = "/lib64/ld-linux-x86-64.so.2"
+
+/// A bottle with `bin/ld.so` and a program with its own interpreter, as glibc's `localedef` has: enough of a glibc keg for
+/// `<prefix>/opt/glibc/bin/ld.so` to exist.
+fn glibc_bottle() -> Vec<u8> fails { tar.Error } {
+    std.compress.gzip.compress(btarball([bdir("glibc"), bdir("glibc/2.39"), bdir("glibc/2.39/bin"), bfile("glibc/2.39/bin/ld.so", std.bytes.of_str("loader of glibc")), bfile("glibc/2.39/bin/localedef", small_elf(FOREIGN_LOADER, ""))])?.view_of())
+}
+
+/// A bottle of `name` whose program `bin/<name>` names `interp`.
+fn program_bottle(name: str, version: str, interp: str) -> Vec<u8> fails { tar.Error } {
+    std.compress.gzip.compress(btarball([bdir(name), bdir("${name}/${version}"), bdir("${name}/${version}/bin"), bfile("${name}/${version}/bin/${name}", small_elf(interp, ""))])?.view_of())
+}
+
+fn program_shop(interp: str) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    let t = program_bottle("tool", "1.0", interp)?
+    let tp = Pub { json: ("tool", formula_text("tool", "1.0", [], sha_hex(t), ":any_skip_relocation")), blob: (sha_hex(t), t) }
+    let g = glibc_bottle()?
+    let gp = Pub { json: ("glibc", formula_text("glibc", "2.39", [], sha_hex(g), ":any_skip_relocation")), blob: (sha_hex(g), g) }
+    registry_of([gp, published("gcc", "13.0", [], "G")?, tp])
+}
+
+fn interpreter_at(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read("${PREFIX}/${rel}")?
+    match decant.core.interpreter_of(bytes.view_of()) { .Some(i) => i.2, .None => "no interpreter" }
+}
+
+fn old_host() -> decant.core.Host fails { decant.core.PrefixError } { host()?.with_libc(decant.core.LibcNeeds { glibc: true, gcc: true }) }
+
+/// tool, and the two formulae an old machine adds to it.
+fn old_shop() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    let g = glibc_bottle()?
+    let sha = sha_hex(g)
+    let gp = Pub { json: ("glibc", formula_text("glibc", "2.39", [], sha, ":any_skip_relocation")), blob: (sha, g) }
+    registry_of([gp, published("gcc", "13.0", [], "G")?, published("tool", "1.0", [], "T")?])
+}
+
+fn link_of(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read_link("${PREFIX}/${rel}")? }
+
+test "libc: on an old machine glibc and gcc come first and the loader link follows glibc; the keg records them as dependencies" {
+    let w = old_shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let oh = old_host()?
+        let r = install_formulae(PREFIX, oh.clone(), roots(["tool"])?, true)?
+        assert r.installed == ["glibc 2.39", "gcc 13.0", "tool 1.0"]
+        assert r.keg_only == ["glibc"] || r.keg_only.len() == 0
+        assert link_of("lib/ld.so")? == "${PREFIX}/opt/glibc/bin/ld.so"
+        // tool needs glibc now, whatever its own list says
+        let gl = roots(["glibc"])?
+        let refused: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, oh, gl, false)?) } catch { e => .Err(e) }
+        assert match refused { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
+        assert link_of("lib/ld.so")? == "${PREFIX}/opt/glibc/bin/ld.so"
+    }
+}
+
+test "libc: the same install on a machine that is not old asks for neither" {
+    let w = old_shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let r = install_formulae(PREFIX, host()?, roots(["tool"])?, true)?
+        assert r.installed == ["tool 1.0"]
+        assert RegProbe.asked() == ["formula tool", "blob ${sha_hex(bottle_bytes("tool", "1.0", "T")?)}"]
+        assert link_of("lib/ld.so")? == HOST_LOADER
+    }
+}
+
+test "libc: when glibc goes the link goes back to the machine's loader, and a link that is neither is left alone" {
+    let w = old_shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let oh = old_host()?
+        let _ = install_formulae(PREFIX, oh.clone(), roots(["tool"])?, true)?
+        let gone = uninstall_formulae(PREFIX, oh.clone(), roots(["tool"])?, false)?
+        assert gone == ["tool 1.0"]
+        let _ = uninstall_formulae(PREFIX, oh.clone(), roots(["gcc"])?, false)?
+        let g = uninstall_formulae(PREFIX, oh.clone(), roots(["glibc"])?, false)?
+        assert g == ["glibc 2.39"]
+        assert link_of("lib/ld.so")? == HOST_LOADER
+        // someone else's link is a refusal, not something to overwrite
+        std.sys.Fs.remove("${PREFIX}/lib/ld.so")?
+        std.sys.Fs.symlink("/opt/mine/ld.so", "${PREFIX}/lib/ld.so")?
+        let again = roots(["tool"])?
+        let r: Result<InstallReport, UseError> = try { .Ok(install_formulae(PREFIX, oh, again, true)?) } catch { e => .Err(e) }
+        assert match r { .Err(UseError.Loader { why: LoaderError.Conflict { .. } }) => true, _ => false }
+        assert link_of("lib/ld.so")? == "/opt/mine/ld.so"
+    }
+}
+
+test "libc: a failure of the runtime setup is a line of the report and the keg stays installed" {
+    let w = old_shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePostRuntime(), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let r = install_formulae(PREFIX, host()?, roots(["tool"])?, true)?
+        assert r.installed == ["tool 1.0"]
+        assert r.post.failed == ["the runtime of the prefix: ldconfig is broken"]
+        assert r.post.notes == ["note of the runtime"]
+    }
+}
+
+test "libc: wanted_loader picks the glibc loader only when it is there" {
+    provide { std.sys.MemFs } {
+        assert wanted_loader("/p", HOST_LOADER)? == HOST_LOADER
+        std.sys.Fs.make_dir_all("/p/opt/glibc/bin")?
+        std.sys.Fs.write("/p/opt/glibc/bin/ld.so", std.bytes.of_str("x"))?
+        assert wanted_loader("/p", HOST_LOADER)? == "/p/opt/glibc/bin/ld.so"
+    }
+}
+
+test "libc: on an old machine the programs that name another interpreter are pointed at the loader of the prefix, glibc's own are not" {
+    let w = program_shop(FOREIGN_LOADER)?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let r = install_formulae(PREFIX, old_host()?, roots(["tool"])?, true)?
+        assert r.post.failed.len() == 0
+        assert interpreter_at("Cellar/tool/1.0/bin/tool")? == "${PREFIX}/lib/ld.so"
+        assert interpreter_at("bin/tool")? == "${PREFIX}/lib/ld.so"
+        assert interpreter_at("Cellar/glibc/2.39/bin/localedef")? == FOREIGN_LOADER
+        assert r.post.notes == ["tool: 1 programs now start through the loader of the prefix"]
+        assert r.post.failed.len() == 0
+    }
+}
+
+test "libc: on a machine that is not old nothing is rewritten" {
+    let w = program_shop(FOREIGN_LOADER)?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let r = install_formulae(PREFIX, host()?, roots(["tool"])?, true)?
+        assert interpreter_at("Cellar/tool/1.0/bin/tool")? == FOREIGN_LOADER
+        assert r.post.notes.len() == 0
+    }
+}
+
+test "libc: an interpreter that cannot hold the loader of the prefix is a line of the report that names the file, and the keg stays" {
+    let w = program_shop("/lib/ld.so")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let r = install_formulae(PREFIX, old_host()?, roots(["tool"])?, true)?
+        assert r.installed == ["glibc 2.39", "gcc 13.0", "tool 1.0"]
+        assert r.post.failed.len() == 1 && r.post.failed[0].contains("bin/tool") && r.post.failed[0].contains("shorter prefix")
+        assert interpreter_at("Cellar/tool/1.0/bin/tool")? == "/lib/ld.so"
+    }
+}
+
+fn program_shop_at(version: str) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    let t = program_bottle("tool", version, FOREIGN_LOADER)?
+    let tp = Pub { json: ("tool", formula_text("tool", version, [], sha_hex(t), ":any_skip_relocation")), blob: (sha_hex(t), t) }
+    let g = glibc_bottle()?
+    let gp = Pub { json: ("glibc", formula_text("glibc", "2.39", [], sha_hex(g), ":any_skip_relocation")), blob: (sha_hex(g), g) }
+    registry_of([gp, published("gcc", "13.0", [], "G")?, tp])
+}
+
+test "libc: an upgrade on an old machine points the new keg at the loader of the prefix before it is switched to, and sets up the runtime" {
+    let first = program_shop_at("1.0")?
+    let next = program_shop_at("1.1")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakePost(""), FakeRegistry(first.0.clone(), first.1.clone()) } {
+            fake_loader()?
+            let _ = install_formulae(PREFIX, old_host()?, roots(["tool"])?, true)?
+        }
+        provide { FakePostRuntime(), FakeRegistry(next.0.clone(), next.1.clone()) } {
+            let up = upgrade_formulae(PREFIX, old_host()?, [], true)?
+            assert up.0 == ["tool 1.0 -> 1.1"]
+            assert interpreter_at("Cellar/tool/1.1/bin/tool")? == "${PREFIX}/lib/ld.so"
+            assert interpreter_at("bin/tool")? == "${PREFIX}/lib/ld.so"
+            assert up.1.failed == ["the runtime of the prefix: ldconfig is broken"]
+        }
+    }
+}

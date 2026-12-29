@@ -18,4 +18,17 @@ pub layer PostLive(move user: str, move passthrough: Vec<(str, str)>, move arch:
         } }
         decant.core.PostOutcome.ok(rep.ran, rep.skipped, rep.notes)
     }
+    fn runtime(prefix: str) -> decant.core.PostOutcome {
+        let work = "${prefix}/tmp/post-runtime"
+        let env = decant.core.StepEnv {
+            prefix: prefix.clone(), name: "runtime", version: "", user: decant.core.plain_user(user), arch: arch.clone(),
+            macos, macos_version: macos_version.clone(), home: "${work}/home", temp: work.clone(),
+        }
+        let c = context(env, passthrough) catch { e => { return decant.core.PostOutcome.failed(e.text()) } }
+        let notes: Vec<str> = []
+        let result = try { setup_preferred_gcc_libs(c, mut notes)?; decant.core.PostOutcome.ok(1, 0, notes) } catch { e => decant.core.PostOutcome { ran: 0, skipped: 0, notes: notes.clone(), failure: .Some(e.text()) } }
+        // the work directory only holds the home of ldconfig
+        try { remove_path(c, work, true)? } catch { e => { let _ = dbg("could not remove the work directory of the runtime setup") } }
+        result
+    }
 }

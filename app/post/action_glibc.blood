@@ -42,6 +42,9 @@ pub fn configure_glibc_runtime(c: Ctx, name: str, mut notes: Vec<str>) needs { s
     }
     notes.push("Installing locale data for ${std.text.join(locales, " ")}")
     let localedef = "${keg}/bin/localedef"
+    // The directory of the locale sources is a path the compiler put in the program as pieces, not as one string, which
+    // the relocation cannot find; on any prefix but the default `-i C` would look in the build directory. `I18NPATH` is searched first.
+    let i18n: Vec<(str, str)> = [("I18NPATH", "${keg}/share/i18n")]
     for loc in locales {
         let whole = loc.clone()
         let locale = loc.clone()
@@ -54,9 +57,9 @@ pub fn configure_glibc_runtime(c: Ctx, name: str, mut notes: Vec<str>) needs { s
         }
         if std.text.trim(charmap).len() > 0 {
             if charmap == "utf8" { charmap = "UTF-8" }
-            let _ = tc_output(c, name, localedef, ["-i", lang, "-f", charmap, whole], false, mut notes)?
+            let _ = tc_output_env(c, name, localedef, ["-i", lang, "-f", charmap, whole], false, i18n, mut notes)?
         } else {
-            let _ = tc_output(c, name, localedef, ["-i", lang, whole], false, mut notes)?
+            let _ = tc_output_env(c, name, localedef, ["-i", lang, whole], false, i18n, mut notes)?
         }
     }
     let links: Vec<(str, str)> = [("/etc/localtime", "${c.env.prefix}/etc/localtime"), ("/usr/share/zoneinfo", "${keg}/share/zoneinfo")]

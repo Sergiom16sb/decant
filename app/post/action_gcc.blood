@@ -6,7 +6,12 @@ namespace decant.post
 /// Run `program` and return its standard output. A program of the prefix, or one of the system tools when `system`;
 /// what it said on standard error is shown (Homebrew's `run_command_output` prints it).
 pub fn tc_output(c: Ctx, name: str, program: str, args: Vec<str>, system: bool, mut notes: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { PostError } {
-    let ran = if system { run_system(c, program, args, c.env.prefix)? } else { run_in_prefix(c, program, args, c.env.prefix, [], .None)? }
+    tc_output_env(c, name, program, args, system, [], mut notes)?
+}
+
+/// `tc_output` with variables the program is started with besides the usual ones.
+pub fn tc_output_env(c: Ctx, name: str, program: str, args: Vec<str>, system: bool, extra: Vec<(str, str)>, mut notes: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+    let ran = if system { run_system(c, program, args, c.env.prefix)? } else { run_in_prefix(c, program, args, c.env.prefix, extra, .None)? }
     for l in ran.shown(name, Echo.Stderr) { notes.push(l.clone()) }
     if !ran.ok { fail ran.failure(decant.core.printable(program)) }
     ran.stdout.clone()

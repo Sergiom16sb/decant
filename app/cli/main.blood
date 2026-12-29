@@ -79,9 +79,9 @@ priv fn timing_line(p: decant.app.Phases) -> str {
     "time: plan ${p.plan / 1_000_000} ms, fetch ${p.fetch / 1_000_000} ms (download ${p.download / 1_000_000}, verify ${p.verify / 1_000_000}, extract ${p.extract / 1_000_000} added up), keg ${p.keg / 1_000_000} ms"
 }
 
-priv fn do_uninstall(prefix: str, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn do_uninstall(prefix: str, host: decant.core.Host, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
-    let gone = try { decant.app.uninstall_formulae(prefix, names, force)? } catch { e => { return code_of(e) } }
+    let gone = try { decant.app.uninstall_formulae(prefix, host, names, force)? } catch { e => { return code_of(e) } }
     for g in gone { out("removed ${g}") }
     0
 }
@@ -130,7 +130,7 @@ priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 
 /// What a command needs that comes from the machine: the prefix and the host. Looked up on the main thread
 /// (`std.sys.Env` cannot be reached from a worker task).
-priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: PostInfo }
+priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: PostInfo, force_libc: bool, force_compiler: bool }
 
 /// What the post-install runner needs from the machine, read on the main thread: who the user is, the environment variables a
 /// program may inherit, the CPU name Homebrew uses, and the macOS release.
@@ -167,11 +167,44 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let made = found.0
     let host = match made { .Some(h) => h, .None => { err("no bottles for this machine"); return .Err(2) } }
     let root = host.prefix.path()
-    .Ok(Resolved { cmd: p.cmd.clone(), root, host, post: post_info(arch, found.1) })
+    let force_libc = std.sys.Env.var("DECANT_FORCE_LIBC_FORMULA").is_some()
+    let force_compiler = std.sys.Env.var("DECANT_FORCE_COMPILER_FORMULA").is_some()
+    .Ok(Resolved { cmd: p.cmd.clone(), root, host, post: post_info(arch, found.1), force_libc, force_compiler })
+}
+
+/// `5` or `6.0.33`, or `unknown`.
+priv fn dotted(v: Option<Vec<u64>>) -> str {
+    match v {
+        .None => "unknown",
+        .Some(parts) => {
+            let out: Vec<str> = []
+            for n in parts { out.push("${n}") }
+            std.text.join(out, ".")
+        },
+    }
+}
+
+/// The commands that plan an install. They need to know whether this machine is older than the bottles (docs/adr/0015).
+priv fn plans_installs(cmd: Cmd) -> bool {
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, _ => false }
+}
+
+/// The host, with what an old Linux needs besides the bottles: asked of the machine's loader, and said when it is something.
+priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    if r.post.macos || !plans_installs(r.cmd) { return r.host.clone() }
+    let loader = match r.host.loader() { .Some(l) => l, .None => { return r.host.clone() } }
+    let facts = decant.post.probe_libc(loader)
+    let forced = decant.core.LibcNeeds { glibc: r.force_libc, gcc: r.force_compiler }
+    let needs = decant.core.needs_for(facts.glibc, facts.libstdcxx).union(forced)
+    if needs.glibc || needs.gcc {
+        err("this machine has glibc ${dotted(facts.glibc)} and libstdc++ ${dotted(facts.libstdcxx)}; Homebrew's bottles need glibc ${decant.core.GLIBC_BUILT_WITH[0]}.${decant.core.GLIBC_BUILT_WITH[1]} and libstdc++ 6.0.33, so ${if needs.glibc { "glibc and gcc" } else { "gcc" }} are installed as dependencies of everything (docs/adr/0015)")
+    }
+    r.host.with_libc(needs)
 }
 
 priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
-    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive(r.post.user.clone(), r.post.passthrough.clone(), r.post.arch.clone(), r.post.macos, r.post.macos_version.clone()) } { dispatch(r.cmd, r.root, r.host) }
+    let host = libc_host(r)
+    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive(r.post.user.clone(), r.post.passthrough.clone(), r.post.arch.clone(), r.post.macos, r.post.macos_version.clone()) } { dispatch(r.cmd, r.root, host) }
 }
 
 priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.core.Registry, std.tasks.Tasks } {
@@ -183,7 +216,7 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
 priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     match cmd {
         .Install { names, dry_run, post } => do_install(root, host, names, dry_run, post),
-        .Uninstall { names, force } => do_uninstall(root, names, force),
+        .Uninstall { names, force } => do_uninstall(root, host, names, force),
         .Upgrade { names, post } => do_upgrade(root, host, names, post),
         .Postinstall { names } => do_postinstall(root, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),

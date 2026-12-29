@@ -153,6 +153,32 @@ fn prepare_loader(prefix: str, host: decant.core.Host) needs { std.sys.Fs } fail
     }
 }
 
+/// What Homebrew does after every keg on Linux: the loader link follows the glibc formula (it may just have been installed),
+/// and the programs are pointed at the runtime of the gcc formula (docs/adr/0015). A failure is a line of the report: the keg stays.
+fn link_runtime(prefix: str, host: decant.core.Host, mut lines: PostLines) needs { decant.core.PostRunner, std.sys.Fs } fails { UseError } {
+    if host.built_for != decant.core.BUILT_FOR_LINUX { return }
+    prepare_loader(prefix, host)?
+    let o = decant.core.PostRunner.runtime(prefix)
+    for n in o.notes { lines.notes.push(n.clone()) }
+    match o.failure { .Some(why) => { lines.failed.push("the runtime of the prefix: ${why}") }, .None => {} }
+}
+
+/// On a machine that needs the glibc formula, the programs of a keg that name another interpreter than `<prefix>/lib/ld.so`
+/// (gcc's, built on the bottle machine against its own) are pointed at it, as Homebrew does when it pours them. The keg
+/// of glibc itself is left alone: patching its loader breaks it. A failure is a line of the report: the keg stays.
+fn own_interpreters(prefix: str, host: decant.core.Host, f: decant.core.Formula, mut lines: PostLines) needs { std.sys.Fs } {
+    if !host.libc.glibc || host.built_for != decant.core.BUILT_FOR_LINUX { return }
+    let name = f.name.token()
+    if name == "glibc" || name.starts_with("glibc@") { return }
+    let keg = decant.store.keg_dir(prefix, f.name, f.version)
+    let n = decant.store.point_interpreters(keg, loader_link(prefix)) catch {
+        decant.store.InterpError.Io { what } => { lines.failed.push("${name}: could not point its programs at the loader of the prefix (${what})"); return },
+        decant.store.InterpError.TooLong { path, was } => { lines.failed.push("${name}: ${decant.core.printable(path)} names the loader ${decant.core.printable(was)}, and the loader of this prefix does not fit there: use a shorter prefix"); return },
+        decant.store.InterpError.TooLarge { path } => { lines.failed.push("${name}: ${decant.core.printable(path)} is too large to point at the loader of the prefix"); return },
+    }
+    if n > 0 { lines.notes.push("${name}: ${n} programs now start through the loader of the prefix") }
+}
+
 fn already_of(names: Vec<decant.core.ValidName>, installed: Set<str>) -> Vec<str> {
     let out: Vec<str> = []
     for n in names { if installed.contains(n.token()) { out.push(n.token()) } }
@@ -226,20 +252,22 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     report.phases.extract = report.phases.extract + got.phases.extract
     let k0 = std.sys.Clock.now()
     let reason = if contains_name(names, s.formula.name) { decant.core.Reason.Direct } else { decant.core.Reason.Dependency }
-    let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+    let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     report.installed.push("${name} ${s.formula.version.raw()}")
+    own_interpreters(prefix, host, s.formula, mut report.post)
     etc_var(prefix, s.formula)?
+    link_runtime(prefix, host, mut report.post)?
     post_for(mut db, prefix, s.formula, post, mut report.post)
     if s.formula.keg_only { report.keg_only.push(name.clone()) }
     report.phases.keg = report.phases.keg + (std.sys.Clock.now() - k0)
 }
 
 /// Remove every installed version of each name.
-pub fn uninstall_formulae(prefix: str, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(uninstall_in(mut db, prefix, names, force)?) } catch { e => .Err(e) })?
+pub fn uninstall_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(uninstall_in(mut db, prefix, host, names, force)?) } catch { e => .Err(e) })?
 }
 
-fn uninstall_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+fn uninstall_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
     let removed: Vec<str> = []
     for n in names {
         let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
@@ -248,6 +276,8 @@ fn uninstall_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.Val
             uninstall_keg(mut db, prefix, k, force) catch { e => { fail UseError.Install { name: n.token(), why: e } } }
             removed.push("${n.token()} ${k.version.raw()}")
         }
+        // the loader link follows the glibc formula: without it the link goes back to the machine's loader, and does not dangle
+        if n.token() == "glibc" && host.built_for == decant.core.BUILT_FOR_LINUX { prepare_loader(prefix, host)? }
     }
     removed
 }
@@ -305,12 +335,15 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
     let spent = Phases.zero()
     let digest = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
     if s.formula.name == n {
-        let _ = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let _ = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        own_interpreters(prefix, host, s.formula, mut lines)
         switch_to(mut db, prefix, host.built_for, s.formula.name, s.formula.version) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     } else {
-        let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.keg_only, s.formula.deps_for(host), now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        own_interpreters(prefix, host, s.formula, mut lines)
     }
     etc_var(prefix, s.formula)?
+    link_runtime(prefix, host, mut lines)?
     post_for(mut db, prefix, s.formula, post, mut lines)
 }
 

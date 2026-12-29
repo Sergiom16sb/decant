@@ -1,0 +1,68 @@
+namespace decant.store
+
+// The programs of a keg whose interpreter is not ours (docs/adr/0015). Homebrew builds `gcc`, and the formulae that are in
+// its way (`zstd`, `make`), against the build machine's own loader, so their `PT_INTERP` is `/lib64/ld-linux-x86-64.so.2` and
+// not the `@@HOMEBREW_PREFIX@@/lib/ld.so` that relocation fills. On a machine whose glibc is older than the bottles' that
+// loader cannot run them. Homebrew's `change_rpath!` writes `<prefix>/lib/ld.so` as the interpreter of every program it pours
+// when that link exists; this does the same for the hosts that need it, after the keg is built.
+//
+// A file of a keg is a hard link to the store entry: it is replaced by a new file renamed over it, never written in place.
+
+@derive(Eq, Show)
+pub enum InterpError {
+    Io { what: str },
+    /// The program's interpreter string has no room for `loader`; `path` is relative to the keg.
+    TooLong { path: str, was: str },
+    TooLarge { path: str },
+}
+
+fn io_of(e: std.sys.IoError) -> InterpError { InterpError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } }
+
+/// How much of a file is read to find out whether it is an ELF program and what its interpreter is.
+const HEAD_BYTES: u64 = 4096
+
+/// One regular file: nothing unless it is an ELF program with another interpreter than `loader`.
+fn point_one(path: str, rel: str, loader: str, mut changed: u64) needs { std.sys.Fs } fails { InterpError } {
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch { e => { fail io_of(e) } }
+    let buf = std.bytes.Bytes.with_capacity(HEAD_BYTES)
+    let n = try { std.sys.Fs.read_at(fd, 0, HEAD_BYTES, mut buf)? } catch { e => { std.sys.Fs.close_quiet(move fd); fail io_of(e) } }
+    std.sys.Fs.close_quiet(move fd)
+    if n < 64 { return }
+    let info = match decant.core.interpreter_of(buf.view_of()) { .Some(i) => i, .None => { return } }
+    if info.2 == loader || info.2.len() == 0 { return }
+    if loader.len() + 1 > info.1 { fail InterpError.TooLong { path: rel.clone(), was: info.2.clone() } }
+    let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_of(e) } }
+    if st.len > decant.core.MAX_RELOCATE_BYTES { fail InterpError.TooLarge { path: rel.clone() } }
+    let data = try { std.sys.Fs.read(path)? } catch { e => { fail io_of(e) } }
+    decant.core.set_interpreter(mut data, loader) catch { _ => { fail InterpError.TooLong { path: rel.clone(), was: info.2.clone() } } }
+    // the mode of the file it replaces (the process's umask may take group and other write bits off, as for any new file)
+    let mode: u32 = st.mode.to_u32() & 4095
+    let tmp = "${path}.decant-interp.tmp"
+    try {
+        if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove(tmp)? }
+        let out = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), std.sys.OpenHow.CreateNew, mode)?
+        defer std.sys.Fs.close_quiet(move out)
+        let _ = std.sys.Fs.write_at(out, 0, data.view_of())?
+        std.sys.Fs.rename(tmp, path)?
+    } catch { e => { fail io_of(e) } }
+    changed = changed + 1
+}
+
+fn point_tree(dir: str, rel: str, loader: str, mut changed: u64) needs { std.sys.Fs } fails { InterpError } {
+    for e in try { std.sys.Fs.list(dir)? } catch { x => { fail io_of(x) } } {
+        let here = if rel.len() == 0 { e.name.clone() } else { "${rel}/${e.name}" }
+        let path = "${dir}/${e.name}"
+        match e.kind {
+            std.sys.FileKind.Dir => { point_tree(path, here, loader, mut changed)? },
+            std.sys.FileKind.File => { point_one(path, here, loader, mut changed)? },
+            _ => {},
+        }
+    }
+}
+
+/// Point every ELF program of `keg` at `loader` as its interpreter. Returns how many files were rewritten.
+pub fn point_interpreters(keg: str, loader: str) -> u64 needs { std.sys.Fs } fails { InterpError } {
+    let changed: u64 = 0
+    point_tree(keg, "", loader, mut changed)?
+    changed
+}
