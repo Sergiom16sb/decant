@@ -1,0 +1,75 @@
+namespace decant.core
+
+// `uses_from_macos` (docs/adr/0016): dependencies that Linux needs as formulae and macOS has, until a release.
+
+/// The hello record with `uses_from_macos` and its bounds added.
+fn with_uses(list: str, bounds: str) -> str {
+    HELLO.replace("\"build_dependencies\":[\"x\"]", "\"build_dependencies\":[\"x\"],\"uses_from_macos\":${list},\"uses_from_macos_bounds\":${bounds}")
+}
+
+fn mac(major: u64) -> Host fails { PrefixError } {
+    match macos_host(std.os.CpuArch.Aarch64, major, pf("/opt/homebrew")?) { .Some(h) => h, .None => { fail PrefixError.Root } }
+}
+
+fn deps_names(f: Formula, h: Host) -> Vec<str> { names(f.deps_for(h)) }
+
+test "sysdeps: strings, objects with one tag or several, tests dropped, build kept apart, aliases resolved, bounds lined up" {
+    let f = decode(with_uses("[\"krb5\",{\"perl\":\"build\"},{\"ncurses\":\"test\"},{\"jq\":[\"build\",\"test\"]},{\"expat\":\"no_linkage\"},\"python\",{\"openssl\":\"build\"}]", "[{},{\"since\":\"sequoia\"},{},{},{\"since\":\"tahoe\"},{\"since\":\"nonsense\"},{}]"))?
+    assert f.system_deps.len() == 6
+    assert f.system_deps[0] == SystemDep { name: nm("krb5")?, since: .None, build: false }
+    assert f.system_deps[1] == SystemDep { name: nm("perl")?, since: .Some(15), build: true }
+    assert f.system_deps[2] == SystemDep { name: nm("jq")?, since: .None, build: true }
+    assert f.system_deps[3] == SystemDep { name: nm("expat")?, since: .Some(26), build: false }
+    assert f.system_deps[4] == SystemDep { name: nm("python@3.15")?, since: .None, build: false }
+    assert f.system_deps[5] == SystemDep { name: nm("openssl@4")?, since: .None, build: true }
+}
+
+test "sysdeps: on Linux the runtime entries are dependencies, after the formula's own, once each, and the variation does not hide them" {
+    let f = decode(with_uses("[\"krb5\",\"zlib-ng-compat\",{\"perl\":\"build\"}]", "[{},{},{}]"))?
+    // hello has no dependencies; a variation replaces them on this platform
+    assert deps_names(f.clone(), text_host()?) == ["krb5", "zlib-ng-compat"]
+    let g = decode(with_uses("[\"krb5\"]", "[{}]").replace("\"dependencies\":[]", "\"dependencies\":[\"a\",\"krb5\"]"))?
+    assert deps_names(g, text_host()?) == ["a", "krb5"]
+    let varied = decode(WGET.replace("\"dependencies\":[\"libidn2\"", "\"uses_from_macos\":[\"krb5\"],\"uses_from_macos_bounds\":[{}],\"dependencies\":[\"libidn2\""))?
+    let on_arm = deps_names(varied, host_of(["arm64_linux", "all"], "/tmp/dt", .TextOnly)?)
+    assert on_arm.len() > 1 && on_arm[on_arm.len() - 1] == "krb5"
+}
+
+test "sysdeps: on macOS only a release older than the one that ships the library needs the formula" {
+    let f = decode(with_uses("[\"a\",\"b\",\"c\",\"d\",\"e\"]", "[{},{\"since\":\"sonoma\"},{\"since\":\"sequoia\"},{\"since\":\"tahoe\"},{\"since\":\"ventura\"}]"))?
+    // no bound: macOS has it, always
+    assert deps_names(f.clone(), mac(15)?) == ["d"]
+    assert deps_names(f.clone(), mac(14)?) == ["c", "d"]
+    assert deps_names(f.clone(), mac(13)?) == ["b", "c", "d"]
+    assert deps_names(f.clone(), mac(12)?) == ["b", "c", "d", "e"]
+    assert deps_names(f.clone(), mac(26)?).len() == 0
+}
+
+test "sysdeps: a record without the field, or with null, has none; a wrong shape is refused" {
+    assert decode(HELLO)?.system_deps.len() == 0
+    assert decode(with_uses("null", "null"))?.system_deps.len() == 0
+    assert match refusal(with_uses("3", "[]")) { FormulaError.WrongType { .. } => true, _ => false }
+    assert match refusal(with_uses("[{\"a\":\"build\",\"b\":\"build\"}]", "[{}]")) { FormulaError.BadValue { .. } => true, _ => false }
+    assert match refusal(with_uses("[\"../etc\"]", "[{}]")) { FormulaError.BadValue { .. } => true, _ => false }
+    assert match refusal(with_uses("[7]", "[{}]")) { FormulaError.WrongType { .. } => true, _ => false }
+    assert match refusal(with_uses("[{\"a\":7}]", "[{}]")) { FormulaError.WrongType { .. } => true, _ => false }
+}
+
+test "sysdeps: the names of the releases are the ones the host table has, and an unknown one means macOS ships it" {
+    assert macos_since("big_sur") == .Some(11)
+    assert macos_since("tahoe") == .Some(26)
+    assert macos_since("sequoia") == .Some(15)
+    assert macos_since("catalina") == .None
+    assert canonical_name("python") == "python@3.15" && canonical_name("openssl") == "openssl@4" && canonical_name("krb5") == "krb5"
+}
+
+test "sysdeps: the resolver installs them first on Linux and not on a Mac that has them" {
+    let curl = decode(with_uses("[\"krb5\"]", "[{}]"))?
+    let krb5 = fm("krb5", [], Cellar.AnySkipRelocation)?
+    let cat = catalog_of([Formula { name: nm("hello")?, ..curl }, krb5])
+    let roots: Vec<ValidName> = [nm("hello")?]
+    let linux = resolve(roots.clone(), cat.clone(), text_host()?, no_installed())
+    assert match linux { .Ok(o) => tokens_of(o) == ["krb5", "hello"], .Err(_) => false }
+    let on_mac = resolve(roots, cat, mac(15)?, no_installed())
+    assert match on_mac { .Ok(o) => tokens_of(o) == ["hello"], .Err(_) => false }
+}

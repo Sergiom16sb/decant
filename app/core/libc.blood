@@ -101,7 +101,7 @@ pub struct ImplicitTrees { glibc: Set<str>, gcc: Set<str> }
 
 pub fn ImplicitTrees.empty() -> ImplicitTrees { ImplicitTrees { glibc: Set.new(), gcc: Set.new() } }
 
-/// Everything `root` needs, directly or not, runtime and build, as far as `catalog` has it. Homebrew's
+/// Everything `root` needs, directly or not, runtime and build (`uses_from_macos` too), as far as `catalog` has it. Homebrew's
 /// `global_deps_for` counts the build dependencies too, so `make` (a build dependency of gcc) is in the tree.
 fn tree_of(root: str, catalog: Map<str, Formula>, host: Host) -> Set<str> {
     let out: Set<str> = Set.new()
@@ -113,13 +113,19 @@ fn tree_of(root: str, catalog: Map<str, Formula>, host: Host) -> Set<str> {
         at = at + 1
         match catalog.lookup(n) {
             .None => {},
-            .Some(f) => {
-                for d in f.deps_for(host) { if !out.contains(d.token()) { out.insert(d.token()); queue.push(d.token()) } }
-                for d in f.build_deps { if !out.contains(d.token()) { out.insert(d.token()); queue.push(d.token()) } }
-            },
+            .Some(f) => { add_children(f, host, mut out, mut queue) },
         }
     }
     out
+}
+
+/// What `f` needs, runtime or build, that the tree has not seen yet.
+fn add_children(f: Formula, host: Host, mut out: Set<str>, mut queue: Vec<str>) {
+    let all: Vec<str> = []
+    for d in f.deps_for(host) { all.push(d.token()) }
+    for d in f.build_deps { all.push(d.token()) }
+    for d in f.system_deps { if d.build { all.push(d.name.token()) } }
+    for t in all { if !out.contains(t.clone()) { out.insert(t.clone()); queue.push(t.clone()) } }
 }
 
 /// The trees for this catalog. The tree of gcc also holds glibc and glibc's tree: gcc depends on glibc.

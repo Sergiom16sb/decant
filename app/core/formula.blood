@@ -3,8 +3,8 @@ namespace decant.core
 // A formula as decant needs it, built from the public API JSON (formulae.brew.sh). Every field is
 // untrusted network input: it is decoded into validated types here and nowhere else, so nothing
 // downstream sees a raw string that can reach a path or a URL (docs/SECURITY.md S01, S02, S08).
-// Only what a bottle client needs is read; build dependencies, casks, `requirements` and
-// `uses_from_macos` are ignored on purpose (docs/adr/0002).
+// Only what a bottle client needs is read; casks and `requirements` are ignored on purpose (docs/adr/0002). Build
+// dependencies are read for the trees of docs/adr/0015 only, and `uses_from_macos` is dependencies on Linux (docs/adr/0016).
 
 pub const MAX_JSON_DEPTH: u64 = 32
 pub const MAX_DEPS: u64 = 256
@@ -28,6 +28,8 @@ pub struct Formula {
     deps: Vec<ValidName>,
     /// `build_dependencies`: not installed, but part of the tree that keeps `gcc` and `glibc` from depending on themselves (libc.blood).
     build_deps: Vec<ValidName>,
+    /// `uses_from_macos` (sysdeps.blood): on Linux, dependencies like the others.
+    system_deps: Vec<SystemDep>,
     linux_deps: Vec<(BottleTag, Vec<ValidName>)>,
     /// Keg-only on Linux: `keg_only` is true and the reason is not one that only holds on macOS.
     keg_only: bool,
@@ -165,9 +167,10 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let build_deps: Vec<ValidName> = match opt_field(root, "build_dependencies") { .Some(l) => names_of(l, "build_dependencies")?, .None => [] }
     let keg_only = opt_bool(root, "keg_only")? && !macos_only_reason(keg_only_reason(root))
     let post_install = decode_post_install(root)?
+    let system_deps = decode_system_deps(root)?
     let linux_deps = linux_variations(root)?
     let got = decode_files(root)?
-    .Ok(Formula { name, version, deps, build_deps, linux_deps, keg_only, post_install, image: got.0, files: got.1 })
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, post_install, image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),
@@ -208,8 +211,20 @@ fn linux_variations(root: std.json.Value) -> Result<Vec<(BottleTag, Vec<ValidNam
     .Ok(out)
 }
 
-/// The runtime dependencies for a host: the platform's variation when there is one.
+/// The runtime dependencies for a host: the platform's variation when there is one, and then the `uses_from_macos`
+/// entries the host needs (sysdeps.blood), each name once.
 pub fn Formula.deps_for(f: Formula, host: Host) -> Vec<ValidName> {
+    let out: Vec<ValidName> = base_deps(f, host)
+    for d in f.system_deps {
+        if !d.needed_on(host) { continue }
+        let seen = false
+        for x in out { if x == d.name { seen = true } }
+        if !seen { out.push(d.name.clone()) }
+    }
+    out
+}
+
+fn base_deps(f: Formula, host: Host) -> Vec<ValidName> {
     for t in host.tags {
         for v in f.linux_deps { if v.0 == t { return v.1.clone() } }
     }

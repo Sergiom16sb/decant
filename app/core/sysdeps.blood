@@ -1,0 +1,108 @@
+namespace decant.core
+
+// `uses_from_macos` (docs/adr/0016): dependencies that macOS provides and Linux does not. The API lists them apart
+// from `dependencies` (`Formula#dependencies_hash` drops them from every other list), so a client that reads
+// `dependencies` alone misses 1 412 of the 8 811 formulae's runtime dependencies on Linux: `curl` needs `krb5` and
+// `openldap`, `git` needs `curl` and `expat`. Homebrew counts them as ordinary dependencies on Linux (`UsesFromMacOSDependency#use_macos_install?`
+// is false there), and on macOS only when the release is older than the `since` bound of the entry.
+
+/// One entry of `uses_from_macos`. `build` entries are not installed; they only count for the trees of libc.blood.
+/// `since` is the macOS major version that ships the library: older macOS needs the formula.
+@derive(Eq, Show)
+pub struct SystemDep { name: ValidName, since: Option<u64>, build: bool }
+
+/// The names `uses_from_macos` gives that are aliases and not formulae, and what they stand for. The API does not
+/// serve aliases (`/api/formula/python.json` is a 404), only the bulk index lists them (`"aliases"`). Read on 2026-12-29:
+/// of 8 811 formulae, these two are the only names in `uses_from_macos` that are not formulae. `.github/aliases.sh` compares
+/// this table with the live index.
+pub const ALIASES: [(str, str); 2] = [("python", "python@3.15"), ("openssl", "openssl@4")]
+
+pub fn canonical_name(name: str) -> str {
+    for a in ALIASES { if a.0 == name { return a.1.clone() } }
+    name.clone()
+}
+
+/// The macOS major version a release name stands for. A name that is not one decant knows is `None`, as Homebrew's
+/// `MacOSVersion.from_symbol` failing counts as the oldest release: the library is taken to come with macOS.
+pub fn macos_since(name: str) -> Option<u64> {
+    for r in MAC_RELEASES { if r.1 == name { return .Some(r.0) } }
+    .None
+}
+
+/// The tags of an entry: `"build"`, or `["build", "test"]`, or nothing.
+fn tags_of(v: std.json.Value) -> Result<Vec<str>, FormulaError> {
+    let out: Vec<str> = []
+    match v.as_str() {
+        .Some(s) => { out.push(s); return .Ok(out) },
+        .None => {},
+    }
+    if !v.is_array() { return .Err(FormulaError.WrongType { field: "uses_from_macos" }) }
+    if v.len() > 8 { return .Err(FormulaError.TooMany { field: "uses_from_macos" }) }
+    for i in 0..v.len() {
+        let t = v.at(i) catch { e => { return .Err(FormulaError.BadValue { field: "uses_from_macos" }) } }
+        match t.as_str() { .Some(s) => { out.push(s) }, .None => { return .Err(FormulaError.WrongType { field: "uses_from_macos" }) } }
+    }
+    .Ok(out)
+}
+
+/// A string entry (`"krb5"`) or a one-key object (`{"perl": "build"}`): the name and the tags.
+fn entry_of(item: std.json.Value) -> Result<(str, Vec<str>), FormulaError> {
+    match item.as_str() {
+        .Some(s) => { let none: Vec<str> = []; return .Ok((s, none)) },
+        .None => {},
+    }
+    match item {
+        std.json.Value.Object { keys, values } => {
+            if keys.len() != 1 { return .Err(FormulaError.BadValue { field: "uses_from_macos" }) }
+            .Ok((keys[0].clone(), tags_of(values[0].clone())?))
+        },
+        _ => .Err(FormulaError.WrongType { field: "uses_from_macos" }),
+    }
+}
+
+fn has_tag(tags: Vec<str>, t: str) -> bool {
+    for x in tags { if x == t { return true } }
+    false
+}
+
+/// The `since` of the bound at `i`, if there is one and it names a release decant knows.
+fn since_at(bounds: std.json.Value, i: u64) -> Result<Option<u64>, FormulaError> {
+    if !bounds.is_array() || i >= bounds.len() { return .Ok(.None) }
+    let b = bounds.at(i) catch { e => { return .Err(FormulaError.BadValue { field: "uses_from_macos_bounds" }) } }
+    if !b.is_object() { return .Ok(.None) }
+    let s = b.get("since") catch { std.NotFound { .. } => { return .Ok(.None) } }
+    match s.as_str() { .Some(n) => .Ok(macos_since(n)), .None => .Ok(.None) }
+}
+
+/// The entry at `i` of the list: `None` for one that is only for tests.
+fn system_dep_at(list: std.json.Value, bounds: std.json.Value, i: u64) -> Result<Option<SystemDep>, FormulaError> {
+    let item = list.at(i) catch { e => { return .Err(FormulaError.BadValue { field: "uses_from_macos" }) } }
+    let e = entry_of(item)?
+    let build = has_tag(e.1, "build")
+    if has_tag(e.1, "test") && !build { return .Ok(.None) }
+    let name = match ValidName.parse(canonical_name(e.0)) { .Ok(n) => n, .Err(_) => { return .Err(FormulaError.BadValue { field: "uses_from_macos" }) } }
+    .Ok(.Some(SystemDep { name, since: since_at(bounds, i)?, build }))
+}
+
+/// `uses_from_macos` of a formula record, with its bounds. Entries only for tests are dropped; a name that is an alias
+/// is replaced by the formula it stands for.
+pub fn decode_system_deps(root: std.json.Value) -> Result<Vec<SystemDep>, FormulaError> {
+    let out: Vec<SystemDep> = []
+    let list = match opt_field(root, "uses_from_macos") { .Some(l) => l, .None => { return .Ok(out) } }
+    if list.is_null() { return .Ok(out) }
+    if !list.is_array() { return .Err(FormulaError.WrongType { field: "uses_from_macos" }) }
+    if list.len() > MAX_DEPS { return .Err(FormulaError.TooMany { field: "uses_from_macos" }) }
+    let bounds = match opt_field(root, "uses_from_macos_bounds") { .Some(b) => b, .None => list.clone() }
+    for i in 0..list.len() {
+        match system_dep_at(list, bounds, i)? { .Some(d) => { out.push(d) }, .None => {} }
+    }
+    .Ok(out)
+}
+
+/// Whether the host needs the formula of this entry itself: always on Linux; on macOS only a release older than the one
+/// that ships the library (`host.macos` is the release's major version, 0 on Linux).
+pub fn SystemDep.needed_on(d: SystemDep, host: Host) -> bool {
+    if d.build { return false }
+    if host.built_for == BUILT_FOR_LINUX { return true }
+    match d.since { .Some(s) => host.macos < s, .None => false }
+}

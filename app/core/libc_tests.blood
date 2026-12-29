@@ -12,10 +12,11 @@ fn toolchain() -> Vec<Formula> fails { NameError, VersionError, TagError, Digest
     [
         fm("glibc", ["linux-headers@6.8"], Cellar.AnySkipRelocation)?,
         fm("linux-headers@6.8", [], Cellar.AnySkipRelocation)?,
-        Formula { name: gcc.name.clone(), version: gcc.version.clone(), deps: gcc.deps.clone(), build_deps: [nm("make")?], linux_deps: [], keg_only: false, post_install: PostInstall.Nothing, image: gcc.image.clone(), files: gcc.files.clone() },
+        Formula { name: gcc.name.clone(), version: gcc.version.clone(), deps: gcc.deps.clone(), build_deps: [nm("make")?], system_deps: [SystemDep { name: nm("flex")?, since: .None, build: true }], linux_deps: [], keg_only: false, post_install: PostInstall.Nothing, image: gcc.image.clone(), files: gcc.files.clone() },
         fm("gmp", [], Cellar.AnySkipRelocation)?,
         fm("zstd", [], Cellar.AnySkipRelocation)?,
         fm("make", [], Cellar.AnySkipRelocation)?,
+        fm("flex", [], Cellar.AnySkipRelocation)?,
     ]
 }
 
@@ -100,6 +101,8 @@ test "libc: on an old host every formula depends on gcc and glibc, unless it is 
     assert deps_on("gmp", no_formulae(), h)? == ["glibc"]
     assert deps_on("zstd", no_formulae(), h)? == ["glibc"]
     assert deps_on("make", no_formulae(), h)? == ["glibc"]
+    // a `uses_from_macos` build dependency of gcc is in its tree too
+    assert deps_on("flex", no_formulae(), h)? == ["glibc"]
     assert deps_on("linux-headers@6.8", no_formulae(), h)? == []
 }
 
