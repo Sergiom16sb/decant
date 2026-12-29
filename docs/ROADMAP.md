@@ -26,6 +26,28 @@ of its own, with one deliverable: `docs/PARITY.md`, a table with one row per use
    (the CI job promised in ADR-0014), file by file: links, receipts, `etc`/`var`, permissions.
 5. **Decide each difference:** do it, refuse it with an ADR, or mark it unknown with the question that would settle it.
 
+## Found by the first run of the parity job (2026-12-29)
+
+`.github/parity.sh` installed 24 formulae with `brew install --force-bottle` and with `decant install` on an `ubuntu-24.04` runner and listed what each left
+outside the kegs (run 52612810474, job `parity (x86_64)`, artifact `parity`: 27 186 entries for Homebrew, 32 856 for decant). It failed, as the first run of
+a parity check should. Of the 8 171 differing lines (counted from the two lists):
+
+- **F1. Homebrew links a directory, decant links each file.** `keg.rb` makes one symlink to the keg's directory when the target directory does not exist yet
+  (`share/terminfo -> ../Cellar/ncurses/6.6/share/terminfo`), and a real directory with per-file links only when two kegs share it. decant always links
+  file by file: 6 287 link lines only in decant, among them 2 899 in `share/terminfo`, 482 in `share/texi2any`, 408 in `include/absl`, 301 in `include/glib-2.0`.
+  Same result for a program that opens a path; different disk shape, more rows in the ledger, more work to install and unlink. Candidate **R10**.
+  The parity script cannot judge it until it expands directory links on both sides, or until R10 is done.
+- **F2. 919 links that Homebrew made and decant did not**, almost all of `postgresql@17`: the unsuffixed programs (`bin/createdb`, `bin/initdb`, ... 38 in `bin`),
+  298 man pages, 439 `share/locale` files, 17 `share/postgresql`, some `lib/cmake`. The API says `keg_only: true` (reason `versioned_formula`), and decant
+  honours it (`opt/` link only, plus what the formula's own `link_dir` and `link_children` steps do: the `-17` suffixed programs, which both prefixes have).
+  Why Homebrew linked the rest is **unknown**; reading `formula_installer.rb` and `keg.rb` for versioned formulae is the first task of Phase 0. If Homebrew is right, decant has a bug.
+- **F3.** One file only in decant: `etc/xml/catalog`, made by the `docbook` step. Whether Homebrew's run did not do it or did it elsewhere is unknown.
+- **Not differences of ours:** `bin/brew`, `Frameworks` and Homebrew's own `share/man/man1/README.md` are in the list because the script compares a prefix that
+  holds Homebrew itself; they belong in `IGNORE` of the script.
+
+The same run, for the record: both `gate` jobs (x86_64 and arm64: 366 tests, lint, bandage), both `oldhost` jobs (Ubuntu 22.04, x86_64 and arm64), both `smoke` jobs and `stress (x86_64)` passed.
+The first run failed on arm64 because the stress tests served their test bottles only under the x86_64 tag; fixed by serving both.
+
 ## First pass: functionality
 
 User commands of Homebrew 7.0.19 against decant. "Flags" are the ones `brew <command> --help` lists for the formula side; cask flags and
@@ -79,6 +101,7 @@ Order is a proposal. Each item that changes a rule gets an ADR, a test that fail
 | **R6** | The mutating commands and flags: `link`, `unlink`, `pin`, `reinstall`, `autoremove`, `fetch`, `install --force --ignore-dependencies --only-dependencies --skip-link`, `cleanup --dry-run --prune`. | Parity of the workflow. | Each flag's exact behaviour: Phase 0. |
 | **R7** | Longer prefixes: a segment-moving ELF editor, so the interpreter is not limited to the build prefix's width ([ADR-0015](adr/0015-old-hosts-glibc-and-gcc.md)). | The prefix is limited to 13 bytes (16 on old hosts) today. | Cost; patchelf's approach is the model. |
 | **R8** | Run on what was only run once: Linux arm64 and macOS in CI (needs the Actions limit lifted), the `oldhost` job, the `uses_from_macos` rule on a Mac. | The platforms are claimed in the README on a single, older run. | A Mac. |
+| **R10** | Link a directory as one symlink when the target does not exist, as Homebrew does (F1). | Same shape as Homebrew, an order of magnitude fewer links for some kegs, and the parity job becomes meaningful. | The rule when a second keg arrives in a directory that is already one symlink (Homebrew replaces it with a real directory and per-file links); how the ledger records it; crash safety of that switch. |
 | **R9** | Phase 0 itself: `docs/PARITY.md` and the prefix-diff CI job. | Everything above is a first pass. | Phase 0 may add rows. |
 
 ## What will not be done without a new ADR
