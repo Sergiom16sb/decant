@@ -45,4 +45,6 @@ for c in "${cases[@]}"; do
     fail=1
   fi
 done
+echo "== golden trees"
+.github/golden.sh "$prefix" || fail=1
 exit $fail
