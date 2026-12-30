@@ -52,6 +52,8 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | `postinstall NAME...` | run the post-install steps again |
 | `doctor [--fix] [--deps]` | compare the disk with the state database and with what the machine needs; `--deps` asks the formula API whether each keg has the dependencies its formula lists |
 | `cleanup` | remove the store entries that no keg refers to, and temporary leftovers |
+| `info NAME...` | what the formula API says (version, description, homepage, aliases, license, keg-only, dependencies) and what the ledger says (installed on request or as a dependency, the kegs and which one is linked), in the shape of `brew info` without its sizes, caveats and options; needs the network |
+| `leaves [-r\|-p]` | the installed formulae no other installed formula depends on, one per line, sorted, as `brew leaves` (`--installed-on-request`, `--installed-as-dependency`); reads the ledger only, no network |
 | `shellenv [SHELL]` | print the lines that put the prefix `bin`/`sbin` on `PATH`, `MANPATH` and `INFOPATH`, byte for byte as `brew shellenv` does (bash, sh, zsh, fish, csh, tcsh, pwsh; no `HOMEBREW_REPOSITORY`); use it as `eval "$(decant shellenv)"`. No network |
 
 ## What it does differently

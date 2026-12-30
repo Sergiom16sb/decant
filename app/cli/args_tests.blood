@@ -52,3 +52,16 @@ test "args: shellenv takes at most one shell name and no flags" {
     assert parsed(["shellenv", "a", "b"]) == .Err(UsageError.TooManyNames { cmd: "shellenv" })
     assert parsed(["shellenv", "--fish"]) == .Err(UsageError.UnknownFlag { flag: "--fish" })
 }
+
+test "args: info needs names; leaves takes the two filters, in long or short form, never both" {
+    assert parsed(["info", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq", "wget"] } })
+    assert parsed(["info"]) == .Err(UsageError.MissingName { cmd: "info" })
+    assert parsed(["info", "--json", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--json" })
+    assert parsed(["leaves"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.All } })
+    assert parsed(["leaves", "-r"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.OnRequest } })
+    assert parsed(["leaves", "--installed-on-request"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.OnRequest } })
+    assert parsed(["leaves", "-p"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.AsDependency } })
+    assert parsed(["leaves", "--installed-as-dependency"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.AsDependency } })
+    assert parsed(["leaves", "-r", "-p"]) == .Err(UsageError.Conflict { a: "--installed-on-request", b: "--installed-as-dependency" })
+    assert parsed(["leaves", "jq"]) == .Err(UsageError.TooManyNames { cmd: "leaves" })
+}
