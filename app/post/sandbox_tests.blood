@@ -184,7 +184,7 @@ test "sandbox: a program and its children write in the keg, the link directories
         for k in ["outside_create", "outside_truncate", "outside_append", "outside_remove", "outside_mkdir", "outside_symlink", "outside_rename", "other_keg", "opt_link", "ledger_write", "prefix_top", "child_outside"] { assert seen.get(k)? == want }
         assert (sandbox == Sandbox.Off) == (probe.abi < MIN_ABI)
         assert std.sys.Fs.exists("${outside}/new")? == (probe.abi < MIN_ABI)
-        assert text_at(outside, "existing")? == (if probe.abi < MIN_ABI { "" } else { "keep" })
+        assert text_at(outside, "existing")? == (if probe.abi < MIN_ABI { "x\n" } else { "keep" })
         assert std.sys.Fs.exists("${root}/opt/evil")? == (probe.abi < MIN_ABI)
         assert text_at(root, "Cellar/tool/1.0/libexec/made")? == "x\n" && text_at(root, "lib/made")? == "x\n" && text_at(root, "var/child")? == "x\n"
         // The network: denied where the kernel can (TCP from interface 4).
