@@ -56,8 +56,9 @@ run_programs() {
     for a in --version -V --help; do
       sandbox "$p" $a >"$out/tmp/run.txt" 2>&1 </dev/null; rc=$?
       text=$(head -c 4000 "$out/tmp/run.txt")
-      if grep -Eq "$loaderr" <<<"$text"; then printf 'LOADFAIL\t%s %s: %s\n' "$(basename "$p")" "$a" "$(grep -Em1 "$loaderr" <<<"$text" | cut -c1-160)"; return; fi
-      if [ "$rc" -ge 129 ] && [ "$rc" -le 159 ] && [ "$rc" -ne 143 ]; then printf 'CRASH\t%s %s: signal %s\n' "$(basename "$p")" "$a" "$((rc - 128))"; return; fi
+      if grep -Eq "$loaderr" <<<"$text"; then printf 'LOADFAIL\t%s %s: %s\n' "$(basename "$p")" "$a" "$(grep -Em1 "$loaderr" <<<"$text" | cut -c1-300)"; return; fi
+      # 143 is the program ended by our time limit (SIGTERM), 142 the same with `perl alarm` where there is no `timeout`
+      if [ "$rc" -ge 129 ] && [ "$rc" -le 159 ] && [ "$rc" -ne 143 ] && [ "$rc" -ne 142 ]; then printf 'CRASH\t%s %s: signal %s\n' "$(basename "$p")" "$a" "$((rc - 128))"; return; fi
       if [ "$rc" -eq 0 ]; then seen=1; break; fi
     done
   done < <(programs "$keg")
@@ -90,7 +91,7 @@ run_macho() {
     text=""
     while IFS= read -r dep; do
       case "$dep" in
-        /usr/lib/*|/System/*|"") ;;
+        /usr/lib/*|/System/*|@rpath/libswift_*|"") ;;  # the Swift runtime of the system is in the dyld shared cache
         /*) [ -e "$dep" ] || text="$text $dep;";;
         @rpath/*|@loader_path/*|@executable_path/*)
           base=${dep##*/}
@@ -155,6 +156,19 @@ summary() {
     END { printf "of %d formulae: %d installed, %d skipped (no bottle for this host), %d failed, %d not run\n", n, i, s, f, r }' "$out/install.tsv"
 }
 
+# for each finding, what is at the path it names (a squeezed `a////b` is the build prefix's width kept by decant)
+explain() {
+  local f p
+  grep -E $'\t(LOADFAIL|CRASH|MISSING)\t' "$out/results.tsv" 2>/dev/null | cut -f1,5 | while IFS=$'\t' read -r f d; do
+    echo "== $f: $d"
+    p=$(grep -oE "$prefix/[^ :;]+" <<<"$d" | head -1 | sed -E 's|/+|/|g')
+    [ -n "$p" ] || continue
+    ls -ld "$p" "$(dirname "$p")" 2>&1 | head -5
+    [ -e "$p" ] && file "$p"
+    [ "$darwin" = 1 ] && [ -e "$p" ] && codesign -vv "$p" 2>&1 | head -3
+  done
+}
+
 only=${BATCH_ONLY:-}
 [ "$only" = check ] || do_install
 if [ "$only" != check ]; then
@@ -164,6 +178,8 @@ fi
 [ "$only" = install ] && exit 0
 summary | tee "$out/summary.txt"
 do_check
+echo "== findings, explained"
+explain 2>&1 | tee "$out/explain.txt"
 echo "== totals"
 summary
 awk -F'\t' '{ i[$2]++; p[$3]++; l[$4]++ } END { for (k in i) printf "install %s %d\n", k, i[k]; for (k in p) printf "programs %s %d\n", k, p[k]; for (k in l) printf "ldd %s %d\n", k, l[k] }' "$out/results.tsv" | sort
