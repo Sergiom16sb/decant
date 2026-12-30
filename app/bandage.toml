@@ -15,7 +15,8 @@ public_packages = ["decant.core", "decant.db", "decant.store"]
 
 # Namespaces from the top down. Each may use only the ones after it.
 # store may use db and core, db may use core, never the other way round (docs/ARCHITECTURE.md section 2).
-layers = ["decant.cli", "decant.net", "decant.post", "decant.app", "decant.store", "decant.db", "decant.core"]
+# decant.sig is a leaf that uses nothing of ours (ADR-0021): above core in the list so that core never reaches it.
+layers = ["decant.cli", "decant.net", "decant.post", "decant.app", "decant.store", "decant.db", "decant.sig", "decant.core"]
 
 # "error" fails the run, "warn" is only reported, "off" is not looked for.
 [rules]

@@ -1,0 +1,11 @@
+Package {
+    name: "decant.sig"
+    version: "0.0.1"
+    // Signature checking of Homebrew's formula index (ADR-0021). It touches no file and no network: `.Fs`
+    // is declared only because `tls`, which has the RSA-PSS verifier, declares it and `caps` is a ceiling
+    // for the whole dependency subtree (docs/PROBLEMS.md P14). Review a change to `caps` here as a security change.
+    caps: [.Fs]
+    deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

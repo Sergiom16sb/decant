@@ -7,6 +7,10 @@ namespace decant.core
 pub const API_ROOT: str = "https://formulae.brew.sh/api/formula/"
 /// Formula JSON is a few KB to a few hundred KB; this is a cap, not an expectation.
 pub const MAX_FORMULA_BYTES: u64 = 4_194_304
+/// Where Homebrew publishes the signed index of every formula (ADR-0021).
+pub const INDEX_URL: str = "https://formulae.brew.sh/api/formula.jws.json"
+/// The signed index is 35.5 MB decoded today (5.6 MB gzip); this is a cap on both the wire and the decoded bytes.
+pub const MAX_INDEX_BYTES: u64 = 67_108_864
 /// The token reply is one short JSON object.
 pub const MAX_TOKEN_BYTES: u64 = 65_536
 /// A bottle larger than this is refused while it downloads.
@@ -25,9 +29,20 @@ pub enum NetError {
     Io { what: str },
 }
 
+/// What the index endpoint answered: nothing new for the `ETag` the caller holds, or the bytes (decoded, never gzip) with their `ETag`
+/// (empty when the server sent none or one that is not plain printable text).
+@derive(Eq, Show)
+pub enum IndexReply {
+    NotModified,
+    Body { etag: str, bytes: Vec<u8> },
+}
+
 pub shareable service Registry {
     /// The formula JSON for `name`.
     fn formula_json(name: ValidName) -> str fails { NetError };
+    /// The signed formula index, `If-None-Match` `known_etag` when it is not empty. The bytes are NOT checked here:
+    /// the caller verifies the signature (`decant.sig`) before it reads them or stores them.
+    fn index(known_etag: str) -> IndexReply fails { NetError };
     /// Download the bottle blob of `file` into a new file at `dest` (which must not exist) and return its
     /// size. The bytes are NOT verified here: the caller hashes the file (`decant.store.verify_blob`).
     /// On failure nothing is left at `dest`.

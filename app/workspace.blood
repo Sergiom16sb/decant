@@ -1,11 +1,10 @@
 Workspace {
-    members: ["core", "db", "store", "post", "net", "app", "cli"]
+    members: ["core", "sig", "db", "store", "post", "net", "app", "cli"]
     toolchain: "0.0.26"
     // `http` pulls in three packages that want host authority; approved here once, for decant.net only
     // (docs/K0-findings.md F13).
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }

@@ -36,6 +36,41 @@ pub fn fetch_formula(name: decant.core.ValidName) -> str needs { http.Client } f
     try { r.text()? } catch { e => { fail describe(e) } }
 }
 
+/// An `ETag` is sent back to the server and stored in a file: it is kept only when it is short plain text (no space, no control byte).
+fn etag_ok(s: str) -> bool {
+    if s.len() == 0 || s.len() > 128 { return false }
+    for i in 0..s.len() { if s.byte(i) < 33u8 || s.byte(i) > 126u8 { return false } }
+    true
+}
+
+fn index_request(known_etag: str) -> http.ClientRequest fails { decant.core.NetError } {
+    let bad = decant.core.NetError.Transport { what: "a header of the index request was refused" }
+    let base = http.ClientRequest.get(decant.core.INDEX_URL).with_max_response_bytes(decant.core.MAX_INDEX_BYTES)
+    let asked = try { base.with_header("Accept-Encoding", "gzip")? } catch { e => { fail bad } }
+    if !etag_ok(known_etag) { return asked }
+    try { asked.with_header("If-None-Match", known_etag)? } catch { e => { fail bad } }
+}
+
+/// The signed formula index: gzip on the wire (5.6 MB against 35.5 MB), decoded here, and a `304` when the caller's `ETag` is current.
+/// What comes back is bytes nobody has checked yet.
+pub fn fetch_index(known_etag: str) -> decant.core.IndexReply needs { http.Client } fails { decant.core.NetError } {
+    url_ok(decant.core.INDEX_URL)?
+    let req = index_request(known_etag)?
+    let r = try { http.Client.execute(req)? } catch { e => { fail describe(e) } }
+    if r.status == 304u16 && etag_ok(known_etag) { return .NotModified }
+    if r.status != 200u16 { fail decant.core.NetError.Status { code: r.status } }
+    let encoding = r.header("content-encoding").unwrap_or("identity")
+    let plain: Vec<u8> = if encoding == "gzip" {
+        try { http.decode_content("gzip", r.bytes(), decant.core.MAX_INDEX_BYTES)? } catch { e => { fail decant.core.NetError.Transport { what: "the signed index did not decode as gzip" } } }
+    } else if encoding == "identity" {
+        r.bytes().to_vec()
+    } else {
+        fail decant.core.NetError.Transport { what: "the signed index came with an encoding decant does not read" }
+    }
+    let etag = match r.header("etag") { .Some(t) => if etag_ok(t) { t } else { "" }, .None => "" }
+    .Body { etag: etag, bytes: plain }
+}
+
 /// An anonymous pull token for one GHCR image.
 fn pull_token(image: str) -> str needs { http.Client } fails { decant.core.NetError } {
     let url = "https://ghcr.io/token?service=ghcr.io&scope=repository:homebrew/core/${image}:pull"
@@ -110,6 +145,10 @@ pub fn fetch_blob(first: str, image: str, dest: str, max: u64) -> u64 needs { ht
 pub layer RegistryLive: decant.core.Registry needs { http.Client, std.sys.Fs } {
     fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
         fetch_formula(name)?
+    }
+
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } {
+        fetch_index(known_etag)?
     }
 
     fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {

@@ -89,6 +89,14 @@ fn install_text(name: str, e: InstallError) -> str {
 }
 
 /// One line, no trailing newline.
+/// What `--verify-index` says when it cannot give a verified index. A refusal names the check that failed.
+pub fn render_index_error(e: IndexError) -> str {
+    match e {
+        .Net { why } => "could not get the signed formula index: ${net_text(why)} (--verify-index never falls back to the unsigned per-formula JSON)",
+        .Rejected { why } => "the formula index from formulae.brew.sh does not verify (${why.text()}), so decant uses none of it and does not fall back to unsigned metadata; this may be a man-in-the-middle attack, try again later",
+    }
+}
+
 pub fn render_error(e: UseError) -> str {
     match e {
         .Catalog { why } => catalog_text(why),

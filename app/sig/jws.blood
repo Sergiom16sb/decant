@@ -1,0 +1,200 @@
+namespace decant.sig
+
+// Homebrew's signed formula index, `https://formulae.brew.sh/api/formula.jws.json` (ADR-0021): a JWS in
+// JSON serialization whose protected header says `{"alg":"PS512","b64":false,"crit":["b64"]}`, that is
+// RSASSA-PSS with SHA-512 over `protected_b64 + "." + payload` with the payload unencoded (RFC 7797). The
+// payload is the text of a JSON array of formula objects. Homebrew checks the same things in
+// `Library/Homebrew/api/jws.rb` (`verify_and_parse_jws`).
+//
+// The check is pure: bytes in, a `SignedIndex` or a `Refusal` out. Nothing is read from disk or the
+// network here, and nothing in a refused file is used. What it leans on is unaudited in Blood 0.0.26:
+// `std.crypto.Sha512` and `tls.rsa_pss_verify` (docs/SECURITY.md S20).
+
+/// Deepest JSON nesting accepted, for the envelope and for the payload (a formula is at most 32 deep inside the array).
+const MAX_DEPTH: u64 = 40
+
+/// The key of Homebrew's `homebrew-1`: the SubjectPublicKeyInfo of `Library/Homebrew/api/homebrew-1.pem`, base64.
+/// It is a constant of the program on purpose: a key fetched over the connection it backs up proves nothing.
+const HOMEBREW_1_SPKI: str = "MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAyKoOYzp1rhwXISRi61BYXBEr2PalSK8lEVOL2USy7mpy0OubOlFyujawyQcBcCn+uPOJ/WaK+POhNWcLLoiKL2m8GViaQm7SMwdLKUXFgKSPHcG/1m6Vu+TNBKTfQqT60PjEYIrn5NW9ZrM0cUhKREmsbeAMBevdSaW9UwY9iIhprrgovvT8SzKhF8ZOIZKXfJX4VNk0y/7VJYNuGGqH3npxV7OKd4yTGRGqFcC9kJ84me3thiu0yqlOjASmfWIwIwcfp4j6BEM2LuqKd7yXh51/O+MTthkuxV36moDKfdgdOFsvlCFkziaYLScCX9lOlmZHtOfJTAOXxTmM7qGrwTGK0vhvTi8k9dBmH/dccredQBtPOfM/FEdeyakGLoTcDguiBS/4El3I2KtF6B2hOGoBumR915/cI4drr5yPMduZ7gjs7ZEZnVkeVzic24TfUHpnOYzrhucNJtHMBDj96d1Gk82AhtuF9KlusLmCb6qXCWQSp/A4RZpN37E/p9q8rLp/7B/zp8X2TVvecPNyBdMagdktdEqK7WPlYMcUp56JaOph8vqYoU+oGyCpWoLvcXFb75o4eefuu6Rs5SyMc9JCCJ0DDFPjCRFnGPkvsKxFCzMFqH1jpWH0RQIrgmNVM5PO84iRH9YJsSPQzpMjKvK/ZH4YgR9wNkBNagFo7lsCAwEAAQ=="
+
+/// What is wrong with an index. The text names the check that failed; it is shown to the user with the file's name.
+@derive(Eq, Show, Copy)
+pub enum Refusal {
+    /// Not JSON of the expected shape, or a base64 field that does not decode.
+    Malformed,
+    /// No signature carries a `kid` this program trusts.
+    KeyNotFound,
+    /// The protected header is not `alg` `PS512`, `b64` `false`, `crit` `["b64"]`.
+    BadHeader,
+    /// The signature does not match the bytes under the key.
+    BadSignature,
+    /// The payload is signed but is not an array of objects with distinct string names.
+    BadPayload,
+}
+
+pub fn Refusal.text(r: Refusal) -> str {
+    match r {
+        .Malformed => "malformed",
+        .KeyNotFound => "key not found",
+        .BadHeader => "invalid algorithm",
+        .BadSignature => "signature mismatch",
+        .BadPayload => "the signed payload is not a list of formulae",
+    }
+}
+
+/// An RSA public key the program trusts, under the name (`kid`) a signature uses for it.
+pub struct TrustedKey { priv kid: str, priv der: Vec<u8>, priv n: std.bytes.Span, priv e: std.bytes.Span }
+
+fn rsa_encryption_oid() -> [u8; 9] { [0x2au8, 0x86u8, 0x48u8, 0x86u8, 0xf7u8, 0x0du8, 0x01u8, 0x01u8, 0x01u8] }
+
+/// Read a SubjectPublicKeyInfo for `rsaEncryption` (base64 of the DER, as in a PEM body) and keep the modulus and exponent.
+pub fn TrustedKey.from_spki(kid: str, spki_b64: str) -> Result<TrustedKey, Refusal> {
+    let der = std.enc.base64_decode_vec_with(spki_b64, std.enc.Base64.Standard, std.enc.Base64Mode.Strict) catch { std.Malformed { .. } => { return .Err(Refusal.Malformed) } }
+    let parts = spki_parts(der) catch { tls.BadDer { .. } => { return .Err(Refusal.Malformed) } }
+    if !tls.rsa_key_ok(der.view_span(parts.0), der.view_span(parts.1)) { return .Err(Refusal.Malformed) }
+    .Ok(TrustedKey { kid: kid.clone(), der: der, n: parts.0, e: parts.1 })
+}
+
+/// The spans of `n` and `e` inside `der`; the algorithm must be `rsaEncryption` and nothing may follow the key.
+fn spki_parts(der: Vec<u8>) -> (std.bytes.Span, std.bytes.Span) fails { tls.BadDer } {
+    let src = der.view_of()
+    let top = tls.DerReader.new(src)
+    let spki = top.expect(src, 0x30u8)?
+    top.finish()?
+    let inner = top.enter(spki)?
+    let alg = inner.expect(src, 0x30u8)?
+    let alg_in = inner.enter(alg)?
+    let oid = alg_in.expect(src, 0x06u8)?
+    let oid_bytes = tls.der_oid(src, oid)?
+    if der.view_span(oid_bytes) != rsa_encryption_oid() { fail tls.BadDer { at: 0 } }
+    let bits = inner.expect(src, 0x03u8)?
+    inner.finish()?
+    let key_bits = tls.der_bits(src, bits)?
+    if key_bits.unused != 0u8 { fail tls.BadDer { at: 0 } }
+    let key_top = inner.over(key_bits.bytes)?
+    let seq = key_top.expect(src, 0x30u8)?
+    key_top.finish()?
+    let ints = key_top.enter(seq)?
+    let n = tls.der_uint(src, ints.expect(src, 0x02u8)?)?
+    let e = tls.der_uint(src, ints.expect(src, 0x02u8)?)?
+    ints.finish()?
+    (n, e)
+}
+
+pub fn TrustedKey.kid(k: TrustedKey) -> str { k.kid.clone() }
+
+/// The keys this program trusts: Homebrew's `homebrew-1`. A second key is added by a release of decant
+/// (ADR-0021); a file signed only under another `kid` is refused with `KeyNotFound`.
+pub fn homebrew_keys() -> Vec<TrustedKey> {
+    match TrustedKey.from_spki("homebrew-1", HOMEBREW_1_SPKI) { .Ok(k) => [k], .Err(_) => [] }
+}
+
+/// Where a formula's text starts and ends inside the payload.
+@derive(Eq, Show, Copy)
+struct Slot { from: u64, to: u64 }
+
+/// A verified index: the signed payload as it was published, and where each formula sits in it.
+pub struct SignedIndex { priv payload: str, priv slots: Map<str, Slot> }
+
+/// How many formulae the index holds.
+pub fn SignedIndex.len(i: SignedIndex) -> u64 { i.slots.len() }
+
+/// The JSON of the formula called `name`, as `formulae.brew.sh/api/formula/<name>.json` would serve it, or `None`.
+/// Only the exact `name` field matches: the per-formula endpoint does not resolve aliases or old names either.
+pub fn SignedIndex.formula_json(i: SignedIndex, name: str) -> Option<str> {
+    let at = match i.slots.lookup_str(name) { .Some(a) => a, .None => { return .None } }
+    .Some(i.payload[at.from..at.to].clone())
+}
+
+fn b64url(s: str) -> Result<Vec<u8>, Refusal> {
+    .Ok(std.enc.base64_decode_vec_with(s, std.enc.Base64.UrlNoPad, std.enc.Base64Mode.Lenient) catch { std.Malformed { .. } => { return .Err(Refusal.Malformed) } })
+}
+
+fn string_of(v: std.json.Value, key: str) -> Option<view str> {
+    match v.get_view(key) { .Some(x) => x.as_str_view(), .None => .None }
+}
+
+/// `{"alg":"PS512","b64":false,"crit":["b64"]}`: what Homebrew checks (`alg` and `b64`), plus the `crit` RFC 7797 demands.
+fn header_ok(protected_b64: str) -> Result<(), Refusal> {
+    let raw = b64url(protected_b64)?
+    let h = std.json.decode_value_bytes(raw.view_of(), MAX_DEPTH) catch { std.json.Bad { .. } => { return .Err(Refusal.Malformed) } }
+    if !h.is_object() { return .Err(Refusal.Malformed) }
+    let alg = match string_of(h, "alg") { .Some(a) => a.to_owned(), .None => { return .Err(Refusal.BadHeader) } }
+    if alg != "PS512" { return .Err(Refusal.BadHeader) }
+    let b64: Option<bool> = match h.get_view("b64") { .Some(b) => b.as_bool(), .None => Option.None }
+    if b64 != .Some(false) { return .Err(Refusal.BadHeader) }
+    let crit = match h.get_view("crit") { .Some(c) => c, .None => { return .Err(Refusal.BadHeader) } }
+    if !crit.is_array() || crit.len() != 1 { return .Err(Refusal.BadHeader) }
+    let only: Option<str> = match crit.at_view(0) { .Some(x) => x.as_str(), .None => Option.None }
+    if only != .Some("b64") { return .Err(Refusal.BadHeader) }
+    .Ok(())
+}
+
+struct Picked { protected_b64: str, signature_b64: str, key: u64 }
+
+/// The first signature whose `kid` names a trusted key, with that key's position, and the two strings that matter.
+/// A signature that lacks `protected` or `signature` is malformed, not skipped.
+fn pick_signature(sigs: std.json.Value, keys: [TrustedKey]) -> Result<Picked, Refusal> {
+    if !sigs.is_array() { return .Err(Refusal.Malformed) }
+    for s in 0..sigs.len() {
+        let one = match sigs.at_view(s) { .Some(x) => x, .None => { continue } }
+        let header = match one.get_view("header") { .Some(h) => h, .None => { continue } }
+        let kid = match string_of(header, "kid") { .Some(k) => k.to_owned(), .None => { continue } }
+        for k in 0..keys.len() {
+            if keys[k].kid != kid { continue }
+            let p = match string_of(one, "protected") { .Some(p) => p.to_owned(), .None => { return .Err(Refusal.Malformed) } }
+            let g = match string_of(one, "signature") { .Some(g) => g.to_owned(), .None => { return .Err(Refusal.Malformed) } }
+            return .Ok(Picked { protected_b64: p, signature_b64: g, key: k })
+        }
+    }
+    .Err(Refusal.KeyNotFound)
+}
+
+/// Where each formula of the payload sits, by name: the payload must be an array of objects with a string `name`, no name
+/// twice. An element's text is `raw_bytes` of the JSON reader's node; its place in the payload is found by walking a cursor
+/// past the separators (only whitespace and commas lie between two elements), so a formula is handed out as the exact bytes
+/// that were signed. `jws_tests.blood` pins that against whitespace, braces and quotes inside strings, and non-ASCII text.
+fn scan_payload(payload: str) -> Result<Map<str, Slot>, Refusal> {
+    let doc = std.json.Doc.parse_bytes_with(payload, std.json.ParseOptions { max_depth: MAX_DEPTH, ..std.json.ParseOptions {} }) catch { std.json.Bad { .. } => { return .Err(Refusal.BadPayload) } }
+    let root = doc.root()
+    if !root.is_array() || root.len() == 0 { return .Err(Refusal.BadPayload) }
+    let slots: Map<str, Slot> = Map.with_capacity(root.len())
+    let elems = root.elems()
+    let cursor = 0u64
+    loop {
+        let el = match elems.next(root) { .Some(e) => e, .None => { break } }
+        let field = match el.get("name") { .Some(n) => n, .None => { return .Err(Refusal.BadPayload) } }
+        let key = match field.as_str() { .Some(k) => k, .None => { return .Err(Refusal.BadPayload) } }
+        if slots.contains_str(key) { return .Err(Refusal.BadPayload) }
+        while cursor < payload.len() && payload.byte(cursor) != 123u8 { cursor = cursor + 1u64 }
+        let to = cursor + el.raw_bytes().len()
+        slots.insert(key, Slot { from: cursor, to: to })
+        cursor = to
+    }
+    .Ok(slots)
+}
+
+fn index_payload(move payload: str) -> Result<SignedIndex, Refusal> {
+    let slots = scan_payload(payload)?
+    .Ok(SignedIndex { payload: payload, slots: slots })
+}
+
+/// Verify `envelope` (the bytes of `formula.jws.json`) against `keys`, and read the payload only if it verifies.
+pub fn verify_index_with(envelope: [u8], keys: [TrustedKey]) -> Result<SignedIndex, Refusal> {
+    let root = std.json.decode_value_bytes(envelope, MAX_DEPTH) catch { std.json.Bad { .. } => { return .Err(Refusal.Malformed) } }
+    if !root.is_object() { return .Err(Refusal.Malformed) }
+    let sigs = match root.get_view("signatures") { .Some(s) => s, .None => { return .Err(Refusal.Malformed) } }
+    let picked = pick_signature(sigs, keys)?
+    let payload = match root.get_view("payload") { .Some(p) => p, .None => { return .Err(Refusal.Malformed) } }
+    let text = match payload.as_str_view() { .Some(t) => t, .None => { return .Err(Refusal.Malformed) } }
+    header_ok(picked.protected_b64)?
+    let signature = b64url(picked.signature_b64)?
+    let h = std.crypto.Sha512.new()
+    h.update(picked.protected_b64)
+    h.update(".")
+    h.update(text)
+    let digest = h.finish()
+    let key = keys[picked.key]
+    tls.rsa_pss_verify(key.der.view_span(key.n), key.der.view_span(key.e), tls.HashAlg.Sha512, digest, signature.view_of()) catch { tls.BadSignature { .. } => { return .Err(Refusal.BadSignature) } }
+    index_payload(text.to_owned())
+}
