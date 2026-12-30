@@ -27,14 +27,17 @@ pub fn is_symlink(path: str) -> bool needs { std.sys.Fs } fails { PostError } {
     match lstat_opt(path)? { .Some(s) => s.kind == std.sys.FileKind.Symlink, .None => false }
 }
 
-/// `stat` (links followed), with "not there" as `None`.
+/// `stat` with the links followed, and "not there" (also a broken link) as `None`. `std.sys.Fs.stat` is `lstat`
+/// (P36), so a link is resolved first and its target is the one looked at.
 fn stat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { PostError } {
-    let st = std.sys.Fs.stat(path) catch { e => {
+    let st = match lstat_opt(path)? { .Some(s) => s, .None => { return .None } }
+    if st.kind != std.sys.FileKind.Symlink { return .Some(st) }
+    let real = std.sys.Fs.resolve(path) catch { e => {
         if is_not_found(e) { return .None }
         match e.kind { std.sys.IoKind.NotDir => { return .None }, _ => {} }
         fail io_failure(e)
     } }
-    .Some(st)
+    lstat_opt(real)?
 }
 
 /// A directory, or a link that leads to one (what `Pathname#directory?` says).
