@@ -169,7 +169,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood (SHA-256 checked)
-        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 -
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce -
       - name: Fetch dependencies (hash-locked by package.lock)
         working-directory: app
         run: blood pkg fetch
@@ -212,7 +212,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood (SHA-256 checked)
-        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 -
+        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 -
       - name: Fetch dependencies (hash-locked by package.lock)
         working-directory: app
         run: blood pkg fetch
