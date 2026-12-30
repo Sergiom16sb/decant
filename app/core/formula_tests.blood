@@ -58,6 +58,16 @@ test "linux variations replace the dependencies on that platform only" {
     assert names(f.deps_for(mac)) == ["libidn2", "libpsl", "openssl@4", "gettext", "libunistring"]
 }
 
+const LLVM: str = r#"{"name":"llvm","versions":{"stable":"23.1.8"},"dependencies":["zstd","z3"],"variations":{"arm64_ventura":{"dependencies":["zstd"]},"x86_64_linux":{"dependencies":["zstd","z3","zlib-ng-compat"]}},"bottle":{"stable":{"files":{"all":{"cellar":":any_skip_relocation","url":"https://ghcr.io/v2/homebrew/core/llvm/blobs/sha256:1111111111111111111111111111111111111111111111111111111111111111","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}}}}}"#
+
+test "a variation of an older macOS release does not apply to a newer host that may use its bottles" {
+    let f = decode(LLVM)?
+    let sequoia = host_of(["arm64_sequoia", "arm64_sonoma", "arm64_ventura", "all"], "/tmp/dt", .TextOnly)?
+    let ventura = host_of(["arm64_ventura", "arm64_monterey", "all"], "/tmp/dt", .TextOnly)?
+    assert names(f.deps_for(sequoia)) == ["zstd", "z3"]
+    assert names(f.deps_for(ventura)) == ["zstd"]
+}
+
 test "a formula without a bottle decodes with no files" {
     let f = decode(r#"{"name":"nobottle","versions":{"stable":"1.0"}}"#)?
     assert f.files.len() == 0
