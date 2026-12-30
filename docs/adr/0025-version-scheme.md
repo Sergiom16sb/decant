@@ -1,6 +1,6 @@
 # ADR-0025: the `version_scheme` of a formula orders versions before the version does
 
-Status: accepted, 2026-12-31 ([#24](https://github.com/Sergiom16sb/decant/issues/24), roadmap item R12, second part).
+Status: accepted, 2026-12-30 ([#24](https://github.com/Sergiom16sb/decant/issues/24), roadmap item R12, second part).
 
 ## Context
 

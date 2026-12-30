@@ -1,6 +1,6 @@
 # ADR-0027: the caveats of a formula
 
-Status: accepted, 2026-12-31 ([#26](https://github.com/Sergiom16sb/decant/issues/26), roadmap item R14, first part; [PARITY](../PARITY.md) B18).
+Status: accepted, 2026-12-30 ([#26](https://github.com/Sergiom16sb/decant/issues/26), roadmap item R14, first part; [PARITY](../PARITY.md) B18).
 
 ## Context
 

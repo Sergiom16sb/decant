@@ -1,6 +1,6 @@
 # ADR-0028: autoremove, and what `uninstall` does after it
 
-Status: accepted, 2026-12-31 ([#27](https://github.com/Sergiom16sb/decant/issues/27), item 1; [#18](https://github.com/Sergiom16sb/decant/issues/18); [PARITY](../PARITY.md) C20, C53). The owner chose Homebrew's defaults for #27 on 2026-12-31.
+Status: accepted, 2026-12-30 ([#27](https://github.com/Sergiom16sb/decant/issues/27), item 1; [#18](https://github.com/Sergiom16sb/decant/issues/18); [PARITY](../PARITY.md) C20, C53). The owner chose Homebrew's defaults for #27 on 2026-12-30.
 
 ## Context
 
