@@ -1,0 +1,37 @@
+name: diag
+on:
+  push:
+    branches: ['diag/**']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: DECANT_OS=macos .github/install-tools.sh 0.0.26 0.2.0 arm64 d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 -
+      - working-directory: app
+        run: blood pkg fetch
+      - working-directory: app/cli
+        run: blood build -o "$RUNNER_TEMP/decant"
+      - name: z3 and lld
+        shell: /bin/bash {0}
+        run: |
+          D="$RUNNER_TEMP/decant"; P=/tmp/db
+          "$D" --prefix $P install lld 2>&1 | tail -3
+          ls -l $P/opt/ | grep -E "z3|lld"; ls -l $P/opt/z3/lib/ | head; 
+          codesign -vv $P/opt/z3/lib/libz3.5.5.dylib 2>&1 | head -3
+          otool -L $P/opt/lld/bin/ld.lld | head -8
+          env -i $P/opt/lld/bin/ld.lld --version 2>&1 | head -5
+          echo "== real path"; ls -l /private/tmp/db/opt/z3/lib/libz3.5.5.dylib
+          env -i /private/tmp/db/opt/lld/bin/ld.lld --version 2>&1 | head -3
+      - name: python@3.11
+        shell: /bin/bash {0}
+        run: |
+          D="$RUNNER_TEMP/decant"; P=/tmp/dp
+          "$D" --prefix $P install python@3.11 2>&1 | tail -4 | cut -c1-300
+          ls -la $P/Cellar/python@3.11/*/Frameworks/Python.framework/Versions/3.11/lib/python3.11/ensurepip/_bundled/
+          ls -la $P/Cellar/python@3.11/*/libexec/ | head
