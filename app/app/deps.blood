@@ -1,0 +1,108 @@
+namespace decant.app
+
+// `decant deps [--installed] [-1] [--union] NAME...`: what a formula depends on, one name per line, sorted, as `brew deps`. Without
+// `--installed` it is what the resolver would install for this host (the formula API, the same code as `install`, including what an old host
+// adds: docs/adr/0015); with it, what the ledger recorded for the linked keg, without the network.
+
+/// The options of `deps`, as one value: three booleans are easy to transpose.
+@derive(Eq, Show, Copy)
+pub struct DepsOpts { installed: bool, direct: bool, union: bool }
+
+/// The names `n` depends on on `host` according to the formula API, in no particular order: its direct dependencies, or everything the resolver
+/// would install for it.
+fn declared_deps(n: decant.core.ValidName, host: decant.core.Host, direct: bool) -> Vec<str> needs { decant.core.Registry, std.tasks.Tasks } fails { UseError } {
+    let none: Set<str> = Set.new()
+    let cat = load_catalog([n.clone()], host, none) catch { e => { fail UseError.Catalog { why: e } } }
+    let out: Vec<str> = []
+    if direct {
+        let f = match cat.lookup(n.token()) { .Some(f) => f, .None => { fail UseError.Plan { why: decant.core.PlanError.Resolve { why: decant.core.ResolveError.Unknown { name: n.token() } } } } }
+        for d in decant.core.effective_deps(f, host, decant.core.implicit_trees(cat, host)) { out.push(d.token()) }
+        return out
+    }
+    let order = match decant.core.resolve([n.clone()], cat, host, none) { .Ok(o) => o, .Err(e) => { fail UseError.Plan { why: decant.core.PlanError.Resolve { why: e } } } }
+    for d in order { if d != n { out.push(d.token()) } }
+    out
+}
+
+/// The dependencies the ledger recorded for the linked keg of `n`, or for all that depend on it down the tree, that are linked themselves.
+fn ledger_deps(mut db: decant.db.State, n: decant.core.ValidName, direct: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let installed = names_installed(mut db)?
+    if !installed.contains(n.token()) { fail UseError.NotInstalled { name: n.token() } }
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let todo: Vec<str> = [n.token()]
+    seen.insert(n.token())
+    let at: u64 = 0
+    loop {
+        if at >= todo.len() { break }
+        let name = todo[at].clone()
+        at = at + 1
+        let cur = match linked_named(mut db, name)? { .Some(k) => k, .None => { continue } }
+        let ds = decant.db.deps_of(mut db, cur.id) catch { e => { fail UseError.Db { why: e } } }
+        for d in ds {
+            if seen.contains(d) || !installed.contains(d) { continue }
+            seen.insert(d.clone())
+            out.push(d.clone())
+            if !direct { todo.push(d.clone()) }
+        }
+    }
+    out
+}
+
+/// The linked keg of the formula called `name`; ledger names are validated, so a name that does not parse is not installed.
+fn linked_named(mut db: decant.db.State, name: str) -> Option<decant.core.Keg> needs { std.sys.Fs } fails { UseError } {
+    let n = match decant.core.ValidName.parse(name) { .Ok(n) => n, .Err(_) => { return .None } }
+    let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+    linked_of(kegs)
+}
+
+/// The names in every list (`union` false) or in any (`union` true), once each, sorted.
+fn combine(lists: Vec<Vec<str>>, union: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for l in lists {
+        for d in l {
+            if seen.contains(d) { continue }
+            seen.insert(d.clone())
+            let in_all = true
+            for other in lists { if !contains_str(other, d) { in_all = false } }
+            if union || in_all { out.push(d.clone()) }
+        }
+    }
+    out.sort()
+    out
+}
+
+fn contains_str(xs: Vec<str>, x: str) -> bool {
+    for y in xs { if y == x { return true } }
+    false
+}
+
+/// The lines of `decant deps`. With no names (only with `installed`): `name: dep dep` for each linked formula, as `brew deps --installed`.
+pub fn deps_lines(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: DepsOpts) -> Vec<str> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    if names.len() == 0 { return all_recorded(prefix)? }
+    if !opts.installed {
+        let lists: Vec<Vec<str>> = []
+        for n in names { lists.push(declared_deps(n, host, opts.direct)?) }
+        return combine(lists, opts.union)
+    }
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let lists: Vec<Vec<str>> = []
+    for n in names { lists.push(ledger_deps(mut db, n, opts.direct)?) }
+    combine(lists, opts.union)
+}
+
+/// `name: a b` for every linked formula, sorted by name, with the direct dependencies that are linked too; `name: ` when it has none.
+fn all_recorded(prefix: str) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let out: Vec<str> = []
+    for n in linked_names(kegs) {
+        let ds = ledger_deps(mut db, n, true)?
+        ds.sort()
+        out.push("${n.token()}: ${std.text.join(ds, " ")}")
+    }
+    out
+}

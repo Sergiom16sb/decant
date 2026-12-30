@@ -18,6 +18,10 @@ pub enum Cmd {
     Info { names: Vec<str> },
     /// `leaves [--installed-on-request] [--installed-as-dependency]`.
     Leaves { filter: decant.app.LeafFilter },
+    /// `outdated [-q | -v | --json] [NAME...]`.
+    Outdated { names: Vec<str>, show: decant.app.OutdatedShow },
+    /// `deps [--installed] [-1] [--union] [NAME...]`: names may be empty only with `--installed`.
+    Deps { names: Vec<str>, opts: decant.app.DepsOpts },
     Help,
     Version,
 }
@@ -147,6 +151,8 @@ fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             if on_request && as_dependency { return .Err(UsageError.Conflict { a: "--installed-on-request", b: "--installed-as-dependency" }) }
             .Ok(Cmd.Leaves { filter: if on_request { decant.app.LeafFilter.OnRequest } else if as_dependency { decant.app.LeafFilter.AsDependency } else { decant.app.LeafFilter.All } })
         },
+        "outdated" => parse_outdated(tail),
+        "deps" => parse_deps(tail),
         "shellenv" => {
             let names = split_flags(tail, [], mut found)?
             if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "shellenv" }) }
@@ -154,4 +160,24 @@ fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         },
         _ => .Err(UsageError.UnknownCommand { word: word.clone() }),
     }
+}
+
+fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let names = split_flags(tail, ["-q", "--quiet", "-v", "--verbose", "--json"], mut found)?
+    let shown: Vec<str> = []
+    if has(found, "-q") || has(found, "--quiet") { shown.push("--quiet") }
+    if has(found, "-v") || has(found, "--verbose") { shown.push("--verbose") }
+    if has(found, "--json") { shown.push("--json") }
+    if shown.len() > 1 { return .Err(UsageError.Conflict { a: shown[0].clone(), b: shown[1].clone() }) }
+    let show = if has(found, "-v") || has(found, "--verbose") { decant.app.OutdatedShow.Verbose } else if has(found, "--json") { decant.app.OutdatedShow.Json } else { decant.app.OutdatedShow.Names }
+    .Ok(Cmd.Outdated { names, show })
+}
+
+fn parse_deps(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let names = split_flags(tail, ["--installed", "-1", "--direct", "--union"], mut found)?
+    let installed = has(found, "--installed")
+    if names.len() == 0 && !installed { return .Err(UsageError.MissingName { cmd: "deps" }) }
+    .Ok(Cmd.Deps { names, opts: decant.app.DepsOpts { installed, direct: has(found, "-1") || has(found, "--direct"), union: has(found, "--union") } })
 }

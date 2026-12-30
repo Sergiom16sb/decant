@@ -1,0 +1,89 @@
+namespace decant.app
+
+// `decant outdated [-q | -v | --json] [NAME...]`: the installed formulae that `upgrade` would move, by the same test (`newer_than_linked`). It asks the
+// formula API about each linked keg, so it needs the network (and the 10 minute formula cache); it writes nothing and takes no lock.
+
+/// One formula with a newer version available: every installed version older than it, oldest first in the ledger's order, and the version served now.
+@derive(Eq, Show)
+pub struct Outdated { name: str, installed: Vec<str>, latest: str }
+
+/// How `outdated` prints: names only (what Homebrew prints when stdout is not a terminal, and with `--quiet`), `name (installed) < latest`
+/// (`--verbose`), or Homebrew's `--json` document.
+@derive(Eq, Show, Copy)
+pub enum OutdatedShow { Names, Verbose, Json }
+
+/// The names of the formulae with a linked keg, once each, sorted.
+fn linked_names(kegs: Vec<decant.core.Keg>) -> Vec<decant.core.ValidName> {
+    let out: Vec<decant.core.ValidName> = []
+    let seen: Set<str> = Set.new()
+    for k in kegs {
+        if k.state != decant.core.KegState.Linked || seen.contains(k.name.token()) { continue }
+        seen.insert(k.name.token())
+        out.push(k.name.clone())
+    }
+    out.sort_by_key(|n| n.token())
+    out
+}
+
+/// Every linked formula, or only `only` (one that is not installed is the refusal `upgrade` gives), with a newer version served.
+pub fn outdated_kegs(prefix: str, only: Vec<decant.core.ValidName>) -> Vec<Outdated> needs { decant.core.Registry, std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let names = linked_names(kegs)
+    if only.len() > 0 {
+        for n in only { if !contains_name(names, n) { fail UseError.NotInstalled { name: n.token() } } }
+        names = only.clone()
+    }
+    let out: Vec<Outdated> = []
+    for n in names {
+        let mine: Vec<decant.core.Keg> = []
+        for k in kegs { if k.name == n { mine.push(k.clone()) } }
+        let found = match newer_than_linked(mine, n)? { .Some(x) => x, .None => { continue } }
+        let older: Vec<str> = []
+        for k in mine { if decant.core.PkgVersion.compare(k.version, found.1.version) == decant.core.Order.Less { older.push(k.version.raw()) } }
+        out.push(Outdated { name: n.token(), installed: older, latest: found.1.version.raw() })
+    }
+    out
+}
+
+/// The text of one `Outdated`: names and versions are validated (a small charset without quote or backslash), so the JSON needs no escaping.
+fn json_item(o: Outdated) -> Vec<str> {
+    let out: Vec<str> = ["    {", "      \"name\": \"${o.name}\",", "      \"installed_versions\": ["]
+    for i in 0..o.installed.len() { out.push("        \"${o.installed[i]}\"${if i + 1 < o.installed.len() { "," } else { "" }}") }
+    out.push("      ],")
+    out.push("      \"current_version\": \"${o.latest}\",")
+    out.push("      \"pinned\": false,")
+    out.push("      \"pinned_version\": null")
+    out.push("    }")
+    out
+}
+
+/// What `brew outdated --json` prints (`JSON.pretty_generate` of the v2 document): decant has no casks and no pins, so `casks` is empty and
+/// `pinned` is false.
+fn json_lines(items: Vec<Outdated>) -> Vec<str> {
+    let out: Vec<str> = ["{"]
+    if items.len() == 0 {
+        out.push("  \"formulae\": [],")
+    } else {
+        out.push("  \"formulae\": [")
+        for i in 0..items.len() {
+            let item = json_item(items[i].clone())
+            if i + 1 < items.len() { item[item.len() - 1] = "    }," }
+            for l in item { out.push(l.clone()) }
+        }
+        out.push("  ],")
+    }
+    out.push("  \"casks\": []")
+    out.push("}")
+    out
+}
+
+pub fn render_outdated(items: Vec<Outdated>, show: OutdatedShow) -> Vec<str> {
+    if show == OutdatedShow.Json { return json_lines(items) }
+    let out: Vec<str> = []
+    for o in items {
+        if show == OutdatedShow.Verbose { out.push("${o.name} (${std.text.join(o.installed, ", ")}) < ${o.latest}") } else { out.push(o.name.clone()) }
+    }
+    out
+}
