@@ -5,12 +5,15 @@
 #
 #   usage: parity.sh DECANT FORMULA...
 #
-# What is listed (one line per path, relative to the prefix, sorted):
+# What is listed (one line per path, relative to the prefix, sorted; .github/parity-view.pl, issue #6): what each path MEANS, not how its
+# links are shaped. Directory symlinks are followed, so a directory linked as one symlink and one made of per-file links give the same lines
+# (Homebrew's shape depends on the order the kegs were linked in, so two correct installs can differ in it):
 #   d PATH                  a directory
-#   l PATH -> TARGET        a symlink, the prefix in TARGET written @P
-#   f PATH x|- HASH         a regular file, whether it is executable, and for files under etc/ the SHA-256 of its text
-#                           with the prefix written @P (other files: their names and the executable bit only, because
-#                           a data directory made by initdb differs from run to run)
+#   l PATH -> TARGET        anything reached through a symlink: the real path it resolves to, relative to the prefix
+#   f PATH x|- HASH         a regular file reached without a symlink, the executable bit, and for files under etc/ the SHA-256 of its text
+#                           with the prefix written @P (other files: names and the executable bit only, because a data directory made by
+#                           initdb differs from run to run)
+#   b PATH -> TEXT          a symlink that leads nowhere
 # Left out: the kegs (Cellar), decant's own store, state and work directories, Homebrew's own tree and caches. A
 # difference that is only brew's own bookkeeping goes in IGNORE below, with the reason.
 set -uo pipefail
@@ -30,23 +33,7 @@ IGNORE='^(Homebrew|Frameworks|bin/brew$|share/man/man1/README\.md|Caskroom|Cella
 
 effects() { # PREFIX LABEL
     local p=$1 label=$2
-    (cd "$p" && find . -mindepth 1 \( -type d -o -type l -o -type f \) -print0 | sort -z | while IFS= read -r -d '' path; do
-        rel=${path#./}
-        if [[ $rel =~ $IGNORE ]]; then continue; fi
-        if [ -L "$path" ]; then
-            t=$(readlink "$path"); t=${t//$p/@P}
-            echo "l $rel -> $t"
-        elif [ -d "$path" ]; then
-            echo "d $rel"
-        else
-            x=-; [ -x "$path" ] && x=x
-            h=-
-            case $rel in
-                etc/*) h=$(sed "s|$p|@P|g" "$path" 2>/dev/null | sha256sum | cut -c1-64) ;;
-            esac
-            echo "f $rel $x $h"
-        fi
-    done) > "$out/$label.txt"
+    perl "$(dirname "$0")/parity-view.pl" "$p" "$IGNORE" > "$out/$label.txt"
     wc -l < "$out/$label.txt"
 }
 

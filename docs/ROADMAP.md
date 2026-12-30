@@ -32,11 +32,14 @@ of its own, with one deliverable: `docs/PARITY.md`, a table with one row per use
 outside the kegs (run 52612810474, job `parity (x86_64)`, artifact `parity`: 27 186 entries for Homebrew, 32 856 for decant). It failed, as the first run of
 a parity check should. Of the 8 171 differing lines (counted from the two lists):
 
-- **F1. Homebrew links a directory, decant links each file.** `keg.rb` makes one symlink to the keg's directory when the target directory does not exist yet
-  (`share/terminfo -> ../Cellar/ncurses/6.6/share/terminfo`), and a real directory with per-file links only when two kegs share it. decant always links
-  file by file: 6 287 link lines only in decant, among them 2 899 in `share/terminfo`, 482 in `share/texi2any`, 408 in `include/absl`, 301 in `include/glib-2.0`.
-  Same result for a program that opens a path; different disk shape, more rows in the ledger, more work to install and unlink. Candidate **R10**.
-  The parity script cannot judge it until it expands directory links on both sides, or until R10 is done.
+- **F1. Homebrew links a directory, decant links each file.** `Keg#link_dir` (`keg.rb`) makes one symlink to the keg's directory when the target directory does not exist
+  (`share/terminfo -> ../Cellar/ncurses/6.6/share/terminfo`), a real directory when a table of names says `:mkpath` (`etc`, `lib/pkgconfig`, `share/locale`, ...) or when a second
+  keg arrives (`resolve_any_conflicts` turns the first keg's tree into real directories with per-file links), and never links a subdirectory of `bin` or `sbin` (`:skip_dir`).
+  decant always links file by file: 6 287 link lines only in decant on the 24-formula run. **The behaviour is the same, the shape is not, and the shape depends on the order the
+  kegs were linked in** (A then B and B then A give different directory/file mixes), so a diff of shapes cannot be driven to zero by being more faithful: the parity job now compares what
+  each path resolves to ([#6](https://github.com/Sergiom16sb/decant/issues/6)). Making decant's shape the same as Homebrew's is R10 ([#2](https://github.com/Sergiom16sb/decant/issues/2)),
+  now **low priority**: it needs a link plan that reads the prefix, the mkpath tables of `keg.rb`, a conversion of directory links to real directories that cannot be atomic
+  (`rename` cannot replace a symlink with a directory; `doctor` would have to repair a cut), and new goldens; it would buy disk shape, fewer ledger rows and faster installs, and no behaviour.
 - **F2. 919 links that Homebrew made and decant did not**, almost all of `postgresql@17`: the unsuffixed programs (`bin/createdb`, `bin/initdb`, ... 38 in `bin`),
   298 man pages, 439 `share/locale` files, 17 `share/postgresql`, some `lib/cmake`. **Cause found (2026-12-29, `formula_installer.rb:135` and `:2058`):** the API says
   `keg_only: true`, reason `:versioned_formula`, but Homebrew 7 **links a versioned keg-only formula on its own** when it was installed on request, no version of it is installed
