@@ -47,7 +47,7 @@ fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
 
 /// The commands that read formula metadata from the registry, and so from the signed index when `--verify-index` is on.
 pub fn reads_index(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, _ => false }
 }
 
 /// `--prefix DIR` and `--verify-index` may come before or after the command word; every other flag belongs to a command.
