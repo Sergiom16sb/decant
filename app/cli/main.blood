@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
+//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -150,10 +150,16 @@ priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: boo
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let got = try { decant.app.upgrade_formulae(prefix, host, names, post)? } catch { e => { return code_of(e) } }
-    if got.0.len() == 0 { out("nothing to upgrade") }
+    if got.0.len() == 0 && got.2.len() == 0 { out("nothing to upgrade") }
     for d in got.0 { out("upgraded ${d}") }
+    // what Homebrew says of the pinned ones that are out of date; it fails only when they were named
+    if got.2.len() > 0 {
+        err("Not upgrading ${got.2.len()} pinned ${if got.2.len() == 1 { "package" } else { "packages" }}:")
+        for h in got.2 { err(h) }
+    }
     let status = report_post(got.1)
     auto_clean(prefix, host, got.0, auto)
+    if status == 0 && got.2.len() > 0 && names.len() > 0 { return 1 }
     status
 }
 
@@ -170,6 +176,15 @@ priv fn do_unlink(prefix: str, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.s
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let ls = try { decant.app.unlink_formulae(prefix, names)? } catch { e => { return code_of(e) } }
     lines(ls)
+    0
+}
+
+/// `pin` and `unpin` (ADR-0031): silent when they do something; a formula that was in the state asked for is a note on stderr, as Homebrew's `opoo`.
+priv fn do_pin(prefix: str, raw: Vec<str>, pin: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let notes = try { if pin { decant.app.pin_formulae(prefix, names)? } else { decant.app.unpin_formulae(prefix, names)? } } catch { e => { return code_of(e) } }
+    for n in notes { err(n) }
     0
 }
 
@@ -212,7 +227,7 @@ priv fn do_cleanup(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
     }
     let c = try { decant.app.cleanup(prefix, decant.app.CleanupOpts { dry_run, prune_days, only })? } catch { e => { return code_of(e) } }
     for k in c.old_kegs { out("${verb} ${k}") }
-    for k in c.skipped { err("${k} is an old version and is linked: it stays") }
+    for k in c.skipped { err("${k}: an old version, it stays") }
     out("${verb} ${c.old_kegs.len()} old versions, ${c.store_entries} store entries, ${c.keg_dirs} keg directories, ${c.tmp_dirs} work directories, ${c.cache_files} cache files")
     0
 }
@@ -398,6 +413,8 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
         .Unlink { names } => do_unlink(root, names),
+        .Pin { names } => do_pin(root, names, true),
+        .Unpin { names } => do_pin(root, names, false),
         .Link { names, force } => do_link(root, host.built_for, names, force),
         .List => do_list(root),
         .Doctor { fix, deps } => do_doctor(root, host, fix, deps),

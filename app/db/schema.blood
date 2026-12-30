@@ -4,7 +4,7 @@ namespace decant.db
 // of single statements run in one transaction together with the version bump, so a crash leaves
 // the old version or the new one. A file with a higher version is refused, never touched.
 
-pub const SCHEMA_VERSION: i64 = 4
+pub const SCHEMA_VERSION: i64 = 5
 
 fn migration_1() -> Vec<str> {
     [
@@ -31,7 +31,12 @@ fn migration_4() -> Vec<str> {
     ["ALTER TABLE kegs ADD COLUMN version_scheme INTEGER NOT NULL DEFAULT 0 CHECK(version_scheme >= 0)"]
 }
 
-fn migration(version: i64) -> Vec<str> { if version == 1 { migration_1() } else if version == 2 { migration_2() } else if version == 3 { migration_3() } else { migration_4() } }
+/// Schema 5: `pins`, the formulae the user pinned (docs/adr/0031) with the version that was the newest installed when they did, Homebrew's `var/homebrew/pinned/NAME` link.
+fn migration_5() -> Vec<str> {
+    ["CREATE TABLE pins(name TEXT PRIMARY KEY, version TEXT NOT NULL)"]
+}
+
+fn migration(version: i64) -> Vec<str> { if version == 1 { migration_1() } else if version == 2 { migration_2() } else if version == 3 { migration_3() } else if version == 4 { migration_4() } else { migration_5() } }
 
 fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Text(std.bytes.of_str(s)) }
 

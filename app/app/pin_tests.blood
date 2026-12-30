@@ -1,0 +1,107 @@
+namespace decant.app
+
+// `pin` and `unpin` and what a pin changes in `upgrade`, `outdated`, `uninstall`, `autoremove` and `cleanup` (docs/adr/0031).
+
+fn pin_of(name: str) -> str needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError } {
+    let db = open_state_at(PREFIX) catch { e => { fail decant.db.DbError.Corrupt { what: "no state" } } }
+    defer decant.db.State.close(move db)
+    let n = roots([name.clone()])?[0].clone()
+    match decant.db.pinned_version(mut db, n)? { .Some(v) => v, .None => "" }
+}
+
+fn pin_at(name: str, version: str) needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError } {
+    let db = open_state_at(PREFIX) catch { e => { fail decant.db.DbError.Corrupt { what: "no state" } } }
+    defer decant.db.State.close(move db)
+    let n = roots([name.clone()])?[0].clone()
+    decant.db.pin(mut db, n, version)?
+}
+
+test "pin: it records the newest installed version, says so when pinned or not pinned already, and refuses what is not installed" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        assert pin_of("tool")? == ""
+        assert unpin_formulae(PREFIX, roots(["tool"])?)? == ["tool not pinned"]
+        assert pin_formulae(PREFIX, roots(["tool"])?)? == []
+        assert pin_of("tool")? == "1.0"
+        assert pin_formulae(PREFIX, roots(["tool"])?)? == ["tool already pinned"]
+        assert unpin_formulae(PREFIX, roots(["tool"])?)? == []
+        assert pin_of("tool")? == ""
+        let nope = roots(["nope"])?
+        let none: Result<Vec<str>, UseError> = try { .Ok(pin_formulae(PREFIX, nope)?) } catch { e => .Err(e) }
+        assert match none { .Err(UseError.NotInstalled { .. }) => true, _ => false }
+    }
+}
+
+test "pin: upgrade leaves a pinned formula and says what it holds back, until it is unpinned" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        let _ = pin_formulae(PREFIX, roots(["tool"])?)?
+        // nothing newer is served: nothing is held back
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { assert upgrade_formulae(PREFIX, host()?, [], true)?.2 == [] }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let held = upgrade_formulae(PREFIX, host()?, [], true)?
+            assert held.0 == [] && held.2 == ["tool 1.0 -> 1.1"]
+            let named = upgrade_formulae(PREFIX, host()?, roots(["tool"])?, true)?
+            assert named.0 == [] && named.2 == ["tool 1.0 -> 1.1"]
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+            // outdated still lists it, with the pin
+            let o = outdated_kegs(PREFIX, [])?
+            assert render_outdated(o, OutdatedShow.Verbose) == ["tool (1.0) < 1.1 [pinned at 1.0]"]
+            let _ = unpin_formulae(PREFIX, roots(["tool"])?)?
+            let moved = upgrade_formulae(PREFIX, host()?, [], true)?
+            assert moved.0 == ["tool 1.0 -> 1.1"] && moved.2 == []
+        }
+    }
+}
+
+test "pin: uninstall refuses a pinned formula before it removes anything, --force removes it and the pin goes with it" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool", "lib"])?
+        let _ = pin_formulae(PREFIX, roots(["tool"])?)?
+        let h = host()?
+        let both = roots(["lib", "tool"])?
+        let r: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, h, both, false)?) } catch { e => .Err(e) }
+        assert match r { .Err(UseError.Pinned { name }) => name == "tool", _ => false }
+        assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked direct"
+        let gone = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, true)?
+        assert gone == ["tool 1.0"]
+        assert pin_of("tool")? == ""
+        assert kegs_line()? == "lib 1.0 linked direct"
+    }
+}
+
+test "pin: autoremove keeps a pinned dependency and what it needs" {
+    let w = registry_of([published("base", "1.0", [], "BASE")?, published("mid", "1.0", ["base"], "MID")?, published("top", "1.0", ["mid"], "TOP")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["top"])?
+        let _ = pin_formulae(PREFIX, roots(["mid"])?)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, false)?
+        assert autoremove_formulae(PREFIX, host()?, false)? == []
+        assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency"
+        let _ = unpin_formulae(PREFIX, roots(["mid"])?)?
+        assert autoremove_formulae(PREFIX, host()?, false)? == ["mid 1.0", "base 1.0"]
+    }
+}
+
+test "pin: cleanup keeps an old version that is the one pinned, and says why" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        // pinned at the newest version: the old one goes
+        let _ = pin_formulae(PREFIX, roots(["tool"])?)?
+        assert pin_of("tool")? == "1.1"
+        let dry = cleanup(PREFIX, CleanupOpts { dry_run: true, prune_days: 120, only: [] })?
+        assert dry.old_kegs == ["tool 1.0"]
+        // pinned at the old one (the pin as it was made before the upgrade): it stays
+        pin_at("tool", "1.0")?
+        let kept = cleanup(PREFIX, CleanupOpts { dry_run: false, prune_days: 120, only: [] })?
+        assert kept.old_kegs == [] && kept.skipped == ["tool 1.0 is pinned"]
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct, tool 1.1 linked direct"
+    }
+}

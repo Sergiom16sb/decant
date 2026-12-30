@@ -114,6 +114,14 @@ test "args: install takes --force or -f, anywhere among its flags and names, and
     assert parsed(["upgrade", "--force"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }
 
+test "args: pin and unpin take names and no flags" {
+    assert parsed(["pin", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Pin { names: ["a", "b"] }, verify_index: false })
+    assert parsed(["unpin", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Unpin { names: ["a"] }, verify_index: false })
+    assert parsed(["pin"]) == .Err(UsageError.MissingName { cmd: "pin" })
+    assert parsed(["unpin"]) == .Err(UsageError.MissingName { cmd: "unpin" })
+    assert parsed(["pin", "--force", "a"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
+}
+
 test "args: unlink takes names, link takes names and --force or -f" {
     assert parsed(["unlink", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Unlink { names: ["a", "b"] }, verify_index: false })
     assert parsed(["link", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: false }, verify_index: false })

@@ -56,7 +56,7 @@ test "cleanup: an old version that is linked is left and named, after a rollback
         provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
         provide { FakeRegistry([], []) } { let _ = rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?[0].clone())? }
         let c = cleanup(PREFIX, opts(false, 120, [])?)?
-        assert c.old_kegs.len() == 0 && c.skipped == ["tool 1.0"]
+        assert c.old_kegs.len() == 0 && c.skipped == ["tool 1.0 is linked"]
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct, tool 1.1 unlinked direct"
         assert read("bin/tool")? == "TOOL1"
     }

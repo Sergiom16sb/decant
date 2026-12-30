@@ -5,7 +5,7 @@ namespace decant.app
 
 /// One formula with a newer version available: every installed version older than it, oldest first in the ledger's order, and the version served now.
 @derive(Eq, Show)
-pub struct Outdated { name: str, installed: Vec<str>, latest: str }
+pub struct Outdated { name: str, installed: Vec<str>, latest: str, pinned: Option<str> }
 
 /// How `outdated` prints: names only (what Homebrew prints when stdout is not a terminal, and with `--quiet`), `name (installed) < latest`
 /// (`--verbose`), or Homebrew's `--json` document.
@@ -42,7 +42,8 @@ pub fn outdated_kegs(prefix: str, only: Vec<decant.core.ValidName>) -> Vec<Outda
         let found = match newer_than_linked(mine, n)? { .Some(x) => x, .None => { continue } }
         let older: Vec<str> = []
         for k in mine { if decant.core.PkgVersion.is_newer(found.1.version, found.1.version_scheme, k.version, k.scheme) { older.push(k.version.raw()) } }
-        out.push(Outdated { name: n.token(), installed: older, latest: found.1.version.raw() })
+        let pinned = decant.db.pinned_version(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        out.push(Outdated { name: n.token(), installed: older, latest: found.1.version.raw(), pinned })
     }
     out
 }
@@ -53,14 +54,15 @@ fn json_item(o: Outdated) -> Vec<str> {
     for i in 0..o.installed.len() { out.push("        \"${o.installed[i]}\"${if i + 1 < o.installed.len() { "," } else { "" }}") }
     out.push("      ],")
     out.push("      \"current_version\": \"${o.latest}\",")
-    out.push("      \"pinned\": false,")
-    out.push("      \"pinned_version\": null")
+    match o.pinned {
+        .Some(v) => { out.push("      \"pinned\": true,"); out.push("      \"pinned_version\": \"${v}\"") },
+        .None => { out.push("      \"pinned\": false,"); out.push("      \"pinned_version\": null") },
+    }
     out.push("    }")
     out
 }
 
-/// What `brew outdated --json` prints (`JSON.pretty_generate` of the v2 document): decant has no casks and no pins, so `casks` is empty and
-/// `pinned` is false.
+/// What `brew outdated --json` prints (`JSON.pretty_generate` of the v2 document): decant has no casks, so `casks` is empty.
 fn json_lines(items: Vec<Outdated>) -> Vec<str> {
     let out: Vec<str> = ["{"]
     if items.len() == 0 {
@@ -83,7 +85,8 @@ pub fn render_outdated(items: Vec<Outdated>, show: OutdatedShow) -> Vec<str> {
     if show == OutdatedShow.Json { return json_lines(items) }
     let out: Vec<str> = []
     for o in items {
-        if show == OutdatedShow.Verbose { out.push("${o.name} (${std.text.join(o.installed, ", ")}) < ${o.latest}") } else { out.push(o.name.clone()) }
+        let pinned = match o.pinned { .Some(v) => " [pinned at ${v}]", .None => "" }
+        if show == OutdatedShow.Verbose { out.push("${o.name} (${std.text.join(o.installed, ", ")}) < ${o.latest}${pinned}") } else { out.push(o.name.clone()) }
     }
     out
 }
