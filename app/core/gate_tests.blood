@@ -1,0 +1,74 @@
+namespace decant.core
+
+// `disabled`, `deprecated` and `conflicts_with` of the API record, and `Formula.gate` (docs/adr/0024). The records are mutations of a small one.
+
+fn gate_record(extra: str) -> str {
+    "{\"name\":\"foo\",\"versions\":{\"stable\":\"1.0\"},\"revision\":0,\"dependencies\":[],\"keg_only\":false,\"post_install_defined\":false${extra}}"
+}
+
+fn linked_set(names: Vec<str>) -> Set<str> {
+    let s: Set<str> = Set.new()
+    for n in names { s.insert(n.clone()) }
+    s
+}
+
+fn warning_of(r: Result<Option<str>, Refusal>) -> Option<str> {
+    match r { .Ok(t) => t.clone(), .Err(_) => .Some("REFUSED") }
+}
+
+test "gate: a formula with none of the fields is current, has no conflicts and is let through without a word" {
+    let f = Formula.from_json(gate_record(""))?
+    assert f.standing == Standing.Current
+    assert f.conflicts.len() == 0
+    assert warning_of(f.gate(linked_set([]), true)) == .None
+    assert f.standing_text() == .None
+}
+
+test "gate: a disabled formula is refused with Homebrew's sentence, the reason in Homebrew's words, the date and the replacement" {
+    let f = Formula.from_json(gate_record(",\"disabled\":true,\"disable_date\":\"2026-12-08\",\"disable_reason\":\"unmaintained\",\"disable_replacement_formula\":\"bar\",\"deprecated\":true"))?
+    let want = "foo has been disabled because it is not maintained upstream! It was disabled on 2026-12-08.\nReplacement:\n  decant install bar"
+    assert f.gate(linked_set([]), true) == .Err(Refusal.Disabled { text: want.clone() })
+    // a keg that is not linked is refused too: disabled is about the formula, not the link
+    assert f.gate(linked_set([]), false) == .Err(Refusal.Disabled { text: want.clone() })
+}
+
+test "gate: a deprecated formula is let through with a warning that says when it will be disabled" {
+    let f = Formula.from_json(gate_record(",\"deprecated\":true,\"deprecation_reason\":\"does_not_build\",\"disable_date\":\"2027-06-01\""))?
+    assert warning_of(f.gate(linked_set([]), true)) == .Some("foo has been deprecated because it does not build! It will be disabled on 2027-06-01.")
+    let bare = Formula.from_json(gate_record(",\"deprecated\":true"))?
+    assert warning_of(bare.gate(linked_set([]), true)) == .Some("foo has been deprecated!")
+}
+
+test "gate: a reason that Homebrew has no phrase for is shown as it is, with control bytes made visible" {
+    let f = Formula.from_json(gate_record(",\"deprecated\":true,\"deprecation_reason\":\"is a \\u001b[31mbad idea\""))?
+    assert warning_of(f.gate(linked_set([]), true)) == .Some("foo has been deprecated because it is a \\x1b[31mbad idea!")
+}
+
+test "gate: a flag of the wrong type is not a flag, and does not make the formula unreadable" {
+    let f = Formula.from_json(gate_record(",\"disabled\":\"yes\",\"deprecated\":1,\"conflicts_with\":\"bar\""))?
+    assert f.standing == Standing.Current
+    assert f.conflicts.len() == 0
+}
+
+test "gate: a formula that will be linked is refused while a conflicting formula is linked, with the reasons" {
+    let f = Formula.from_json(gate_record(",\"conflicts_with\":[\"bar\",\"baz\",\"qux\"],\"conflicts_with_reasons\":[\"both install bin/x\",\"\"]"))?
+    assert f.conflicts.len() == 3
+    assert f.gate(linked_set(["bar", "qux", "other"]), true) == .Err(Refusal.Conflicts { with: [("bar", "both install bin/x"), ("qux", "")] })
+    assert warning_of(f.gate(linked_set(["other"]), true)) == .None
+}
+
+test "gate: a conflict matters only to a keg that will be linked, and a formula never conflicts with itself" {
+    let f = Formula.from_json(gate_record(",\"conflicts_with\":[\"bar\",\"foo\"]"))?
+    assert warning_of(f.gate(linked_set(["bar"]), false)) == .None
+    assert warning_of(f.gate(linked_set(["foo"]), true)) == .None
+}
+
+test "gate: conflicts that are not plain formula names are skipped, and only as many as the cap are read" {
+    let f = Formula.from_json(gate_record(",\"conflicts_with\":[\"homebrew/core/bar\",\"ba r\",3,null,\"ok\"]"))?
+    assert f.conflicts.len() == 1
+    assert f.conflicts[0].name.token() == "ok"
+    let many: Vec<str> = []
+    for i in 0..100 { many.push("\"c${i}\"") }
+    let g = Formula.from_json(gate_record(",\"conflicts_with\":[${std.text.join(many, ",")}]"))?
+    assert g.conflicts.len() == 64
+}

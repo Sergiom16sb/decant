@@ -97,6 +97,18 @@ pub fn render_index_error(e: IndexError) -> str {
     }
 }
 
+/// What a formula's own fields say against installing it: Homebrew's sentence for a disabled one, and for a conflict the formulae in the way.
+fn refusal_text(name: str, why: decant.core.Refusal) -> str {
+    match why {
+        .Disabled { text } => "${p(text)}\nHomebrew installs it only with --force; decant has no --force yet (#18)",
+        .Conflicts { with } => {
+            let lines: Vec<str> = []
+            for w in with { lines.push("  ${p(w.0)}${if w.1.len() > 0 { ": ${p(w.1)}" } else { "" }}") }
+            "cannot install ${p(name)} because conflicting formulae are installed:\n${std.text.join(lines, "\n")}\nuninstall ${if with.len() == 1 { "it" } else { "them" }} first (decant has no unlink yet, #18)"
+        },
+    }
+}
+
 pub fn render_error(e: UseError) -> str {
     match e {
         .Catalog { why } => catalog_text(why),
@@ -110,6 +122,7 @@ pub fn render_error(e: UseError) -> str {
         },
         .Locked => "another decant is running (the lock is held)",
         .NotInstalled { name } => "${p(name)} is not installed",
+        .Refused { name, why } => refusal_text(name, why),
         .NoPrevious { name } => "no older version of ${p(name)} is installed",
         .StaleSteps { name, installed, served } => "${p(name)} ${p(installed)} is installed and the formula API serves ${p(served)}: run `decant upgrade ${p(name)}` first",
         .Db { why } => "the state file: ${p(std.text.show(why))}",

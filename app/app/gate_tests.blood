@@ -1,0 +1,83 @@
+namespace decant.app
+
+// `disabled`, `deprecated` and `conflicts_with` at install (docs/adr/0024): refused or warned before any bottle is fetched.
+
+/// A formula with extra fields of the API record.
+fn with_fields(p: Pub, extra: str) -> Pub {
+    Pub { json: (p.json.0.clone(), p.json.1.replace("\"revision\":0,", "\"revision\":0${extra},")), blob: p.blob.clone() }
+}
+
+fn keg_only_of(p: Pub) -> Pub {
+    Pub { json: (p.json.0.clone(), p.json.1.replace("\"keg_only\":false", "\"keg_only\":true")), blob: p.blob.clone() }
+}
+
+fn blob_asked() -> bool needs { RegProbe } {
+    let any = false
+    for l in RegProbe.asked() { if l.starts_with("blob ") { any = true } }
+    any
+}
+
+fn refused_with(r: Result<InstallReport, UseError>) -> Option<decant.core.Refusal> {
+    match r { .Err(UseError.Refused { why, .. }) => .Some(why.clone()), _ => .None }
+}
+
+test "gate: a disabled formula is refused before any bottle is fetched, and nothing is installed" {
+    let w = registry_of([with_fields(published("old", "1.0", [], "OLD")?, ",\"disabled\":true,\"disable_reason\":\"repo_archived\"")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["old"])?
+        assert refused_with(r) == .Some(decant.core.Refusal.Disabled { text: "old has been disabled because it has an archived upstream repository!" })
+        assert !blob_asked()
+        assert list_kegs(PREFIX)?.len() == 0
+        assert match r { .Err(e) => e.is_refusal() && decant.app.render_error(e).starts_with("old has been disabled"), .Ok(_) => false }
+    }
+}
+
+test "gate: a disabled dependency refuses the install of what needs it, naming the dependency" {
+    let w = registry_of([published("app", "1.0", ["dep"], "APP")?, with_fields(published("dep", "1.0", [], "DEP")?, ",\"disabled\":true")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["app"])?
+        assert match r { .Err(UseError.Refused { name, .. }) => name == "dep", _ => false }
+        assert !blob_asked()
+    }
+}
+
+test "gate: a deprecated formula is installed and the warning is among the notes" {
+    let w = registry_of([with_fields(published("dim", "1.0", [], "DIM")?, ",\"deprecated\":true,\"deprecation_reason\":\"unsupported\"")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["dim"])?
+        assert match r { .Ok(rep) => rep.post.notes == ["dim has been deprecated because it is not supported upstream!"], .Err(_) => false }
+        assert list_kegs(PREFIX)? == ["dim 1.0 linked direct"]
+    }
+}
+
+test "gate: a formula is refused while a formula it conflicts with is linked, before its bottle is fetched" {
+    let w = registry_of([published("one", "1.0", [], "ONE")?, with_fields(published("two", "1.0", [], "TWO")?, ",\"conflicts_with\":[\"one\"],\"conflicts_with_reasons\":[\"both install bin/tool\"]")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["one"])?
+        let r = try_install(["two"])?
+        assert refused_with(r) == .Some(decant.core.Refusal.Conflicts { with: [("one", "both install bin/tool")] })
+        assert match r { .Err(e) => decant.app.render_error(e).contains("cannot install two because conflicting formulae are installed:\n  one: both install bin/tool"), .Ok(_) => false }
+        assert list_kegs(PREFIX)? == ["one 1.0 linked direct"]
+        // once the conflicting formula is gone the install goes through
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, false)?
+        assert match try_install(["two"])? { .Ok(_) => true, .Err(_) => false }
+    }
+}
+
+test "gate: a conflict does not matter to a keg-only formula, which is not linked" {
+    let w = registry_of([published("one", "1.0", [], "ONE")?, keg_only_of(with_fields(published("two", "1.0", [], "TWO")?, ",\"conflicts_with\":[\"one\"]"))])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["one"])?
+        assert match try_install(["two"])? { .Ok(rep) => rep.keg_only == ["two"], .Err(_) => false }
+    }
+}
+
+test "gate: a plan with a disabled formula is refused by the dry run too" {
+    let w = registry_of([with_fields(published("old", "1.0", [], "OLD")?, ",\"disabled\":true")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let h = host()?
+        let names = roots(["old"])?
+        let r: Result<Vec<decant.core.Step>, UseError> = try { .Ok(plan_install(PREFIX, h, names)?) } catch { e => .Err(e) }
+        assert match r { .Err(UseError.Refused { .. }) => true, _ => false }
+    }
+}
