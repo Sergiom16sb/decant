@@ -1,0 +1,30 @@
+namespace decant.core
+
+// Which installed formulae nothing needs any more (docs/adr/0028): Homebrew's `Utils::Autoremove` (`utils/autoremove.rb`). A formula is removable when it was
+// installed as a dependency and was never asked for, and no formula that is kept depends on it; removing one can free the dependencies it had, so the test is repeated
+// over what is left. Pure: the ledger is read by the caller.
+
+/// One installed formula, as autoremove needs it: whether the user asked for it (any of its kegs was installed on request), and the names its linked keg depends on.
+@derive(Eq, Show)
+pub struct Installed { name: str, on_request: bool, deps: Vec<str> }
+
+/// The names to remove, dependents before the dependencies they free (the order that `uninstall` can take them in), each once, in the order of `all` within a round.
+/// A dependency that is not in `all` is ignored (a keg may list what was removed with `--force`).
+pub fn removable(all: Vec<Installed>) -> Vec<str> {
+    let out: Vec<str> = []
+    let left = all.clone()
+    loop {
+        // names that some other formula still left needs
+        let needed: Set<str> = Set.new()
+        for i in left { for d in i.deps { if d != i.name { needed.insert(d.clone()) } } }
+        let round: Vec<str> = []
+        let keep: Vec<Installed> = []
+        for i in left {
+            if !i.on_request && !needed.contains(i.name.clone()) { round.push(i.name.clone()) } else { keep.push(i.clone()) }
+        }
+        if round.len() == 0 { break }
+        for n in round { out.push(n.clone()) }
+        left = keep
+    }
+    out
+}

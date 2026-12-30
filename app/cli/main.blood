@@ -1,6 +1,6 @@
 namespace decant.cli
 
-// decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
+// decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
 //        | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -114,11 +114,20 @@ priv fn timing_line(p: decant.app.Phases) -> str {
     "time: plan ${p.plan / 1_000_000} ms, fetch ${p.fetch / 1_000_000} ms (download ${p.download / 1_000_000}, verify ${p.verify / 1_000_000}, extract ${p.extract / 1_000_000} added up), keg ${p.keg / 1_000_000} ms"
 }
 
-priv fn do_uninstall(prefix: str, host: decant.core.Host, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn do_uninstall(prefix: str, host: decant.core.Host, raw: Vec<str>, force: bool, autoremove: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let gone = try { decant.app.uninstall_formulae(prefix, host, names, force)? } catch { e => { return code_of(e) } }
     for g in gone { out("removed ${g}") }
+    if !autoremove { return 0 }
+    let more = try { decant.app.autoremove_formulae(prefix, host, false)? } catch { e => { return code_of(e) } }
+    for g in more { out("autoremoved ${g}") }
+    0
+}
+
+priv fn do_autoremove(prefix: str, host: decant.core.Host, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let gone = try { decant.app.autoremove_formulae(prefix, host, dry_run)? } catch { e => { return code_of(e) } }
+    for g in gone { out("${if dry_run { "would autoremove" } else { "autoremoved" }} ${g}") }
     0
 }
 
@@ -267,7 +276,12 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let root = host.prefix.path()
     let force_libc = std.sys.Env.var("DECANT_FORCE_LIBC_FORMULA").is_some()
     let force_compiler = std.sys.Env.var("DECANT_FORCE_COMPILER_FORMULA").is_some()
-    .Ok(Resolved { cmd: p.cmd.clone(), root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index })
+    // `DECANT_NO_AUTOREMOVE` is Homebrew's `HOMEBREW_NO_AUTOREMOVE`: uninstall does not autoremove (the `autoremove` command still does)
+    let cmd = match p.cmd.clone() {
+        .Uninstall { names, force, autoremove } => Cmd.Uninstall { names, force, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none() },
+        c => c,
+    }
+    .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index })
 }
 
 /// `5` or `6.0.33`, or `unknown`.
@@ -334,7 +348,8 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
 priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     match cmd {
         .Install { names, dry_run, post, force } => do_install(root, host, names, dry_run, post, force),
-        .Uninstall { names, force } => do_uninstall(root, host, names, force),
+        .Uninstall { names, force, autoremove } => do_uninstall(root, host, names, force, autoremove),
+        .Autoremove { dry_run } => do_autoremove(root, host, dry_run),
         .Upgrade { names, post } => do_upgrade(root, host, names, post),
         .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),

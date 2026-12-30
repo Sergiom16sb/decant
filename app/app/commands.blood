@@ -184,12 +184,7 @@ fn etc_var(prefix: str, f: decant.core.Formula) needs { std.sys.Fs } fails { Use
     let _ = decant.store.install_etc_var(prefix, f.name, f.version) catch { e => { fail UseError.Install { name: f.name.token(), why: InstallError.Cellar { why: e } } } }
 }
 
-/// The plan only: what `install` would do, with no lock and no write.
-pub fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
-    plan_install_with(prefix, host, names, false)?
-}
-
-/// `plan_install`; `force` is `install --force`: what the formulae say against installing them is not a refusal (`gate_steps`).
+/// The plan only: what `install` would do, with no lock and no write; `force` is `install --force`: what the formulae say against installing them is not a refusal (`gate_steps`).
 pub fn plan_install_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, force: bool) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let db = open_state_at(prefix)?
     defer decant.db.State.close(move db)
@@ -258,6 +253,15 @@ fn already_of(names: Vec<decant.core.ValidName>, installed: Set<str>) -> Vec<str
     out
 }
 
+/// `install X` where X is installed already as a dependency: from now on the user asked for it, so autoremove leaves it (Homebrew's `installed_on_request`).
+fn mark_asked(mut db: decant.db.State, names: Vec<decant.core.ValidName>) needs { std.sys.Fs } fails { UseError } {
+    for n in names {
+        for k in decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } } {
+            if k.reason == decant.core.Reason.Dependency { decant.db.set_reason(mut db, k.id, decant.core.Reason.Direct) catch { e => { fail UseError.Db { why: e } } } }
+        }
+    }
+}
+
 /// Take the lock and open the state file, run `body`, and give both back on every path.
 fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) -> T needs { std.sys.Fs } fails { UseError } {
     let held = try { decant.store.try_lock(prefix)? } catch { e => { fail uio(e) } }
@@ -266,10 +270,6 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
     let db = open_state_at(prefix)?
     defer decant.db.State.close(move db)
     body(mut db)?
-}
-
-pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    install_formulae_with(prefix, host, names, InstallOpts { post, force: false })?
 }
 
 /// What an install is asked to do beyond the names: run the post-install steps, and `force` is `install --force` (`gate_steps`).
@@ -289,6 +289,7 @@ fn stop_if_asked(done: Vec<str>, left: u64) needs { decant.core.Interrupt } fail
 fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts, asked_as: decant.core.Reason) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix)?
     let installed = names_installed(mut db)?
+    if asked_as == decant.core.Reason.Direct { mark_asked(mut db, names)? }
     let t0 = std.sys.Clock.now()
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
@@ -377,6 +378,45 @@ fn uninstall_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, na
         if n.token() == "glibc" && host.built_for == decant.core.BUILT_FOR_LINUX { prepare_loader(prefix, host)? }
     }
     removed
+}
+
+/// What autoremove looks at: each installed formula once, with whether any of its kegs was asked for and what its linked keg (else its newest) depends on.
+fn installed_view(mut db: decant.db.State) -> Vec<decant.core.Installed> needs { std.sys.Fs } fails { UseError } {
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let seen: Set<str> = Set.new()
+    let out: Vec<decant.core.Installed> = []
+    for k in kegs {
+        if seen.contains(k.name.token()) { continue }
+        seen.insert(k.name.token())
+        let mine: Vec<decant.core.Keg> = []
+        for x in kegs { if x.name == k.name { mine.push(x.clone()) } }
+        let asked = false
+        for x in mine { if x.reason == decant.core.Reason.Direct { asked = true } }
+        let rep = match linked_of(mine) { .Some(l) => l, .None => newest_of(mine) }
+        let deps = decant.db.deps_of(mut db, rep.id) catch { e => { fail UseError.Db { why: e } } }
+        out.push(decant.core.Installed { name: k.name.token(), on_request: asked, deps })
+    }
+    out
+}
+
+/// `decant autoremove [-n]` (Homebrew's `brew autoremove`, ADR-0028): uninstall the formulae that were installed as dependencies and that nothing installed needs any more,
+/// dependents first, every version of each. With `dry_run` nothing changes. One `NAME VERSION` per keg.
+pub fn autoremove_formulae(prefix: str, host: decant.core.Host, dry_run: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(autoremove_in(mut db, prefix, host, dry_run)?) } catch { e => .Err(e) })?
+}
+
+fn autoremove_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, dry_run: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let names = decant.core.removable(installed_view(mut db)?)
+    let out: Vec<str> = []
+    for n in names {
+        let v = decant.core.ValidName.parse(n) catch { e => { fail UseError.Io { what: "a keg is named ${decant.core.printable(n)}" } } }
+        if dry_run {
+            for k in decant.db.kegs_named(mut db, v) catch { e => { fail UseError.Db { why: e } } } { out.push("${n} ${k.version.raw()}") }
+        } else {
+            for l in uninstall_in(mut db, prefix, host, [v], false)? { out.push(l.clone()) }
+        }
+    }
+    out
 }
 
 /// `decant unlink NAME...` (Homebrew's `brew unlink`, ADR-0026): the links of the linked keg go and the keg stays, with `opt/`. A formula that is installed

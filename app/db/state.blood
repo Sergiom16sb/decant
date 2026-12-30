@@ -49,6 +49,11 @@ pub fn make_keg_only(mut db: State, id: i64) needs { std.sys.Fs } fails { DbErro
     let _ = run(mut db.db, "UPDATE kegs SET keg_only = 1, auto_linked = 0 WHERE id = ?", [int(id)])?
 }
 
+/// Record that keg `id` is, from now on, there because the user asked for it (or only as a dependency): what `install` of an installed dependency changes.
+pub fn set_reason(mut db: State, id: i64, reason: decant.core.Reason) needs { std.sys.Fs } fails { DbError } {
+    let _ = run(mut db.db, "UPDATE kegs SET reason = ? WHERE id = ?", [text(reason.text()), int(id)])?
+}
+
 /// Make keg `id` a keg that is to be linked into the prefix although its formula is keg-only (`link --force`): not keg-only, marked as linked by a rule (`auto_linked`,
 /// which the next install of a family member and `upgrade` respect, ADR-0019), and unlinked until the caller links it. One statement, so one transaction.
 pub fn release_keg_only(mut db: State, id: i64) needs { std.sys.Fs } fails { DbError } {
