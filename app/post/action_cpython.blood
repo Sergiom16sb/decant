@@ -40,6 +40,8 @@ fn only_match(pattern: str) -> str needs { std.sys.Fs } fails { PostError } {
         for e in names_in(dir)? { listing = "${listing} <${e.name}>" }
         let segs: Vec<str> = []
         for s in pattern.split("/") { if s != "" { segs.push(s.clone()) } }
+        let cur = "/"
+        for i in 0..(segs.len() - 1) { cur = join(cur, segs[i]); listing = "${listing} {${cur} dir=${is_dir_follow(cur)?}}" }
         listing = "${listing} segs=${segs.len()} last=<${segs[segs.len() - 1]}> has_glob=${decant.core.has_glob(segs[segs.len() - 1])} match=${decant.core.glob_match(segs[segs.len() - 1], "setuptools-84.2.1-py3-none-any.whl")} braces=${decant.core.expand_braces(pattern).len()}"
     }
     if found.len() != 1 { fail failed("CPython bootstrap wheel must match exactly one path: ${decant.core.printable(pattern)} found ${found.len()}: ${listing}") }
