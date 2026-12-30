@@ -196,7 +196,7 @@ priv fn shellenv(root: str, shell: Option<str>) needs { std.sys.Stdio, std.sys.E
 priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     match p.cmd {
         .Help => { return .Err(usage()) },
-        .Version => { out("decant 0.0.1 (a learning project: Blood's TLS and crypto are unaudited; do not use for real installs)"); return .Err(0) },
+        .Version => { out("decant 0.0.1 (pre-1.0: Blood's TLS and crypto are labelled unaudited; not for production)"); return .Err(0) },
         _ => {},
     }
     let path = p.prefix ?? decant.core.DEFAULT_PREFIX
@@ -331,7 +331,7 @@ priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.St
 }
 
 pub fn main() -> u8 {
-    provide { http.Client.Host, decant.net.RegistryLive, decant.post.Landlock, decant.post.ConfinedLive, std.sys.Threads.Live } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host, decant.net.RegistryLive, decant.post.Landlock, decant.post.ConfinedLive, std.sys.Threads.Live } {
         let args = std.os.args()
         match parse_args(args) {
             .Ok(p) => run(p),

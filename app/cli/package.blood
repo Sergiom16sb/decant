@@ -8,9 +8,10 @@ Package {
     deps: [
         Dep { name: "decant.core", source: .Path { path: "../core" } }
         Dep { name: "decant.sig", source: .Path { path: "../sig" }, caps: [.Fs] }
-        Dep { name: "decant.app", source: .Path { path: "../app" }, caps: [.Fs, .Clock, .Stdio, .Scheduler] }
+        Dep { name: "decant.app", source: .Path { path: "../app" }, caps: [.Fs, .Clock, .Stdio, .Scheduler, .Random] }
         Dep { name: "decant.post", source: .Path { path: "../post" }, caps: [.Fs, .Process, .Scheduler], allow_ffi: true }
         Dep { name: "decant.net", source: .Path { path: "../net" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
     ]
 }
