@@ -15,7 +15,7 @@ pub enum Cmd {
     Link { names: Vec<str>, force: bool },
     List,
     Doctor { fix: bool, deps: bool },
-    Cleanup,
+    Cleanup { dry_run: bool, prune_days: i64, names: Vec<str>, autoremove: bool },
     /// `shellenv [SHELL]`: the shell is named here, or read from `$SHELL` by the caller.
     Shellenv { shell: Option<str> },
     Info { names: Vec<str> },
@@ -44,6 +44,8 @@ pub enum UsageError {
     Conflict { a: str, b: str },
     /// `--verify-index` on a command that reads no formulae.
     IndexNotRead { cmd: str },
+    /// A value that is not what the flag takes (`--prune=soon`).
+    BadValue { flag: str, value: str },
 }
 
 fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
@@ -124,7 +126,7 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         },
         "list" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "list" }) }; .Ok(Cmd.List) },
         "doctor" => { let names = split_flags(tail, ["--fix", "--deps"], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
-        "cleanup" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cleanup" }) }; .Ok(Cmd.Cleanup) },
+        "cleanup" => parse_cleanup(tail),
         "help" | "--help" | "-h" => .Ok(Cmd.Help),
         "version" | "--version" | "-V" => .Ok(Cmd.Version),
         _ => parse_keg_command(word, tail),
@@ -158,6 +160,24 @@ fn parse_keg_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         },
         _ => parse_query(word, tail),
     }
+}
+
+/// `cleanup [-n | --dry-run] [--prune=DAYS | --prune=all] [NAME...]`; the days default to 120, as Homebrew's.
+fn parse_cleanup(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let rest: Vec<str> = []
+    let days = decant.app.CLEANUP_MAX_AGE_DAYS
+    for t in tail {
+        if !t.starts_with("--prune=") { rest.push(t.clone()); continue }
+        let v = t[8..t.len()]
+        if v == "all" { days = 0; continue }
+        let n = try { std.num.parse_i64(v)? } catch { e => { return .Err(UsageError.BadValue { flag: "--prune", value: v.clone() }) } }
+        if n < 0 { return .Err(UsageError.BadValue { flag: "--prune", value: v.clone() }) }
+        days = n
+    }
+    let names = split_flags(rest, ["--dry-run", "-n"], mut found)?
+    // a cleanup of the whole prefix autoremoves, one of named formulae does not (`Cleanup#clean!`, `cleanup.rb:466`)
+    .Ok(Cmd.Cleanup { dry_run: has(found, "--dry-run") || has(found, "-n"), prune_days: days, autoremove: names.len() == 0, names })
 }
 
 /// The read-only commands.
