@@ -346,3 +346,31 @@ test "deps --installed with no name: one line per linked formula, name, colon, i
         assert deps_in([], DepsOpts { installed: true, direct: false, union: false })? == .Ok(["lib: ", "lib2: ", "mid: lib", "top: lib2 mid"])
     }
 }
+
+/// `name` at `version` under a `version_scheme`.
+fn schemed(name: str, version: str, scheme: u64) -> Pub fails { tar.Error } {
+    let p = published(name, version, [], "${name}-${version}")?
+    Pub { json: (p.json.0.clone(), p.json.1.replace("\"revision\":0,", "\"revision\":0,\"version_scheme\":${scheme},")), blob: p.blob.clone() }
+}
+
+test "outdated and upgrade: a version_scheme bump makes a smaller version the newer one, and a keg made under a higher scheme is not outdated" {
+    let old = registry_of([schemed("scheme", "2.0", 0)?, schemed("kept", "1.0", 1)?])
+    let back = registry_of([schemed("scheme", "1.0", 1)?, schemed("kept", "9.0", 0)?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(old.0.clone(), old.1.clone()) } {
+            let _ = try_install(["scheme", "kept"])?
+            assert outdated_line(outdated_in([])?) == ""
+        }
+        provide { FakeRegistry(back.0.clone(), back.1.clone()) } {
+            assert outdated_line(outdated_in([])?) == "scheme (2.0) < 1.0"
+            let moved = upgrade_formulae(PREFIX, host()?, [], true)?.0
+            assert moved == ["scheme 2.0 -> 1.0"]
+            assert outdated_line(outdated_in([])?) == ""
+        }
+        // 2.0 is the older keg although its number is the larger one: rollback goes back to it
+        provide { FakeRegistry([], []) } {
+            let back_to = rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["scheme"])?[0].clone())?
+            assert back_to == "scheme 1.0 -> 2.0"
+        }
+    }
+}

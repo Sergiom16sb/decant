@@ -80,3 +80,23 @@ test "order is transitive on random versions" {
         if ab == Order.Less && bc == Order.Less { ac == Order.Less } else { true }
     }
 }
+
+test "is_newer: under one scheme the version decides, a higher scheme wins unless it is the same version, a lower one never does" {
+    assert PkgVersion.is_newer(v("1.1")?, 0, v("1.0")?, 0)
+    assert !PkgVersion.is_newer(v("1.0")?, 0, v("1.0")?, 0)
+    assert !PkgVersion.is_newer(v("1.0")?, 0, v("1.1")?, 0)
+    // the version numbers went back, the scheme went up: the smaller version is the newer
+    assert PkgVersion.is_newer(v("1.0")?, 1, v("2.0")?, 0)
+    assert PkgVersion.is_newer(v("3.0")?, 1, v("2.0")?, 0)
+    assert !PkgVersion.is_newer(v("2.0")?, 1, v("2.0")?, 0)
+    // a keg made under a higher scheme than the API now has is not outdated, whatever the versions
+    assert !PkgVersion.is_newer(v("9.0")?, 0, v("1.0")?, 1)
+    assert !PkgVersion.is_newer(v("1.0")?, 0, v("1.0")?, 1)
+}
+
+test "compare_scheme: the scheme first, then the version" {
+    assert PkgVersion.compare_scheme(v("1.0")?, 1, v("9.0")?, 0) == Order.Greater
+    assert PkgVersion.compare_scheme(v("9.0")?, 0, v("1.0")?, 1) == Order.Less
+    assert PkgVersion.compare_scheme(v("1.0")?, 1, v("1.1")?, 1) == Order.Less
+    assert PkgVersion.compare_scheme(v("1.0")?, 2, v("1.0")?, 2) == Order.Equal
+}

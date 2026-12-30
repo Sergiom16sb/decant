@@ -40,6 +40,8 @@ pub struct Formula {
     aliases: Vec<str>,
     /// What Homebrew says to do after the keg is linked (`post_install_steps`, or a Ruby `post_install`).
     post_install: PostInstall,
+    /// `version_scheme`: a formula whose version numbers went back raises it, and the new, smaller version is the newer one (version.blood `is_newer`).
+    version_scheme: u64,
     /// `disabled` and `deprecated` (gate.blood).
     standing: Standing,
     /// `conflicts_with`: formulae that must not be linked while this one is (gate.blood).
@@ -94,6 +96,15 @@ fn opt_u64(v: std.json.Value, key: str) -> Result<u64, FormulaError> {
     let x = v.get(key) catch { std.NotFound { .. } => { return .Ok(0) } }
     if x.is_null() { return .Ok(0) }
     match x.as_u64() { .Some(n) => .Ok(n), .None => .Err(FormulaError.WrongType { field: key.clone() }) }
+}
+
+/// Homebrew's schemes are 0 to a handful; a value that cannot be one is refused, not stored.
+pub const MAX_SCHEME: u64 = 1_000_000
+
+fn decode_scheme(root: std.json.Value) -> Result<u64, FormulaError> {
+    let n = opt_u64(root, "version_scheme")?
+    if n > MAX_SCHEME { return .Err(FormulaError.BadValue { field: "version_scheme" }) }
+    .Ok(n)
 }
 
 fn names_of(list: std.json.Value, field: str) -> Result<Vec<ValidName>, FormulaError> {
@@ -264,7 +275,7 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let linux_deps = linux_variations(root)?
     let got = decode_files(root)?
     let aliases = decode_aliases(root, name)
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, post_install, standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, post_install, version_scheme: decode_scheme(root)?, standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),

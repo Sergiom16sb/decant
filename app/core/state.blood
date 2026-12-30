@@ -23,6 +23,8 @@ pub struct Keg {
     /// The keg's formula is keg-only, but the keg was linked because it is a versioned formula that was asked for and alone in its family
     /// (schema 3, family.blood); installing another member of the family that is not keg-only unlinks it again.
     auto_linked: bool,
+    /// The `version_scheme` of the formula when the keg was installed (schema 4, version.blood `is_newer`).
+    scheme: u64,
     state: KegState,
 }
 

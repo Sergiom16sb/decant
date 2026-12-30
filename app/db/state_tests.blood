@@ -39,7 +39,7 @@ test "a keg round-trips with its dependencies, and dependents are found" {
         defer db.close()
         let id = add_keg(mut db, nm("wget")?, ver("1.25.0_1")?, dg("b")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 100, [nm("openssl@3")?, nm("libidn2")?])?
         let k = keg_by_id(mut db, id)?
-        assert k == .Some(decant.core.Keg { id, name: nm("wget")?, version: ver("1.25.0_1")?, store: dg("b")?, reason: decant.core.Reason.Direct, keg_only: false, auto_linked: false, state: decant.core.KegState.Linked })
+        assert k == .Some(decant.core.Keg { id, name: nm("wget")?, version: ver("1.25.0_1")?, store: dg("b")?, reason: decant.core.Reason.Direct, keg_only: false, auto_linked: false, scheme: 0, state: decant.core.KegState.Linked })
         assert dependents_of(mut db, nm("openssl@3")?)?.len() == 1
         assert dependents_of(mut db, nm("zlib")?)?.len() == 0
         assert kegs_named(mut db, nm("wget")?)?.len() == 1
@@ -174,7 +174,7 @@ test "keg_only is stored and read back" {
     }
 }
 
-test "schema 1 to 3: an old state file keeps its kegs, none of them keg-only or auto-linked, and its version is bumped" {
+test "schema 1 to 4: an old state file keeps its kegs, none of them keg-only or auto-linked, all of them under scheme 0, and its version is bumped" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/d")?
         write_v1()?
@@ -185,7 +185,22 @@ test "schema 1 to 3: an old state file keeps its kegs, none of them keg-only or 
         assert kegs[0].name == nm("wget")?
         assert !kegs[0].keg_only
         assert !kegs[0].auto_linked
-        assert stored_version(mut db.db)? == 3
+        assert kegs[0].scheme == 0
+        assert stored_version(mut db.db)? == 4
+    }
+}
+
+test "version scheme: a keg is made under scheme 0, the scheme is recorded after it, and it comes back with the keg" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/d")?
+        let db = open_state(DBPATH)?
+        defer db.close()
+        let a = add_keg(mut db, nm("a")?, ver("1")?, dg("a")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
+        let b = add_keg(mut db, nm("b")?, ver("1")?, dg("b")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
+        set_version_scheme(mut db, b, 3)?
+        assert match keg_by_id(mut db, a)? { .Some(k) => k.scheme == 0, .None => false }
+        assert match keg_by_id(mut db, b)? { .Some(k) => k.scheme == 3, .None => false }
+        assert kegs_named(mut db, nm("b")?)?[0].scheme == 3
     }
 }
 
@@ -198,7 +213,7 @@ test "schema 2 to 3: a state file with a keg-only keg keeps it keg-only, and non
         defer db.close()
         let kegs = all_kegs(mut db)?
         assert kegs.len() == 1 && kegs[0].keg_only && !kegs[0].auto_linked
-        assert stored_version(mut db.db)? == 3
+        assert stored_version(mut db.db)? == 4
     }
 }
 

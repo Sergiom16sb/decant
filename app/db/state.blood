@@ -4,7 +4,7 @@ namespace decant.db
 // (docs/SECURITY.md S11). All of them take the open database by `mut` because the engine's cursor
 // does; none opens or closes it.
 
-const KEG_COLUMNS: str = "id, name, version, store_sha256, reason, state, keg_only, auto_linked"
+const KEG_COLUMNS: str = "id, name, version, store_sha256, reason, state, keg_only, auto_linked, version_scheme"
 
 fn int(n: i64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(n) }
 
@@ -32,6 +32,11 @@ pub fn add_keg(mut db: State, name: decant.core.ValidName, version: decant.core.
     let id = db.db.last_insert_rowid()
     add_deps(mut db, id, deps)?
     id
+}
+
+/// Record the `version_scheme` of the formula the keg `id` was made from (0 is the default and needs no call).
+pub fn set_version_scheme(mut db: State, id: i64, scheme: u64) needs { std.sys.Fs } fails { DbError } {
+    let _ = run(mut db.db, "UPDATE kegs SET version_scheme = ? WHERE id = ?", [int(scheme.to_i64()), int(id)])?
 }
 
 /// Mark keg `id` as linked by the rule for a versioned keg-only formula that was asked for: its formula is keg-only, the keg is not.
@@ -84,7 +89,7 @@ pub fn remove_keg(mut db: State, id: i64) needs { std.sys.Fs } fails { DbError }
 
 /// The installed kegs that list `name` as a runtime dependency.
 pub fn dependents_of(mut db: State, name: decant.core.ValidName) -> Vec<decant.core.Keg> needs { std.sys.Fs } fails { DbError } {
-    kegs_from(ask(mut db.db, "SELECT k.id, k.name, k.version, k.store_sha256, k.reason, k.state, k.keg_only, k.auto_linked FROM kegs k JOIN deps d ON d.keg_id = k.id WHERE d.dep_name = ? ORDER BY k.id", [text(name.token())])?)?
+    kegs_from(ask(mut db.db, "SELECT k.id, k.name, k.version, k.store_sha256, k.reason, k.state, k.keg_only, k.auto_linked, k.version_scheme FROM kegs k JOIN deps d ON d.keg_id = k.id WHERE d.dep_name = ? ORDER BY k.id", [text(name.token())])?)?
 }
 
 /// Record links of keg `keg_id`, `LINKS_PER_INSERT` rows to a statement. One statement per link costs about 10 us in

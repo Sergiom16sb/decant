@@ -72,3 +72,12 @@ test "gate: conflicts that are not plain formula names are skipped, and only as 
     let g = Formula.from_json(gate_record(",\"conflicts_with\":[${std.text.join(many, ",")}]"))?
     assert g.conflicts.len() == 64
 }
+
+test "version_scheme: read as the API has it, 0 when it is missing or null, refused when it is not a number or absurd" {
+    assert Formula.from_json(gate_record(""))?.version_scheme == 0
+    assert Formula.from_json(gate_record(",\"version_scheme\":null"))?.version_scheme == 0
+    assert Formula.from_json(gate_record(",\"version_scheme\":2"))?.version_scheme == 2
+    assert Formula.from_json(gate_record(",\"version_scheme\":\"1\"")) == .Err(FormulaError.WrongType { field: "version_scheme" })
+    assert Formula.from_json(gate_record(",\"version_scheme\":1000001")) == .Err(FormulaError.BadValue { field: "version_scheme" })
+    assert Formula.from_json(gate_record(",\"version_scheme\":18446744073709551615")) == .Err(FormulaError.BadValue { field: "version_scheme" })
+}

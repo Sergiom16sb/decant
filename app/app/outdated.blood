@@ -41,7 +41,7 @@ pub fn outdated_kegs(prefix: str, only: Vec<decant.core.ValidName>) -> Vec<Outda
         for k in kegs { if k.name == n { mine.push(k.clone()) } }
         let found = match newer_than_linked(mine, n)? { .Some(x) => x, .None => { continue } }
         let older: Vec<str> = []
-        for k in mine { if decant.core.PkgVersion.compare(k.version, found.1.version) == decant.core.Order.Less { older.push(k.version.raw()) } }
+        for k in mine { if decant.core.PkgVersion.is_newer(found.1.version, found.1.version_scheme, k.version, k.scheme) { older.push(k.version.raw()) } }
         out.push(Outdated { name: n.token(), installed: older, latest: found.1.version.raw() })
     }
     out

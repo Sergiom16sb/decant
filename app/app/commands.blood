@@ -77,6 +77,13 @@ fn names_present(mut db: decant.db.State) -> Set<str> needs { std.sys.Fs } fails
     out
 }
 
+/// The `version_scheme` the keg `id` was made under, when it is not the default 0 (docs/adr/0025). Written after the keg, like `auto_linked`: a crash between
+/// the two leaves 0, which only matters for the 130 formulae whose scheme is not.
+fn record_scheme(mut db: decant.db.State, id: i64, f: decant.core.Formula) needs { std.sys.Fs } fails { UseError } {
+    if f.version_scheme == 0 { return }
+    decant.db.set_version_scheme(mut db, id, f.version_scheme) catch { e => { fail UseError.Db { why: e } } }
+}
+
 /// `opt/<alias>` for the keg `id` (docs/adr/0020). What cannot be linked is a note, not a failure: an alias is a convenience.
 fn link_aliases_of(mut db: decant.db.State, prefix: str, id: i64, f: decant.core.Formula, mut lines: PostLines) needs { std.sys.Fs } fails { UseError } {
     if f.aliases.len() == 0 { return }
@@ -315,6 +322,7 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     if !keg_only { unlink_family(mut db, prefix, s.formula.name, mut report.post)? }
     let staged = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     match family { .Link => { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }, _ => {} }
+    record_scheme(mut db, staged.id, s.formula)?
     link_aliases_of(mut db, prefix, staged.id, s.formula, mut report.post)?
     if staged.kept.len() > 0 { report.post.notes.push("${name}: ${decant.core.printable(std.text.join(staged.kept, ", "))} holds Homebrew placeholders that only text files get; they stay as they are, as in Homebrew") }
     report.installed.push("${name} ${s.formula.version.raw()}")
@@ -386,7 +394,7 @@ fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only
 fn newer_than_linked(kegs: Vec<decant.core.Keg>, n: decant.core.ValidName) -> Option<(decant.core.Keg, decant.core.Formula)> needs { decant.core.Registry } fails { UseError } {
     let cur = match linked_of(kegs) { .Some(k) => k, .None => { return .None } }
     let latest = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
-    if decant.core.PkgVersion.compare(latest.version, cur.version) != decant.core.Order.Greater { return .None }
+    if !decant.core.PkgVersion.is_newer(latest.version, latest.version_scheme, cur.version, cur.scheme) { return .None }
     .Some((cur, latest))
 }
 
@@ -414,11 +422,13 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
     if s.formula.name == n {
         let staged = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only && (cur.keg_only || !s.formula.versioned_keg_only), s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
         if cur.auto_linked { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }
+        record_scheme(mut db, staged.id, s.formula)?
         own_interpreters(prefix, host, s.formula, mut lines)
         switch_to(mut db, prefix, host.built_for, s.formula.name, s.formula.version) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
         link_aliases_of(mut db, prefix, staged.id, s.formula, mut lines)?
     } else {
         let dep = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        record_scheme(mut db, dep.id, s.formula)?
         link_aliases_of(mut db, prefix, dep.id, s.formula, mut lines)?
         own_interpreters(prefix, host, s.formula, mut lines)
     }
@@ -455,9 +465,9 @@ pub fn rollback_formula(prefix: str, built_for: str, name: decant.core.ValidName
 fn previous_of(kegs: Vec<decant.core.Keg>, cur: decant.core.Keg) -> Option<decant.core.Keg> {
     let best: Option<decant.core.Keg> = .None
     for k in kegs {
-        if decant.core.PkgVersion.compare(k.version, cur.version) != decant.core.Order.Less { continue }
+        if decant.core.PkgVersion.compare_scheme(k.version, k.scheme, cur.version, cur.scheme) != decant.core.Order.Less { continue }
         match best {
-            .Some(b) => { if decant.core.PkgVersion.compare(k.version, b.version) == decant.core.Order.Greater { best = .Some(k.clone()) } },
+            .Some(b) => { if decant.core.PkgVersion.compare_scheme(k.version, k.scheme, b.version, b.scheme) == decant.core.Order.Greater { best = .Some(k.clone()) } },
             .None => { best = .Some(k.clone()) },
         }
     }

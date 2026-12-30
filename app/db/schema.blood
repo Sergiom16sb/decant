@@ -4,7 +4,7 @@ namespace decant.db
 // of single statements run in one transaction together with the version bump, so a crash leaves
 // the old version or the new one. A file with a higher version is refused, never touched.
 
-pub const SCHEMA_VERSION: i64 = 3
+pub const SCHEMA_VERSION: i64 = 4
 
 fn migration_1() -> Vec<str> {
     [
@@ -26,7 +26,12 @@ fn migration_3() -> Vec<str> {
     ["ALTER TABLE kegs ADD COLUMN auto_linked INTEGER NOT NULL DEFAULT 0 CHECK(auto_linked IN (0, 1))"]
 }
 
-fn migration(version: i64) -> Vec<str> { if version == 1 { migration_1() } else if version == 2 { migration_2() } else { migration_3() } }
+/// Schema 4: the `version_scheme` of the keg's formula when it was installed (docs/adr/0025), which Homebrew keeps in the keg's receipt. Rows of schema 3 have 0.
+fn migration_4() -> Vec<str> {
+    ["ALTER TABLE kegs ADD COLUMN version_scheme INTEGER NOT NULL DEFAULT 0 CHECK(version_scheme >= 0)"]
+}
+
+fn migration(version: i64) -> Vec<str> { if version == 1 { migration_1() } else if version == 2 { migration_2() } else if version == 3 { migration_3() } else { migration_4() } }
 
 fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Text(std.bytes.of_str(s)) }
 
