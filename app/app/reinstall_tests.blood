@@ -1,0 +1,92 @@
+namespace decant.app
+
+// `reinstall_formulae` (docs/adr/0032).
+
+test "reinstall: a damaged keg is made again from the store with no network, and it stays linked and asked for" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        assert read("bin/tool")? == "TOOL1"
+        std.sys.Fs.write_atomic("${PREFIX}/Cellar/tool/1.0/bin/tool", std.bytes.of_str("BROKEN"))?
+        std.sys.Fs.write_atomic("${PREFIX}/Cellar/tool/1.0/stray", std.bytes.of_str("left over"))?
+        assert read("bin/tool")? == "BROKEN"
+        // the registry serves the formulae and no bottles: nothing may be downloaded
+        let h = host()?
+        let tool = roots(["tool"])?
+        provide { FakeRegistry(w.0.clone(), []) } {
+            let got = reinstall_formulae(PREFIX, h, tool, true)?
+            assert got.0 == ["tool 1.0"]
+        }
+        assert read("bin/tool")? == "TOOL1"
+        assert !exists("Cellar/tool/1.0/stray")?
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+    }
+}
+
+test "reinstall: a dependency keeps being a dependency, so autoremove still sees it that way" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let _ = reinstall_formulae(PREFIX, host()?, roots(["lib"])?, true)?
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        assert autoremove_formulae(PREFIX, host()?, false)? == ["lib 1.0"]
+    }
+}
+
+test "reinstall: a formula that is out of date is upgraded, and the old version stays for rollback" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let got = reinstall_formulae(PREFIX, host()?, roots(["tool"])?, true)?
+            assert got.0 == ["tool 1.0 -> 1.1"]
+        }
+        assert read("bin/tool")? == "TOOL11"
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct, tool 1.1 linked direct"
+    }
+}
+
+test "reinstall: the other versions are not touched, and what is not installed or is pinned is refused before anything changes" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        std.sys.Fs.write_atomic("${PREFIX}/Cellar/lib/1.0/bin/lib", std.bytes.of_str("BROKEN"))?
+        let h = host()?
+        let nope = roots(["lib", "nope"])?
+        let r: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, h, nope, true)?) } catch { e => .Err(e) }
+        assert match r { .Err(UseError.NotInstalled { name }) => name == "nope", _ => false }
+        // lib comes first in the list and was not reinstalled
+        assert read("Cellar/lib/1.0/bin/lib")? == "BROKEN"
+        let _ = pin_formulae(PREFIX, roots(["lib"])?)?
+        let both = roots(["tool", "lib"])?
+        let p: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, h, both, true)?) } catch { e => .Err(e) }
+        assert match p { .Err(UseError.Pinned { name, forceable }) => name == "lib" && !forceable, _ => false }
+        assert read("Cellar/lib/1.0/bin/lib")? == "BROKEN"
+    }
+}
+
+test "reinstall: when the bottle has to be fetched and cannot be, the keg is still there, and when the API serves an older version than the installed one it says so" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        std.sys.Fs.write_atomic("${PREFIX}/Cellar/tool/1.0/bin/tool", std.bytes.of_str("BROKEN"))?
+        std.sys.Fs.remove_tree("${PREFIX}/store")?
+        let h = host()?
+        let tool = roots(["tool"])?
+        provide { FakeRegistry(w.0.clone(), []) } {
+            let r: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, h, tool, true)?) } catch { e => .Err(e) }
+            assert match r { .Err(UseError.Fetch { .. }) => true, _ => false }
+        }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        assert read("bin/tool")? == "BROKEN"
+        // the registry now serves 1.0 and 1.1 is installed
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, h, [], true)? }
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } {
+            let r: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, h, tool, true)?) } catch { e => .Err(e) }
+            assert match r { .Err(UseError.StaleSteps { .. }) => true, _ => false }
+        }
+    }
+}

@@ -123,7 +123,7 @@ pub fn render_error(e: UseError) -> str {
         .Locked => "another decant is running (the lock is held)",
         .NotInstalled { name } => "${p(name)} is not installed",
         .Refused { name, why } => refusal_text(name, why),
-        .Pinned { name } => "${p(name)} is pinned: unpin it to uninstall it (or use --force)",
+        .Pinned { name, forceable } => "${p(name)} is pinned: unpin it first${if forceable { " (or use --force)" } else { "" }}",
         .NoPrevious { name } => "no older version of ${p(name)} is installed",
         .StaleSteps { name, installed, served } => "${p(name)} ${p(installed)} is installed and the formula API serves ${p(served)}: run `decant upgrade ${p(name)}` first",
         .Db { why } => "the state file: ${p(std.text.show(why))}",
