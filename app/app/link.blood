@@ -157,6 +157,26 @@ pub fn link_keg(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> L
     relink(mut db, prefix, keg, .None)?
 }
 
+/// Turn a linked keg into an ordinary keg-only keg: its links go, `opt/NAME` stays (Homebrew's `unlink_link_overwrite_formulae`, issue #7). The ledger
+/// changes first, in one transaction; the symlinks that the ledger no longer names are removed after it, so a crash leaves what `doctor` cleans up.
+/// Returns how many links were removed.
+pub fn demote_to_keg_only(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> u64 needs { std.sys.Fs } fails { LinkError } {
+    let rows = decant.db.links_of(mut db, keg.id) catch { e => { fail db_err(e) } }
+    let opt = decant.core.opt_spec(keg.name.token(), keg.version.raw())
+    let stale: Vec<decant.core.LinkRow> = []
+    for r in rows { if r.path != opt.path { stale.push(r.clone()) } }
+    let done: Result<(), LinkError> = decant.db.atomically(mut db, lift_db, |mut d| {
+        try {
+            decant.db.delete_links(mut d, keg.id) catch { e => { fail db_err(e) } }
+            decant.db.add_links(mut d, keg.id, [decant.core.LinkRow { path: opt.path.clone(), target: opt.target.clone() }]) catch { e => { fail db_err(e) } }
+            decant.db.make_keg_only(mut d, keg.id) catch { e => { fail db_err(e) } }
+            .Ok(())
+        } catch { e => .Err(e) }
+    })
+    match done { .Ok(_) => {}, .Err(e) => { fail e } }
+    remove_rows(prefix, stale)?
+}
+
 /// Remove the symlinks of ledger rows that are no longer in the ledger.
 pub fn remove_rows(prefix: str, rows: Vec<decant.core.LinkRow>) -> u64 needs { std.sys.Fs } fails { LinkError } {
     let removed: u64 = 0

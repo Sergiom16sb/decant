@@ -39,7 +39,7 @@ test "a keg round-trips with its dependencies, and dependents are found" {
         defer db.close()
         let id = add_keg(mut db, nm("wget")?, ver("1.25.0_1")?, dg("b")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 100, [nm("openssl@3")?, nm("libidn2")?])?
         let k = keg_by_id(mut db, id)?
-        assert k == .Some(decant.core.Keg { id, name: nm("wget")?, version: ver("1.25.0_1")?, store: dg("b")?, reason: decant.core.Reason.Direct, keg_only: false, state: decant.core.KegState.Linked })
+        assert k == .Some(decant.core.Keg { id, name: nm("wget")?, version: ver("1.25.0_1")?, store: dg("b")?, reason: decant.core.Reason.Direct, keg_only: false, auto_linked: false, state: decant.core.KegState.Linked })
         assert dependents_of(mut db, nm("openssl@3")?)?.len() == 1
         assert dependents_of(mut db, nm("zlib")?)?.len() == 0
         assert kegs_named(mut db, nm("wget")?)?.len() == 1
@@ -174,7 +174,7 @@ test "keg_only is stored and read back" {
     }
 }
 
-test "schema 1 to 2: an old state file keeps its kegs, none of them keg-only, and its version is bumped" {
+test "schema 1 to 3: an old state file keeps its kegs, none of them keg-only or auto-linked, and its version is bumped" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/d")?
         write_v1()?
@@ -184,8 +184,47 @@ test "schema 1 to 2: an old state file keeps its kegs, none of them keg-only, an
         assert kegs.len() == 1
         assert kegs[0].name == nm("wget")?
         assert !kegs[0].keg_only
-        assert stored_version(mut db.db)? == 2
+        assert !kegs[0].auto_linked
+        assert stored_version(mut db.db)? == 3
     }
+}
+
+test "schema 2 to 3: a state file with a keg-only keg keeps it keg-only, and none is auto-linked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/d")?
+        write_v1()?
+        write_v2()?
+        let db = open_state(DBPATH)?
+        defer db.close()
+        let kegs = all_kegs(mut db)?
+        assert kegs.len() == 1 && kegs[0].keg_only && !kegs[0].auto_linked
+        assert stored_version(mut db.db)? == 3
+    }
+}
+
+test "auto_linked: set on a keg, read back, and cleared when the keg is made an ordinary keg-only keg" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let a = add_keg(mut db, nm("openssl@3")?, ver("3.5.0")?, dg("a")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
+        let b = add_keg(mut db, nm("zlib")?, ver("1.3")?, dg("b")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
+        assert match keg_by_id(mut db, a)? { .Some(k) => !k.auto_linked, .None => false }
+        set_auto_linked(mut db, a)?
+        assert match keg_by_id(mut db, a)? { .Some(k) => k.auto_linked && !k.keg_only, .None => false }
+        assert match keg_by_id(mut db, b)? { .Some(k) => !k.auto_linked, .None => false }
+        make_keg_only(mut db, a)?
+        assert match keg_by_id(mut db, a)? { .Some(k) => k.keg_only && !k.auto_linked, .None => false }
+        assert match keg_by_id(mut db, b)? { .Some(k) => !k.keg_only, .None => false }
+    }
+}
+
+/// The same file after the migration to schema 2, its keg keg-only.
+fn write_v2() needs { std.sys.Fs } fails { DbError } {
+    let old = bsqlite.Database.open_rw(DBPATH) catch { e => { fail sql_error(e) } }
+    defer old.close()
+    for stmt in migration_2() { let _ = old.exec(stmt) catch { e => { fail sql_error(e) } } }
+    let _ = old.exec("UPDATE kegs SET keg_only = 1") catch { e => { fail sql_error(e) } }
+    let _ = old.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'") catch { e => { fail sql_error(e) } }
 }
 
 /// A state file as schema 1 wrote it, with one keg.
