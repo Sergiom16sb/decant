@@ -67,6 +67,14 @@ fn names_installed(mut db: decant.db.State) -> Set<str> needs { std.sys.Fs } fai
     out
 }
 
+/// The name of every keg in the ledger, whatever its state: what Homebrew calls "a version is installed".
+fn names_present(mut db: decant.db.State) -> Set<str> needs { std.sys.Fs } fails { UseError } {
+    let out: Set<str> = Set.new()
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    for k in kegs { out.insert(k.name.token()) }
+    out
+}
+
 fn contains_name(names: Vec<decant.core.ValidName>, n: decant.core.ValidName) -> bool {
     for x in names { if x == n { return true } }
     false
@@ -252,14 +260,21 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     report.phases.extract = report.phases.extract + got.phases.extract
     let k0 = std.sys.Clock.now()
     let reason = if contains_name(names, s.formula.name) { asked_as } else { decant.core.Reason.Dependency }
-    let staged = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+    // a versioned keg-only formula that was asked for and is alone in its family is linked, as Homebrew does (docs/adr/0019)
+    let family = decant.core.versioned_link(s.formula, reason, names_present(mut db)?)
+    let keg_only = match family { .Link => false, _ => s.formula.keg_only }
+    let staged = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     if staged.kept.len() > 0 { report.post.notes.push("${name}: ${decant.core.printable(std.text.join(staged.kept, ", "))} holds Homebrew placeholders that only text files get; they stay as they are, as in Homebrew") }
     report.installed.push("${name} ${s.formula.version.raw()}")
     own_interpreters(prefix, host, s.formula, mut report.post)
     etc_var(prefix, s.formula)?
     link_runtime(prefix, host, mut report.post)?
     post_for(mut db, prefix, s.formula, post, mut report.post)
-    if s.formula.keg_only { report.keg_only.push(name.clone()) }
+    if keg_only { report.keg_only.push(name.clone()) }
+    match family {
+        .Kept { because } => { report.post.notes.push("${name} is not linked because ${std.text.join(because, ", ")} ${if because.len() == 1 { "is" } else { "are" }} installed, as in Homebrew: it stays in opt/${name}") },
+        _ => {},
+    }
     report.phases.keg = report.phases.keg + (std.sys.Clock.now() - k0)
 }
 
@@ -336,7 +351,7 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
     let spent = Phases.zero()
     let digest = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
     if s.formula.name == n {
-        let _ = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let _ = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only && (cur.keg_only || !s.formula.versioned_keg_only), s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
         own_interpreters(prefix, host, s.formula, mut lines)
         switch_to(mut db, prefix, host.built_for, s.formula.name, s.formula.version) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     } else {

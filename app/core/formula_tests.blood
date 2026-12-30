@@ -123,6 +123,10 @@ test "keg-only: reasons that only hold on macOS do not make a formula keg-only o
 
 test "keg-only: versioned formulae and free-text reasons stay keg-only, and so does a flag without a reason" {
     assert decode(with_keg_only("{\"reason\":\":versioned_formula\",\"explanation\":\"\"}"))?.keg_only == true
+    assert decode(with_keg_only("{\"reason\":\":versioned_formula\",\"explanation\":\"\"}"))?.versioned_keg_only == true
+    assert decode(with_keg_only("{\"reason\":\"it conflicts with OpenSSL\",\"explanation\":\"\"}"))?.versioned_keg_only == false
+    assert decode(with_keg_only("null"))?.versioned_keg_only == false
+    assert decode(with_keg_only("{\"reason\":\":provided_by_macos\",\"explanation\":\"\"}"))?.versioned_keg_only == false
     assert decode(with_keg_only("{\"reason\":\"it conflicts with OpenSSL\",\"explanation\":\"\"}"))?.keg_only == true
     assert decode(with_keg_only("null"))?.keg_only == true
     assert decode(with_keg_only("\"odd\""))?.keg_only == true

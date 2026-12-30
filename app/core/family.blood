@@ -1,0 +1,40 @@
+namespace decant.core
+
+// Versioned keg-only formulae (`postgresql@17`, `python@3.13`): Homebrew 7 links one by itself when the user asked for it and no other
+// member of its family is installed (`formula_installer.rb`, `auto_link_versioned_keg_only?`, read 2026-12-29). The family of a formula is
+// the unversioned name, the other versions and the `-full` variant of each; Homebrew finds them in the tap, decant by their names.
+
+/// `name` without its `-full` suffix and without a trailing `@version` (digits and dots only): the part the members of a family share.
+pub fn family_base(name: str) -> str {
+    let n = if name.ends_with("-full") { name[0..name.len() - 5].clone() } else { name.clone() }
+    let at = n.find("@") catch { std.NotFound { .. } => { return n } }
+    let tail = n[at + 1..n.len()]
+    if tail.len() == 0 { return n }
+    for i in 0..tail.len() { let b = tail.byte(i); if !(b == 46u8 || (b >= 48u8 && b <= 57u8)) { return n } }
+    n[0..at].clone()
+}
+
+/// Whether `a` and `b` are two different members of one family.
+pub fn same_family(a: str, b: str) -> bool { a != b && family_base(a) == family_base(b) }
+
+/// What to do with a versioned keg-only formula that is being installed.
+@derive(Eq, Show)
+pub enum VersionedLink {
+    /// Not a versioned keg-only formula asked for by the user: the formula's own `keg_only` decides.
+    NotApplicable,
+    /// Link it, as if it were not keg-only.
+    Link,
+    /// Keep it keg-only because these members of its family are installed.
+    Kept { because: Vec<str> },
+}
+
+/// `present` holds the name of every installed keg, of any state. Installing a formula that is already there is not a case here: it is refused earlier.
+pub fn versioned_link(f: Formula, reason: Reason, present: Set<str>) -> VersionedLink {
+    if !f.keg_only || !f.versioned_keg_only || reason != Reason.Direct { return .NotApplicable }
+    let me = f.name.token()
+    let others: Vec<str> = []
+    for p in present.items_view() { if same_family(me, p) { others.push(p.clone()) } }
+    if others.len() == 0 { return .Link }
+    others.sort()
+    .Kept { because: others }
+}

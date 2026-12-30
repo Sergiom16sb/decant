@@ -551,3 +551,74 @@ fn tool_with_version(version: str, odd: Odd) -> (Vec<(str, str)>, Vec<(str, Vec<
     let sha = sha_hex(bytes)
     single("tool", formula_text_with("tool", version, [], sha, ":any_skip_relocation", odd), sha, bytes)
 }
+
+/// A formula whose reason for being keg-only is the one of `postgresql@17`: versioned.
+fn versioned_pub(name: str, version: str, deps: Vec<str>) -> Pub fails { tar.Error } {
+    let p = published(name, version, deps, "BIN-${name}-${version}")?
+    Pub { json: (p.json.0.clone(), p.json.1.replace("\"keg_only\":false", "\"keg_only\":true,\"keg_only_reason\":{\"reason\":\":versioned_formula\",\"explanation\":\"\"}")), blob: p.blob.clone() }
+}
+
+fn versioned_world(v17: str) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([versioned_pub("pg@17", v17, [])?, versioned_pub("pg@16", "1.0", [])?, versioned_pub("pg@15", "1.0", [])?, published("app", "1.0", ["pg@17"], "APP")?, published("pgbouncer", "1.0", [], "PGB")?])
+}
+
+test "install: a versioned keg-only formula that was asked for, alone in its family, is linked as Homebrew does" {
+    let w = versioned_world("1.0")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        // another formula that only looks related by its name does not count
+        let _ = try_install(["pgbouncer"])?
+        let r = try_install(["pg@17"])?
+        assert match r { .Ok(rep) => rep.keg_only.len() == 0 && rep.post.notes.len() == 0, .Err(_) => false }
+        assert list_kegs(PREFIX)? == ["pg@17 1.0 linked direct", "pgbouncer 1.0 linked direct"]
+        assert read("bin/pg@17")? == "BIN-pg@17-1.0"
+    }
+}
+
+test "install: a versioned keg-only formula stays keg-only when another member of its family is installed, and says which" {
+    let w = versioned_world("1.0")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["pg@17"])?
+        let r = try_install(["pg@16"])?
+        assert match r { .Ok(rep) => rep.keg_only == ["pg@16"] && rep.post.notes == ["pg@16 is not linked because pg@17 is installed, as in Homebrew: it stays in opt/pg@16"], .Err(_) => false }
+        assert list_kegs(PREFIX)? == ["pg@16 1.0 linked direct keg-only", "pg@17 1.0 linked direct"]
+        assert !exists("bin/pg@16")?
+        assert target_of("opt/pg@16")? == "../Cellar/pg@16/1.0"
+        // with two members there, both are named
+        let again = try_install(["pg@15"])?
+        assert match again { .Ok(rep) => rep.post.notes == ["pg@15 is not linked because pg@16, pg@17 are installed, as in Homebrew: it stays in opt/pg@15"], .Err(_) => false }
+    }
+}
+
+test "install: two versions of one family asked for in one command: the first one named is linked, the other is not" {
+    let w = versioned_world("1.0")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["pg@16", "pg@17"])?
+        assert match r { .Ok(rep) => rep.keg_only == ["pg@17"], .Err(_) => false }
+        assert list_kegs(PREFIX)? == ["pg@16 1.0 linked direct", "pg@17 1.0 linked direct keg-only"]
+    }
+}
+
+test "install: a versioned keg-only formula that comes in as a dependency is not linked" {
+    let w = versioned_world("1.0")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["app"])?
+        assert match r { .Ok(rep) => rep.keg_only == ["pg@17"], .Err(_) => false }
+        assert list_kegs(PREFIX)? == ["app 1.0 linked direct", "pg@17 1.0 linked dependency keg-only"]
+        assert !exists("bin/pg@17")?
+    }
+}
+
+test "upgrade: a versioned keg that was linked stays linked, one that was kept keg-only stays keg-only" {
+    let w = versioned_world("1.0")?
+    let n = registry_of([versioned_pub("pg@17", "1.1", [])?, versioned_pub("pg@16", "1.1", [])?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["pg@17"])?; let _ = try_install(["pg@16"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let up = upgrade_formulae(PREFIX, host()?, [], true)?.0
+            assert up.len() == 2
+            assert list_kegs(PREFIX)? == ["pg@16 1.0 unlinked direct keg-only", "pg@16 1.1 linked direct keg-only", "pg@17 1.0 unlinked direct", "pg@17 1.1 linked direct"]
+            assert read("bin/pg@17")? == "BIN-pg@17-1.1"
+            assert !exists("bin/pg@16")?
+        }
+    }
+}
