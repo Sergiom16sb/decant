@@ -21,6 +21,8 @@ pub enum UseError {
     Refused { name: str, why: decant.core.Refusal },
     /// No older version of this formula is installed.
     NoPrevious { name: str },
+    /// `uninstall` of a pinned formula (docs/adr/0031): `unpin` it first, or `--force`.
+    Pinned { name: str },
     /// `postinstall` found that the formula API serves another version than the installed one: its steps are not that keg's.
     StaleSteps { name: str, installed: str, served: str },
     Io { what: str },
@@ -32,7 +34,7 @@ pub enum UseError {
 /// A refusal is something the user can fix; everything else is the environment failing (exit 2 and 1).
 pub fn UseError.is_refusal(e: UseError) -> bool {
     match e {
-        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } | .StaleSteps { .. } | .Refused { .. } => true,
+        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } | .Pinned { .. } | .StaleSteps { .. } | .Refused { .. } => true,
 
         .Install { why, .. } => match why {
             InstallError.HasDependents { .. } | InstallError.AnotherVersionLinked { .. } | InstallError.Link { .. } => true,
@@ -367,6 +369,12 @@ pub fn uninstall_formulae(prefix: str, host: decant.core.Host, names: Vec<decant
 
 fn uninstall_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
     let removed: Vec<str> = []
+    // a pin is a refusal before anything is removed (Homebrew says it per formula and goes on; `--force` takes the pin with it)
+    if !force {
+        for n in names.clone() {
+            if is_pinned(mut db, n)? { fail UseError.Pinned { name: n.token() } }
+        }
+    }
     for n in names {
         let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
         if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
@@ -374,6 +382,7 @@ fn uninstall_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, na
             uninstall_keg(mut db, prefix, k, force) catch { e => { fail UseError.Install { name: n.token(), why: e } } }
             removed.push("${n.token()} ${k.version.raw()}")
         }
+        let _ = decant.db.unpin(mut db, n) catch { e => { fail UseError.Db { why: e } } }
         // the loader link follows the glibc formula: without it the link goes back to the machine's loader, and does not dangle
         if n.token() == "glibc" && host.built_for == decant.core.BUILT_FOR_LINUX { prepare_loader(prefix, host)? }
     }
@@ -390,7 +399,8 @@ fn installed_view(mut db: decant.db.State) -> Vec<decant.core.Installed> needs {
         seen.insert(k.name.token())
         let mine: Vec<decant.core.Keg> = []
         for x in kegs { if x.name == k.name { mine.push(x.clone()) } }
-        let asked = false
+        // a pinned formula stays whatever its reason, and keeps what it needs (Homebrew takes pinned formulae out of the candidates)
+        let asked = is_pinned(mut db, k.name)?
         for x in mine { if x.reason == decant.core.Reason.Direct { asked = true } }
         let rep = match linked_of(mine) { .Some(l) => l, .None => newest_of(mine) }
         let deps = decant.db.deps_of(mut db, rep.id) catch { e => { fail UseError.Db { why: e } } }
@@ -477,14 +487,50 @@ fn linked_of(kegs: Vec<decant.core.Keg>) -> Option<decant.core.Keg> {
     .None
 }
 
+fn is_pinned(mut db: decant.db.State, n: decant.core.ValidName) -> bool needs { std.sys.Fs } fails { UseError } {
+    match decant.db.pinned_version(mut db, n) catch { e => { fail UseError.Db { why: e } } } { .Some(_) => true, .None => false }
+}
+
+/// `decant pin NAME...` (Homebrew's `brew pin`, docs/adr/0031): `upgrade` leaves the formula alone, `cleanup` keeps the version that is pinned, `uninstall` refuses it and
+/// `autoremove` keeps it. The pin records the newest installed version. Returns a note for each formula that was pinned already.
+pub fn pin_formulae(prefix: str, names: Vec<decant.core.ValidName>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(pin_in(mut db, names)?) } catch { e => .Err(e) })?
+}
+
+fn pin_in(mut db: decant.db.State, names: Vec<decant.core.ValidName>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let notes: Vec<str> = []
+    for n in names {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
+        if is_pinned(mut db, n)? { notes.push("${n.token()} already pinned"); continue }
+        decant.db.pin(mut db, n, newest_of(kegs).version.raw()) catch { e => { fail UseError.Db { why: e } } }
+    }
+    notes
+}
+
+/// `decant unpin NAME...` (Homebrew's `brew unpin`). Returns a note for each formula that was not pinned.
+pub fn unpin_formulae(prefix: str, names: Vec<decant.core.ValidName>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(unpin_in(mut db, names)?) } catch { e => .Err(e) })?
+}
+
+fn unpin_in(mut db: decant.db.State, names: Vec<decant.core.ValidName>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let notes: Vec<str> = []
+    for n in names {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
+        if !(decant.db.unpin(mut db, n) catch { e => { fail UseError.Db { why: e } } }) { notes.push("${n.token()} not pinned") }
+    }
+    notes
+}
+
 /// Move each linked formula to the newest version the formula API offers. Returns `name old -> new`.
 /// The new keg is built and staged first; the switch is one transaction; the old version stays
-/// (unlinked) for `rollback` until `cleanup` is told otherwise.
-pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+/// (unlinked) for `rollback` until `cleanup` is told otherwise. A pinned formula is not moved: the third part is `name pinned -> new` for each pinned one the API has a newer version of.
+pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     locked(prefix, |mut db| try { .Ok(upgrade_in(mut db, prefix, host, only, post)?) } catch { e => .Err(e) })?
 }
 
-fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix, false)?
     let all = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
     let names: Vec<decant.core.ValidName> = []
@@ -493,14 +539,22 @@ fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only
     }
     for n in only { if !contains_name(names, n) { fail UseError.NotInstalled { name: n.token() } } }
     let done: Vec<str> = []
+    let held: Vec<str> = []
     let lines = PostLines.empty()
     let at: u64 = 0
     for n in names.clone() {
         stop_if_asked(done, names.len() - at)?
         at = at + 1
-        match upgrade_one(mut db, prefix, host, n, post, mut lines)? { .Some(line) => { done.push(line) }, .None => {} }
+        let pin = decant.db.pinned_version(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        match pin {
+            .Some(v) => {
+                let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+                match newer_than_linked(kegs, n)? { .Some(x) => { held.push("${n.token()} ${v} -> ${x.1.version.raw()}") }, .None => {} }
+            },
+            .None => { match upgrade_one(mut db, prefix, host, n, post, mut lines)? { .Some(line) => { done.push(line) }, .None => {} } },
+        }
     }
-    (done, lines)
+    (done, lines, held)
 }
 
 /// The linked keg of `n` among `kegs` and the formula API's record of it, when the API serves a newer version than the linked one. `upgrade` moves
@@ -753,8 +807,9 @@ pub fn auto_cleanup(prefix: str, host: decant.core.Host, touched: Vec<decant.cor
     lines
 }
 
-/// The kegs `cleanup` may remove: of each formula with more than one keg, all but the newest by `[scheme, version]`, and of those the ones that are not linked (the others are `skipped`).
-fn old_kegs(kegs: Vec<decant.core.Keg>, only: Vec<decant.core.ValidName>, mut skipped: Vec<str>) -> Vec<decant.core.Keg> {
+/// The kegs `cleanup` may remove: of each formula with more than one keg, all but the newest by `[scheme, version]`, and of those the ones that are neither linked nor the
+/// version it is pinned at, `pins` being `name version` of each pin (the others are `skipped`, with the reason).
+fn old_kegs(kegs: Vec<decant.core.Keg>, only: Vec<decant.core.ValidName>, pins: Set<str>, mut skipped: Vec<str>) -> Vec<decant.core.Keg> {
     let out: Vec<decant.core.Keg> = []
     let seen: Set<str> = Set.new()
     for k in kegs {
@@ -767,7 +822,8 @@ fn old_kegs(kegs: Vec<decant.core.Keg>, only: Vec<decant.core.ValidName>, mut sk
         let newest = newest_of(mine)
         for x in kegs {
             if x.name != k.name || x.id == newest.id { continue }
-            if x.state == decant.core.KegState.Linked { skipped.push("${x.name.token()} ${x.version.raw()}") } else { out.push(x.clone()) }
+            let at = "${x.name.token()} ${x.version.raw()}"
+            if x.state == decant.core.KegState.Linked { skipped.push("${at} is linked") } else if pins.contains(at.clone()) { skipped.push("${at} is pinned") } else { out.push(x.clone()) }
         }
     }
     out
@@ -776,7 +832,9 @@ fn old_kegs(kegs: Vec<decant.core.Keg>, only: Vec<decant.core.ValidName>, mut sk
 fn cleanup_in(mut db: decant.db.State, prefix: str, opts: CleanupOpts) -> Cleaned needs { std.sys.Fs, std.sys.Clock } fails { UseError } {
     let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
     let skipped: Vec<str> = []
-    let old = old_kegs(kegs, opts.only, mut skipped)
+    let pins: Set<str> = Set.new()
+    for pin in decant.db.all_pins(mut db) catch { e => { fail UseError.Db { why: e } } } { pins.insert("${pin.0} ${pin.1}") }
+    let old = old_kegs(kegs, opts.only, pins, mut skipped)
     let gone: Vec<str> = []
     let dropped: Set<i64> = Set.new()
     for k in old {

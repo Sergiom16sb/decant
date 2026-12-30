@@ -171,6 +171,31 @@ pub fn delete_links(mut db: State, keg_id: i64) needs { std.sys.Fs } fails { DbE
     let _ = run(mut db.db, "DELETE FROM links WHERE keg_id = ?", [int(keg_id)])?
 }
 
+/// Pin `name` at `version` (the newest installed one when the user pinned it); pinning again replaces the version.
+pub fn pin(mut db: State, name: decant.core.ValidName, version: str) needs { std.sys.Fs } fails { DbError } {
+    let _ = run(mut db.db, "INSERT OR REPLACE INTO pins(name, version) VALUES (?, ?)", [text(name.token()), text(version)])?
+}
+
+/// Remove the pin of `name`; true when there was one.
+pub fn unpin(mut db: State, name: decant.core.ValidName) -> bool needs { std.sys.Fs } fails { DbError } {
+    run(mut db.db, "DELETE FROM pins WHERE name = ?", [text(name.token())])? > 0
+}
+
+/// The version `name` is pinned at, if it is pinned.
+pub fn pinned_version(mut db: State, name: decant.core.ValidName) -> Option<str> needs { std.sys.Fs } fails { DbError } {
+    let rs = ask(mut db.db, "SELECT version FROM pins WHERE name = ?", [text(name.token())])?
+    if rs.len() == 0 { return .None }
+    .Some(cell_text(rs, 0, 0)?)
+}
+
+/// Every pin as `(name, version)`, by name.
+pub fn all_pins(mut db: State) -> Vec<(str, str)> needs { std.sys.Fs } fails { DbError } {
+    let rs = ask(mut db.db, "SELECT name, version FROM pins ORDER BY name", [])?
+    let out: Vec<(str, str)> = []
+    for i in 0..rs.len() { out.push((cell_text(rs, i, 0)?, cell_text(rs, i, 1)?)) }
+    out
+}
+
 /// Every link path in the ledger, for `doctor`.
 pub fn all_link_paths(mut db: State) -> Vec<str> needs { std.sys.Fs } fails { DbError } {
     let rs = ask(mut db.db, "SELECT link_path FROM links ORDER BY id", [])?

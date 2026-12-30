@@ -252,7 +252,7 @@ test "outdated: a formula that is not installed is refused, and a network that i
 test "outdated: the json is the v2 document of brew outdated --json" {
     let none: Vec<Outdated> = []
     assert std.text.join(render_outdated(none, OutdatedShow.Json), "\n") == "{\n  \"formulae\": [],\n  \"casks\": []\n}"
-    let two: Vec<Outdated> = [Outdated { name: "a", installed: ["1.0"], latest: "1.1" }, Outdated { name: "b@2", installed: ["1", "1.5_1"], latest: "2" }]
+    let two: Vec<Outdated> = [Outdated { name: "a", installed: ["1.0"], latest: "1.1", pinned: .None }, Outdated { name: "b@2", installed: ["1", "1.5_1"], latest: "2", pinned: .Some("1.5_1") }]
     let want = std.text.join([
         "{",
         "  \"formulae\": [",
@@ -272,8 +272,8 @@ test "outdated: the json is the v2 document of brew outdated --json" {
         "        \"1.5_1\"",
         "      ],",
         "      \"current_version\": \"2\",",
-        "      \"pinned\": false,",
-        "      \"pinned_version\": null",
+        "      \"pinned\": true,",
+        "      \"pinned_version\": \"1.5_1\"",
         "    }",
         "  ],",
         "  \"casks\": []",
@@ -281,7 +281,7 @@ test "outdated: the json is the v2 document of brew outdated --json" {
     ], "\n")
     assert std.text.join(render_outdated(two, OutdatedShow.Json), "\n") == want
     assert render_outdated(two, OutdatedShow.Names) == ["a", "b@2"]
-    assert render_outdated(two, OutdatedShow.Verbose) == ["a (1.0) < 1.1", "b@2 (1, 1.5_1) < 2"]
+    assert render_outdated(two, OutdatedShow.Verbose) == ["a (1.0) < 1.1", "b@2 (1, 1.5_1) < 2 [pinned at 1.5_1]"]
 }
 
 fn chain() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {

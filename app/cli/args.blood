@@ -12,6 +12,8 @@ pub enum Cmd {
     Postinstall { names: Vec<str> },
     Rollback { name: str },
     Unlink { names: Vec<str> },
+    Pin { names: Vec<str> },
+    Unpin { names: Vec<str> },
     Link { names: Vec<str>, force: bool },
     List,
     Doctor { fix: bool, deps: bool },
@@ -152,6 +154,16 @@ fn parse_keg_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             let names = split_flags(tail, [], mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "unlink" }) }
             .Ok(Cmd.Unlink { names })
+        },
+        "pin" => {
+            let names = split_flags(tail, [], mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "pin" }) }
+            .Ok(Cmd.Pin { names })
+        },
+        "unpin" => {
+            let names = split_flags(tail, [], mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "unpin" }) }
+            .Ok(Cmd.Unpin { names })
         },
         "link" => {
             let names = split_flags(tail, ["--force", "-f"], mut found)?

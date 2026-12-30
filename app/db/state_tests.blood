@@ -16,6 +16,24 @@ test "a new state file gets schema version 1, and opening it again changes nothi
     }
 }
 
+test "pins: a pin is by name, pinning again replaces the version, unpin says whether there was one, and the table is in every file" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let a = nm("a")?
+        let b = nm("b")?
+        assert pinned_version(mut db, a)? == .None
+        pin(mut db, a, "1.0")?
+        pin(mut db, b, "2")?
+        pin(mut db, a, "1.1")?
+        assert pinned_version(mut db, a)? == .Some("1.1")
+        assert all_pins(mut db)? == [("a", "1.1"), ("b", "2")]
+        assert unpin(mut db, a)?
+        assert !unpin(mut db, a)?
+        assert all_pins(mut db)? == [("b", "2")]
+    }
+}
+
 test "S11: a file that is not a database, or is newer than this build, is refused and left as it was" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/d")?
@@ -174,7 +192,7 @@ test "keg_only is stored and read back" {
     }
 }
 
-test "schema 1 to 4: an old state file keeps its kegs, none of them keg-only or auto-linked, all of them under scheme 0, and its version is bumped" {
+test "schema 1 to the latest: an old state file keeps its kegs, none of them keg-only or auto-linked, all of them under scheme 0, and its version is bumped" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/d")?
         write_v1()?
@@ -186,7 +204,8 @@ test "schema 1 to 4: an old state file keeps its kegs, none of them keg-only or 
         assert !kegs[0].keg_only
         assert !kegs[0].auto_linked
         assert kegs[0].scheme == 0
-        assert stored_version(mut db.db)? == 4
+        assert stored_version(mut db.db)? == SCHEMA_VERSION
+        assert all_pins(mut db)? == []
     }
 }
 
@@ -213,7 +232,7 @@ test "schema 2 to 3: a state file with a keg-only keg keeps it keg-only, and non
         defer db.close()
         let kegs = all_kegs(mut db)?
         assert kegs.len() == 1 && kegs[0].keg_only && !kegs[0].auto_linked
-        assert stored_version(mut db.db)? == 4
+        assert stored_version(mut db.db)? == SCHEMA_VERSION
     }
 }
 
