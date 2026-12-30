@@ -72,6 +72,43 @@ pub fn plan_links(name: str, version: str, entries: Vec<KegEntry>, keg_only: boo
     out
 }
 
+/// Directories of a keg that Homebrew has in the prefix although no link leads into them: the ones with no file or link below, under a link directory
+/// (`Keg#link_dir` makes the directory of an empty `mkpath` rule, and links an empty one that is not, so either way the path is a directory). `bin` and `sbin`
+/// are left out: their subdirectories are never linked (`:skip_dir`). Shallow ones first; a keg-only keg has none (the caller does not ask).
+pub fn empty_dirs(entries: Vec<KegEntry>) -> Vec<str> {
+    // every directory above a file or a link has something in it
+    let used: Set<str> = Set.new()
+    for e in entries.view_of() {
+        if e.kind == EntryKind.Dir { continue }
+        let at = parent_dir(e.path)
+        loop {
+            if at.len() == 0 || used.contains(at.clone()) { break }
+            used.insert(at.clone())
+            at = parent_dir(at)
+        }
+    }
+    let dirs = link_dirs()
+    let out: Vec<str> = []
+    for d in entries.view_of() {
+        if d.kind != EntryKind.Dir || used.contains(d.path.clone()) { continue }
+        let top = first_segment(d.path)
+        if d.path == top || top == "bin" || top == "sbin" { continue }
+        let wanted = false
+        for t in dirs { if t == top { wanted = true } }
+        if wanted { out.push(d.path.clone()) }
+    }
+    out
+}
+
+fn parent_dir(path: str) -> str {
+    let i = path.len()
+    loop {
+        if i == 0 { return "" }
+        i = i - 1
+        if path.byte(i) == 47u8 { return path[0..i].clone() }
+    }
+}
+
 /// A symlink inside a keg whose text leads to the very path it would be linked at. libglvnd ships
 /// `share/glvnd/egl_vendor.d -> ../../../../../share/glvnd/egl_vendor.d` (the keg's own link, which
 /// other formulae such as mesa fill): linked, it would point at itself. `rel` is the symlink's path in
