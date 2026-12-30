@@ -52,10 +52,12 @@ effects() { # PREFIX LABEL
 
 before=$("$brew_prefix/bin/brew" list --formula 2>/dev/null | sort | tr '\n' ' ')
 echo "brew has installed already: ${before:-nothing}"
-HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 "$brew_prefix/bin/brew" install --force-bottle "$@" 2>&1 | tail -40
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 "$brew_prefix/bin/brew" install --force-bottle "$@" 2>&1 | tee "$out/brew-install.log" | tail -40
+# Homebrew's own logs of each formula (its post-install, its sandbox), kept with the lists so a difference can be explained from them
+mkdir -p "$out/brew-logs"; cp -r "${HOME}/.cache/Homebrew/Logs/." "$out/brew-logs/" 2>/dev/null || true
 echo "brew: $(effects "$brew_prefix" brew) entries"
 
-"$decant" --prefix "$dt" install "$@" 2>&1 | tail -40
+"$decant" --prefix "$dt" install "$@" 2>&1 | tee "$out/decant-install.log" | tail -40
 echo "decant: $(effects "$dt" decant) entries"
 
 # Homebrew shows the same formulae under other names for some paths; compare what both listed.
