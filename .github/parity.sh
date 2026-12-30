@@ -29,7 +29,8 @@ out=${PARITY_OUT:-/tmp/parity}
 rm -rf "$out" "$dt"; mkdir -p "$out"
 
 # Homebrew's own files, and noise that is not an effect of a formula's steps.
-IGNORE='^(Homebrew|Frameworks|bin/brew$|share/man/man1/README\.md|Caskroom|Cellar|store|db|tmp|cache|\.|var/homebrew|var/log/brew|share/doc/homebrew|share/man/man1/brew\.1|etc/bash_completion\.d/brew|completions|lib/ld\.so)'
+IGNORE='^(Homebrew|Frameworks|bin/brew$|share/man/man1/README\.md|Caskroom|Cellar|store|db|tmp|cache|\.|var/homebrew|var/log/brew|share/doc/homebrew|share/man/man1/brew\.1|etc/bash_completion\.d/brew|completions|lib/ld\.so|libexec$|share/(fish(/vendor_completions\.d(/brew\.fish)?)?|zsh(/site-functions(/_brew)?)?)$)'
+# libexec: Homebrew makes an empty one before a post-install; share/fish and share/zsh: the completions of brew itself.
 
 effects() { # PREFIX LABEL
     local p=$1 label=$2
