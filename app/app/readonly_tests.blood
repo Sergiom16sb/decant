@@ -151,3 +151,198 @@ test "leaves: a keg that rollback left unlinked does not keep its old dependenci
         assert leaves_of(PREFIX, LeafFilter.All)? == ["lib", "tool"]
     }
 }
+
+fn outdated_line(o: Result<Vec<Outdated>, UseError>) -> str {
+    match o {
+        .Ok(items) => std.text.join(render_outdated(items, OutdatedShow.Verbose), "; "),
+        .Err(e) => "error: ${render_error(e)}",
+    }
+}
+
+fn outdated_in(only: Vec<str>) -> Result<Vec<Outdated>, UseError> needs { decant.core.Registry, std.sys.Fs } fails { decant.core.NameError } {
+    let names = roots(only)?
+    try { .Ok(outdated_kegs(PREFIX, names)?) } catch { e => .Err(e) }
+}
+
+/// lib stays 1.0; tool and extra are served at a newer version than the one installed.
+fn bumped() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.1", ["lib"], "TOOL11")?, published("extra", "2.0", [], "EXTRA2")?])
+}
+
+test "outdated: what the API serves newer than the linked keg, and upgrade moves exactly those" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.0", ["lib"], "TOOL1")?, published("extra", "1.0", [], "EXTRA1")?])
+    let n = bumped()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } {
+            let _ = try_install(["tool", "extra"])?
+            assert outdated_line(outdated_in([])?) == ""
+        }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            assert outdated_line(outdated_in([])?) == "extra (1.0) < 2.0; tool (1.0) < 1.1"
+            assert outdated_line(outdated_in(["tool"])?) == "tool (1.0) < 1.1"
+            assert outdated_line(outdated_in(["lib"])?) == ""
+            assert std.text.join(render_outdated(outdated_in([])?.unwrap_or([]), OutdatedShow.Names), ",") == "extra,tool"
+            // upgrade goes in the order of the ledger, outdated by name: the same formulae
+            let moved = upgrade_formulae(PREFIX, host()?, [], true)?.0
+            moved.sort()
+            assert moved == ["extra 1.0 -> 2.0", "tool 1.0 -> 1.1"]
+            assert outdated_line(outdated_in([])?) == ""
+        }
+    }
+}
+
+test "outdated: a revision bump counts, and only the installed versions older than the served one are listed, whichever keg is linked" {
+    let w = registry_of([published("tool", "1.0", [], "TOOL1")?])
+    let one = published("tool", "1.0", [], "TOOL1")?
+    let revised = registry_of([Pub { json: (one.json.0.clone(), one.json.1.replace("\"revision\":0", "\"revision\":1")), blob: one.blob.clone() }])
+    let v11 = registry_of([published("tool", "1.1", [], "TOOL11")?])
+    let v12 = registry_of([published("tool", "1.2", [], "TOOL12")?])
+    let v13 = registry_of([published("tool", "1.3", [], "TOOL13")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(revised.0.clone(), revised.1.clone()) } { assert outdated_line(outdated_in([])?) == "tool (1.0) < 1.0_1" }
+        provide { FakeRegistry(v11.0.clone(), v11.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        provide { FakeRegistry(v12.0.clone(), v12.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        provide { FakeRegistry([], []) } {
+            let t = roots(["tool"])?[0].clone()
+            let _ = rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, t)?
+            let _ = rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, t)?
+        }
+        // 1.0 is linked again; 1.1 and 1.2 are unlinked
+        provide { FakeRegistry(v13.0.clone(), v13.1.clone()) } { assert outdated_line(outdated_in([])?) == "tool (1.0, 1.1, 1.2) < 1.3" }
+        provide { FakeRegistry(v12.0.clone(), v12.1.clone()) } { assert outdated_line(outdated_in([])?) == "tool (1.0, 1.1) < 1.2" }
+        provide { FakeRegistry(v11.0.clone(), v11.1.clone()) } { assert outdated_line(outdated_in([])?) == "tool (1.0) < 1.1" }
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { assert outdated_line(outdated_in([])?) == "" }
+    }
+}
+
+/// Mark every keg of `name` unlinked in the ledger only (the state of an install that stopped between its two commits).
+fn unlink_in_ledger(name: str) needs { std.sys.Fs } fails { decant.db.DbError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    for k in decant.db.all_kegs(mut db)? { if k.name.token() == name { decant.db.set_state(mut db, k.id, decant.core.KegState.Unlinked)? } }
+}
+
+test "outdated: a formula whose kegs are all unlinked is not installed as far as outdated and upgrade are concerned" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        unlink_in_ledger("tool")?
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            assert outdated_line(outdated_in([])?) == ""
+            assert outdated_line(outdated_in(["tool"])?) == "error: tool is not installed"
+        }
+    }
+}
+
+test "outdated: a formula that is not installed is refused, and a network that is down is a failure, not a refusal" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } {
+            assert outdated_line(outdated_in(["ghost"])?) == "error: ghost is not installed"
+        }
+        provide { DownRegistry } {
+            assert match outdated_in([])? { .Err(e) => !e.is_refusal() && !e.is_interrupt(), .Ok(_) => false }
+        }
+    }
+}
+
+test "outdated: the json is the v2 document of brew outdated --json" {
+    let none: Vec<Outdated> = []
+    assert std.text.join(render_outdated(none, OutdatedShow.Json), "\n") == "{\n  \"formulae\": [],\n  \"casks\": []\n}"
+    let two: Vec<Outdated> = [Outdated { name: "a", installed: ["1.0"], latest: "1.1" }, Outdated { name: "b@2", installed: ["1", "1.5_1"], latest: "2" }]
+    let want = std.text.join([
+        "{",
+        "  \"formulae\": [",
+        "    {",
+        "      \"name\": \"a\",",
+        "      \"installed_versions\": [",
+        "        \"1.0\"",
+        "      ],",
+        "      \"current_version\": \"1.1\",",
+        "      \"pinned\": false,",
+        "      \"pinned_version\": null",
+        "    },",
+        "    {",
+        "      \"name\": \"b@2\",",
+        "      \"installed_versions\": [",
+        "        \"1\",",
+        "        \"1.5_1\"",
+        "      ],",
+        "      \"current_version\": \"2\",",
+        "      \"pinned\": false,",
+        "      \"pinned_version\": null",
+        "    }",
+        "  ],",
+        "  \"casks\": []",
+        "}",
+    ], "\n")
+    assert std.text.join(render_outdated(two, OutdatedShow.Json), "\n") == want
+    assert render_outdated(two, OutdatedShow.Names) == ["a", "b@2"]
+    assert render_outdated(two, OutdatedShow.Verbose) == ["a (1.0) < 1.1", "b@2 (1, 1.5_1) < 2"]
+}
+
+fn chain() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.0", [], "L")?, published("lib2", "1.0", [], "L2")?, published("mid", "1.0", ["lib"], "M")?, published("top", "1.0", ["mid", "lib2"], "T")?])
+}
+
+fn deps_in(names: Vec<str>, opts: DepsOpts) -> Result<Vec<str>, UseError> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { decant.core.NameError, decant.core.PrefixError } {
+    let h = host()?
+    let ns = roots(names)?
+    try { .Ok(deps_lines(PREFIX, h, ns, opts)?) } catch { e => .Err(e) }
+}
+
+fn ok_lines(r: Result<Vec<str>, UseError>) -> str {
+    match r { .Ok(ls) => std.text.join(ls, ","), .Err(e) => "error: ${render_error(e)}" }
+}
+
+test "deps: the resolver's closure for this host, sorted, or only the declared ones with --direct; nothing needs to be installed" {
+    let w = chain()?
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        assert ok_lines(deps_in(["top"], DepsOpts { installed: false, direct: false, union: false })?) == "lib,lib2,mid"
+        assert ok_lines(deps_in(["top"], DepsOpts { installed: false, direct: true, union: false })?) == "lib2,mid"
+        assert ok_lines(deps_in(["lib"], DepsOpts { installed: false, direct: false, union: false })?) == ""
+        assert ok_lines(deps_in(["nosuch"], DepsOpts { installed: false, direct: false, union: false })?) == "error: no formula named nosuch"
+    }
+}
+
+test "deps: several names give the dependencies they share, or all of them with --union" {
+    let w = chain()?
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        assert ok_lines(deps_in(["top", "mid"], DepsOpts { installed: false, direct: false, union: false })?) == "lib"
+        assert ok_lines(deps_in(["top", "mid"], DepsOpts { installed: false, direct: false, union: true })?) == "lib,lib2,mid"
+        assert ok_lines(deps_in(["mid", "lib2"], DepsOpts { installed: false, direct: false, union: false })?) == ""
+        assert ok_lines(deps_in(["mid", "lib2"], DepsOpts { installed: false, direct: false, union: true })?) == "lib"
+    }
+}
+
+test "deps --installed: what the ledger recorded, linked ones only, with no network" {
+    let w = chain()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["top"])? }
+        provide { FakeRegistry([], []) } {
+            assert ok_lines(deps_in(["top"], DepsOpts { installed: true, direct: false, union: false })?) == "lib,lib2,mid"
+            assert ok_lines(deps_in(["top"], DepsOpts { installed: true, direct: true, union: false })?) == "lib2,mid"
+            assert ok_lines(deps_in(["mid"], DepsOpts { installed: true, direct: false, union: false })?) == "lib"
+            assert ok_lines(deps_in(["top", "mid"], DepsOpts { installed: true, direct: false, union: false })?) == "lib"
+            assert ok_lines(deps_in(["nosuch"], DepsOpts { installed: true, direct: false, union: false })?) == "error: nosuch is not installed"
+            assert RegProbe.asked().len() == 0
+            // a dependency that is gone from the prefix is not listed, though the ledger still names it
+            let _ = uninstall_formulae(PREFIX, host()?, roots(["lib2"])?, true)?
+            assert ok_lines(deps_in(["top"], DepsOpts { installed: true, direct: false, union: false })?) == "lib,mid"
+            assert ok_lines(deps_in(["top"], DepsOpts { installed: true, direct: true, union: false })?) == "mid"
+            let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, false)?
+            assert ok_lines(deps_in([], DepsOpts { installed: true, direct: false, union: false })?) == "lib: ,mid: lib"
+        }
+    }
+}
+
+test "deps --installed with no name: one line per linked formula, name, colon, its direct dependencies" {
+    let w = chain()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["top"])?
+        assert deps_in([], DepsOpts { installed: true, direct: false, union: false })? == .Ok(["lib: ", "lib2: ", "mid: lib", "top: lib2 mid"])
+    }
+}

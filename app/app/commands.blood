@@ -361,12 +361,21 @@ fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only
     (done, lines)
 }
 
-/// One formula: `Some("name old -> new")` when a newer version was installed and linked.
-fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, post: bool, mut lines: PostLines) -> Option<str> needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+/// The linked keg of `n` among `kegs` and the formula API's record of it, when the API serves a newer version than the linked one. `upgrade` moves
+/// to it and `outdated` lists it, so they cannot disagree about what is out of date. `None` when no keg of `n` is linked or the linked one is current.
+fn newer_than_linked(kegs: Vec<decant.core.Keg>, n: decant.core.ValidName) -> Option<(decant.core.Keg, decant.core.Formula)> needs { decant.core.Registry } fails { UseError } {
     let cur = match linked_of(kegs) { .Some(k) => k, .None => { return .None } }
     let latest = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
     if decant.core.PkgVersion.compare(latest.version, cur.version) != decant.core.Order.Greater { return .None }
+    .Some((cur, latest))
+}
+
+/// One formula: `Some("name old -> new")` when a newer version was installed and linked.
+fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, post: bool, mut lines: PostLines) -> Option<str> needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+    let found = match newer_than_linked(kegs, n)? { .Some(x) => x, .None => { return .None } }
+    let cur = found.0
+    let latest = found.1
     let installed = names_installed(mut db)?
     let without: Set<str> = Set.new()
     for x in installed.items_view() { if x != n.token() { without.insert(x.clone()) } }

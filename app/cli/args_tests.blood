@@ -83,3 +83,21 @@ test "args: the index check is off unless it is asked for" {
     assert !parsed(["install", "jq"])?.verify_index
     assert !parsed(["upgrade"])?.verify_index
 }
+
+test "args: outdated takes names and one output flag; deps needs a name unless it reads the ledger" {
+    assert parsed(["outdated"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Outdated { names: [], show: decant.app.OutdatedShow.Names }, verify_index: false })
+    assert parsed(["outdated", "-q", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Outdated { names: ["jq"], show: decant.app.OutdatedShow.Names }, verify_index: false })
+    assert parsed(["outdated", "--quiet"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Outdated { names: [], show: decant.app.OutdatedShow.Names }, verify_index: false })
+    assert parsed(["outdated", "-v"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Outdated { names: [], show: decant.app.OutdatedShow.Verbose }, verify_index: false })
+    assert parsed(["outdated", "--verbose", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Outdated { names: ["a", "b"], show: decant.app.OutdatedShow.Verbose }, verify_index: false })
+    assert parsed(["outdated", "--json"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Outdated { names: [], show: decant.app.OutdatedShow.Json }, verify_index: false })
+    assert parsed(["outdated", "-q", "-v"]) == .Err(UsageError.Conflict { a: "--quiet", b: "--verbose" })
+    assert parsed(["outdated", "--json", "-v"]) == .Err(UsageError.Conflict { a: "--verbose", b: "--json" })
+    assert parsed(["outdated", "--greedy"]) == .Err(UsageError.UnknownFlag { flag: "--greedy" })
+    assert parsed(["deps", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Deps { names: ["jq"], opts: decant.app.DepsOpts { installed: false, direct: false, union: false } }, verify_index: false })
+    assert parsed(["deps", "--installed", "-1", "--union", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Deps { names: ["a", "b"], opts: decant.app.DepsOpts { installed: true, direct: true, union: true } }, verify_index: false })
+    assert parsed(["deps", "--direct", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Deps { names: ["a"], opts: decant.app.DepsOpts { installed: false, direct: true, union: false } }, verify_index: false })
+    assert parsed(["deps", "--installed"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Deps { names: [], opts: decant.app.DepsOpts { installed: true, direct: false, union: false } }, verify_index: false })
+    assert parsed(["deps"]) == .Err(UsageError.MissingName { cmd: "deps" })
+    assert parsed(["deps", "--tree", "a"]) == .Err(UsageError.UnknownFlag { flag: "--tree" })
+}
