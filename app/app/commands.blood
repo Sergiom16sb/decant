@@ -703,7 +703,54 @@ pub const CLEANUP_MAX_AGE_DAYS: i64 = 120
 /// then what nothing refers to: store entries without a keg row, keg directories without a row, leftover work directories, and cache files older than `prune_days`.
 /// The only command that deletes from the store. With `dry_run` nothing is changed and the report says what would be.
 pub fn cleanup(prefix: str, opts: CleanupOpts) -> Cleaned needs { std.sys.Fs, std.sys.Clock } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(cleanup_in(mut db, prefix, opts.clone())?) } catch { e => .Err(e) })?
+    let c = locked(prefix, |mut db| try { .Ok(cleanup_in(mut db, prefix, opts.clone())?) } catch { e => .Err(e) })?
+    if !opts.dry_run && opts.only.len() == 0 { mark_cleaned(prefix) }
+    c
+}
+
+/// What `install` and `upgrade` do about cleanup by themselves (docs/adr/0030): `enabled` is `HOMEBREW_NO_INSTALL_CLEANUP` turned round, `periodic_days` is
+/// `HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS` (0 turns the periodic cleanup off), `autoremove` is whether the periodic one autoremoves, and `skip` is
+/// `HOMEBREW_NO_CLEANUP_FORMULAE`: formulae whose old versions are kept.
+pub struct AutoClean { enabled: bool, periodic_days: i64, autoremove: bool, skip: Vec<str> }
+
+/// The days after which a full cleanup runs by itself, Homebrew's `HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS`.
+pub const CLEANUP_PERIODIC_DAYS: i64 = 30
+
+fn last_cleanup_path(prefix: str) -> str { "${prefix}/db/last-cleanup" }
+
+/// Record that a full cleanup ran now. Best effort: a file that cannot be written only means the next install may clean up again.
+fn mark_cleaned(prefix: str) needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        std.sys.Fs.make_dir_all("${prefix}/db")?
+        std.sys.Fs.write_atomic(last_cleanup_path(prefix), std.bytes.of_str("${std.sys.Clock.wall().ns / 1_000_000_000}\n"))?
+    } catch { std.sys.IoError { .. } => { let _ = dbg("could not record the time of the cleanup") } }
+}
+
+/// Whether a full cleanup is due: `days` days (never when 0) since the last one, or no record of one (Homebrew's `periodic_clean_due?`).
+pub fn full_cleanup_due(prefix: str, days: i64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if days <= 0 { return false }
+    let text = try { std.sys.Fs.read_text(last_cleanup_path(prefix))? } catch { std.sys.IoError { .. } => { return true }, std.Malformed { .. } => { return true } }
+    let then = try { std.num.parse_i64(text.trim_end())? } catch { std.Malformed { .. } => { return true }, std.Overflow { .. } => { return true } }
+    std.sys.Clock.wall().ns / 1_000_000_000 - then >= days * 86_400
+}
+
+/// What `install` and `upgrade` run after themselves (ADR-0030): the old versions of the formulae they touched, or, when a full cleanup is due, the full cleanup
+/// with autoremove. One line per thing removed. A failure is the caller's to report: the install it follows has succeeded.
+pub fn auto_cleanup(prefix: str, host: decant.core.Host, touched: Vec<decant.core.ValidName>, auto: AutoClean) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { UseError } {
+    let lines: Vec<str> = []
+    if !auto.enabled { return lines }
+    if full_cleanup_due(prefix, auto.periodic_days) {
+        if auto.autoremove { for l in autoremove_formulae(prefix, host, false)? { lines.push("autoremoved ${l}") } }
+        let c = cleanup(prefix, CleanupOpts { dry_run: false, prune_days: CLEANUP_MAX_AGE_DAYS, only: [] })?
+        for k in c.old_kegs { lines.push("removed ${k}") }
+        return lines
+    }
+    let only: Vec<decant.core.ValidName> = []
+    for n in touched { if !auto.skip.contains(n.token()) { only.push(n.clone()) } }
+    if only.len() == 0 { return lines }
+    let c = cleanup(prefix, CleanupOpts { dry_run: false, prune_days: CLEANUP_MAX_AGE_DAYS, only })?
+    for k in c.old_kegs { lines.push("removed ${k}") }
+    lines
 }
 
 /// The kegs `cleanup` may remove: of each formula with more than one keg, all but the newest by `[scheme, version]`, and of those the ones that are not linked (the others are `skipped`).

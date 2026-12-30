@@ -92,3 +92,70 @@ test "cleanup: the cache goes by age, everything for 0 days, nothing for the def
         assert !exists("cache/formula/a.json")? && !exists("cache/api/formula.jws.json")?
     }
 }
+
+priv fn auto(enabled: bool, days: i64, autoremove: bool, skip: Vec<str>) -> AutoClean { AutoClean { enabled, periodic_days: days, autoremove, skip: skip.clone() } }
+
+/// Move the test clock on by `days`.
+fn days_later(days: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.advance(std.time.Duration { ns: days * 86_400 * 1_000_000_000 }) }
+
+test "auto cleanup: a full cleanup is due when none is on record, once one has run it is not until the days are up, and 0 days turns it off" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        assert full_cleanup_due(PREFIX, 30)
+        assert !full_cleanup_due(PREFIX, 0)
+        let _ = cleanup(PREFIX, opts(false, 120, [])?)?
+        assert !full_cleanup_due(PREFIX, 30)
+        days_later(29)
+        assert !full_cleanup_due(PREFIX, 30)
+        days_later(2)
+        assert full_cleanup_due(PREFIX, 30)
+        assert !full_cleanup_due(PREFIX, 0)
+        // a record that is not a time is as good as none
+        std.sys.Fs.write_atomic("${PREFIX}/db/last-cleanup", std.bytes.of_str("soon\n"))?
+        assert full_cleanup_due(PREFIX, 30)
+        // a dry run or a cleanup of named formulae is not a full cleanup: the record is not renewed
+        std.sys.Fs.write_atomic("${PREFIX}/db/last-cleanup", std.bytes.of_str("1\n"))?
+        let _ = cleanup(PREFIX, opts(true, 120, [])?)?
+        assert full_cleanup_due(PREFIX, 30)
+        let _ = cleanup(PREFIX, opts(false, 120, ["lib"])?)?
+        assert full_cleanup_due(PREFIX, 30)
+    }
+}
+
+test "auto cleanup: after an upgrade the old versions of what it touched go, unless it is off or the formula is on the skip list" {
+    let both = upgraded()?
+    let w = both.0
+    let n = both.1
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        let _ = cleanup(PREFIX, opts(false, 120, [])?)?
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        let h = host()?
+        let touched = roots(["tool"])?
+        assert auto_cleanup(PREFIX, h, touched, auto(false, 30, true, []))? == []
+        assert auto_cleanup(PREFIX, h, touched, auto(true, 30, true, ["tool"]))? == []
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct, tool 1.1 linked direct"
+        assert auto_cleanup(PREFIX, h, roots(["lib"])?, auto(true, 30, true, []))? == []
+        assert auto_cleanup(PREFIX, h, touched, auto(true, 30, true, []))? == ["removed tool 1.0"]
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.1 linked direct"
+    }
+}
+
+test "auto cleanup: when a full cleanup is due it is the full one, with autoremove unless that is off, and then it is not due" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let h = host()?
+        assert full_cleanup_due(PREFIX, 30)
+        // no autoremove: lib stays, the cleanup runs and is recorded
+        assert auto_cleanup(PREFIX, h, [], auto(true, 30, false, []))? == []
+        assert kegs_line()? == "lib 1.0 linked dependency"
+        assert !full_cleanup_due(PREFIX, 30)
+        // not due now: nothing happens, whatever the touched formulae
+        assert auto_cleanup(PREFIX, h, [], auto(true, 30, true, []))? == []
+        assert kegs_line()? == "lib 1.0 linked dependency"
+        days_later(31)
+        assert auto_cleanup(PREFIX, h, [], auto(true, 30, true, []))? == ["autoremoved lib 1.0"]
+        assert kegs_line()? == ""
+    }
+}
