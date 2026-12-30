@@ -52,7 +52,9 @@ effects() { # PREFIX LABEL
 
 before=$("$brew_prefix/bin/brew" list --formula 2>/dev/null | sort | tr '\n' ' ')
 echo "brew has installed already: ${before:-nothing}"
-HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 "$brew_prefix/bin/brew" install --force-bottle "$@" 2>&1 | tee "$out/brew-install.log" | tail -40
+# as a user has it: `brew shellenv` puts the prefix first on PATH. Without it the post-install of `docbook` (`command -v xmlcatalog`, a tool of
+# `libxml2`) found nothing, failed, and left no `etc/xml/catalog` (issue #3).
+PATH="$brew_prefix/bin:$brew_prefix/sbin:$PATH" HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 "$brew_prefix/bin/brew" install --force-bottle "$@" 2>&1 | tee "$out/brew-install.log" | tail -40
 # Homebrew's own logs of each formula (its post-install, its sandbox), kept with the lists so a difference can be explained from them
 mkdir -p "$out/brew-logs"; cp -r "${HOME}/.cache/Homebrew/Logs/." "$out/brew-logs/" 2>/dev/null || true
 echo "brew: $(effects "$brew_prefix" brew) entries"
