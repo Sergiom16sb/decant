@@ -9,6 +9,7 @@ pub enum Cmd {
     Uninstall { names: Vec<str>, force: bool, autoremove: bool },
     Autoremove { dry_run: bool },
     Upgrade { names: Vec<str>, post: bool },
+    Reinstall { names: Vec<str>, post: bool },
     Postinstall { names: Vec<str> },
     Rollback { name: str },
     Unlink { names: Vec<str> },
@@ -54,7 +55,7 @@ fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
 
 /// The commands that read formula metadata from the registry, and so from the signed index when `--verify-index` is on.
 pub fn reads_index(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, _ => false }
 }
 
 /// `--prefix DIR` and `--verify-index` may come before or after the command word; every other flag belongs to a command.
@@ -121,6 +122,11 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             .Ok(Cmd.Uninstall { names, force: has(found, "--force"), autoremove: !has(found, "--no-autoremove") })
         },
         "upgrade" => { let names = split_flags(tail, ["--no-post-install"], mut found)?; .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install") }) },
+        "reinstall" => {
+            let names = split_flags(tail, ["--no-post-install"], mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "reinstall" }) }
+            .Ok(Cmd.Reinstall { names, post: !has(found, "--no-post-install") })
+        },
         "postinstall" => {
             let names = split_flags(tail, [], mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "postinstall" }) }

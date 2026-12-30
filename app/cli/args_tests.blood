@@ -114,6 +114,14 @@ test "args: install takes --force or -f, anywhere among its flags and names, and
     assert parsed(["upgrade", "--force"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }
 
+test "args: reinstall takes names, and --no-post-install" {
+    assert parsed(["reinstall", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Reinstall { names: ["a", "b"], post: true }, verify_index: false })
+    assert parsed(["reinstall", "--no-post-install", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Reinstall { names: ["a"], post: false }, verify_index: false })
+    assert parsed(["reinstall"]) == .Err(UsageError.MissingName { cmd: "reinstall" })
+    assert parsed(["reinstall", "--force", "a"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
+    assert parsed(["reinstall", "--verify-index", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Reinstall { names: ["a"], post: true }, verify_index: true })
+}
+
 test "args: pin and unpin take names and no flags" {
     assert parsed(["pin", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Pin { names: ["a", "b"] }, verify_index: false })
     assert parsed(["unpin", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Unpin { names: ["a"] }, verify_index: false })
