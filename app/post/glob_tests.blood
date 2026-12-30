@@ -6,6 +6,23 @@ fn rel(root: str, found: Vec<str>) -> Vec<str> {
     out
 }
 
+test "glob: a link to a directory is entered, in the middle of a pattern and as the directory itself; a broken link is not there" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        put(root, "real/wheels/setuptools-1.0-py3-none-any.whl", "x", 420)?
+        std.sys.Fs.symlink("${root}/real", "${root}/via")?
+        std.sys.Fs.symlink("${root}/nowhere", "${root}/broken")?
+        assert is_dir_follow("${root}/via")?
+        assert exists_follow("${root}/via/wheels")?
+        assert !exists_follow("${root}/broken")?
+        assert !is_dir_follow("${root}/broken")?
+        assert rel(root, expand_glob("${root}/via/wheels/setuptools-*-py3-none-any.whl", true)?) == ["via/wheels/setuptools-1.0-py3-none-any.whl"]
+        assert rel(root, expand_glob("${root}/via/*/set*", true)?) == ["via/wheels/setuptools-1.0-py3-none-any.whl"]
+    }
+}
+
 test "glob: stars, classes, braces and ** list what Dir.glob lists, sorted, each path once; a dot file needs a dot in the pattern" {
     provide { std.sys.SystemFs } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
