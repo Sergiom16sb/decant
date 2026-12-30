@@ -1,0 +1,111 @@
+namespace decant.app
+
+// `formula_name` (an alias looked up in the signed index) and `installed_name` (an alias looked up in the ledger), ADR-0023.
+
+fn key_a() -> decant.sig.TrustedKey fails { std.NotFound } {
+    match decant.sig.TrustedKey.from_spki("homebrew-1", INDEX_SPKI_A).ok() { .Some(k) => k, .None => { fail std.NotFound {} } }
+}
+
+/// The formula `name` with these old names, as the index would hold it.
+fn with_oldnames(p: Pub, olds: Vec<str>) -> Pub {
+    let quoted: Vec<str> = []
+    for o in olds { quoted.push("\"${o}\"") }
+    Pub { json: (p.json.0.clone(), p.json.1.replace("\"keg_only\":false", "\"keg_only\":false,\"oldnames\":[${std.text.join(quoted, ",")}]")), blob: p.blob.clone() }
+}
+
+fn typed(name: str) -> decant.core.ValidName fails { decant.core.NameError } { decant.core.ValidName.parse(name)? }
+
+fn named(r: Named) -> (str, Option<str>) { (r.name.token(), r.note.clone()) }
+
+fn index_of_aliases() -> Vec<u8> fails { tar.Error, std.Malformed, tls.ServerConfigError, tls.BadSignature } {
+    index_for([aliased_pub("py@3.15", "1.0", ["py", "py3"])?, with_oldnames(aliased_pub("alloy-analyzer", "1.0", [])?, ["alloy"]), published("plain", "1.0", [], "P")?])?
+}
+
+test "alias: a name the formula API does not know is looked up in the signed index, an alias and an old name alike" {
+    let body = index_of_aliases()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(body.clone(), "E1") } {
+        assert named(formula_name(PREFIX, 600, [key_a()?], typed("py")?)) == ("py@3.15", .Some("py is py@3.15"))
+        assert named(formula_name(PREFIX, 600, [key_a()?], typed("py3")?)) == ("py@3.15", .Some("py3 is py@3.15"))
+        assert named(formula_name(PREFIX, 600, [key_a()?], typed("alloy")?)) == ("alloy-analyzer", .Some("alloy is alloy-analyzer"))
+    }
+}
+
+test "alias: a name that is no formula, alias or old name stays as typed, with no note" {
+    let body = index_of_aliases()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(body.clone(), "E1") } {
+        assert named(formula_name(PREFIX, 600, [key_a()?], typed("nothing")?)) == ("nothing", .None)
+        // a real formula name is not an alias of anything
+        assert named(formula_name(PREFIX, 600, [key_a()?], typed("plain")?)) == ("plain", .None)
+    }
+}
+
+test "alias: a formula the API knows is used as typed and the index is never fetched" {
+    let w = registry_of([aliased_pub("py@3.15", "1.0", ["py"])?])
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        assert named(formula_name(PREFIX, 600, [key_a()?], typed("py@3.15")?)) == ("py@3.15", .None)
+        assert !exists_in_cache()?
+    }
+}
+
+fn exists_in_cache() -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists("${PREFIX}/cache/api/formula.jws.json")? }
+
+test "alias: the index is fetched once for several names, and again not at all inside the ttl" {
+    let body = index_of_aliases()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(body.clone(), "E1") } {
+        let _ = formula_name(PREFIX, 600, [key_a()?], typed("py")?)
+        let _ = formula_name(PREFIX, 600, [key_a()?], typed("alloy")?)
+        let _ = formula_name(PREFIX, 600, [key_a()?], typed("py3")?)
+        assert RegProbe.asked() == ["index "]
+    }
+}
+
+test "alias: when the index cannot be had the name stays and the note says so; nothing is looked up in an index that does not verify" {
+    let body = index_of_aliases()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry([], []) } {
+        let r = named(formula_name(PREFIX, 600, [key_a()?], typed("py")?))
+        assert r.0 == "py"
+        assert match r.1 { .Some(t) => t.starts_with("could not look py up as an alias"), .None => false }
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(body.clone(), "E1") } {
+        let other = match decant.sig.TrustedKey.from_spki("homebrew-1", INDEX_SPKI_B).ok() { .Some(k) => k, .None => { fail std.NotFound {} } }
+        let r = named(formula_name(PREFIX, 600, [other], typed("py")?))
+        assert r.0 == "py"
+        assert match r.1 { .Some(t) => t.starts_with("could not look py up as an alias"), .None => false }
+        assert !exists_in_cache()?
+    }
+}
+
+test "alias: an installed name is itself, an alias an installed keg was linked with is that keg, anything else is itself" {
+    let w = registry_of([aliased_pub("py@3.15", "1.0", ["py", "py3"])?, published("plain", "1.0", [], "P")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["py@3.15", "plain"])?
+        let got = installed_name(PREFIX, roots(["py", "py3", "py@3.15", "plain", "nothing"])?)?
+        let names: Vec<str> = []
+        for g in got { names.push(g.name.token()) }
+        assert names == ["py@3.15", "py@3.15", "py@3.15", "plain", "nothing"]
+        assert got[0].note == .Some("py is py@3.15")
+        assert got[2].note == .None
+        assert got[4].note == .None
+    }
+}
+
+test "alias: uninstall and upgrade take an alias through the ledger, with no network" {
+    let w = registry_of([aliased_pub("py@3.15", "1.0", ["py"])?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["py@3.15"])?
+        let names = installed_name(PREFIX, roots(["py"])?)?
+        let wanted: Vec<decant.core.ValidName> = [names[0].name.clone()]
+        let gone = uninstall_formulae(PREFIX, host()?, wanted, false)?
+        assert gone == ["py@3.15 1.0"]
+        assert list_kegs(PREFIX)?.len() == 0
+        // after the keg is gone the alias is gone with it
+        let after = installed_name(PREFIX, roots(["py"])?)?
+        assert after[0].name.token() == "py"
+    }
+}
+
+test "alias: a formula endpoint that fails for another reason than 404 leaves the name alone, and says nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexStatus(500u16) } {
+        assert named(formula_name(PREFIX, 600, [key_a()?], typed("py")?)) == ("py", .None)
+    }
+}

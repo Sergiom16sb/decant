@@ -233,3 +233,31 @@ test "a formula is handed out as the exact text that was signed, whatever sits a
     assert idx.formula_json("d") == .Some(r#"{ "name" : "d" }"#)
     assert idx.formula_json("inner") == .None
 }
+
+test "an alias or an old name resolves to its formula, a formula and an unknown name to nothing" {
+    let payload = "[{\"name\":\"python@3.15\",\"aliases\":[\"python\",\"python3\"],\"oldnames\":[\"python-old\"]},{\"name\":\"alloy-analyzer\",\"aliases\":[],\"oldnames\":[\"alloy\"]},{\"name\":\"plain\"}]"
+    let idx = index_of(signed(payload, "homebrew-1", HEADER_JSON)?)?
+    assert idx.resolve("python") == .Some("python@3.15")
+    assert idx.resolve("python3") == .Some("python@3.15")
+    assert idx.resolve("python-old") == .Some("python@3.15")
+    assert idx.resolve("alloy") == .Some("alloy-analyzer")
+    assert idx.resolve("plain") == .None
+    assert idx.resolve("python@3.15") == .None
+    assert idx.resolve("nothing") == .None
+    assert idx.resolve("") == .None
+}
+
+test "a name that is a formula is never taken for an alias, and an alias claimed twice goes to the first formula" {
+    let payload = "[{\"name\":\"first\",\"aliases\":[\"shared\",\"second\"]},{\"name\":\"second\",\"aliases\":[\"shared\"]}]"
+    let idx = index_of(signed(payload, "homebrew-1", HEADER_JSON)?)?
+    assert idx.resolve("second") == .None
+    assert idx.resolve("shared") == .Some("first")
+}
+
+test "alias fields that are not lists of strings are ignored, not refused" {
+    let payload = "[{\"name\":\"a\",\"aliases\":\"x\",\"oldnames\":[1,\"b\",null]},{\"name\":\"c\",\"aliases\":null}]"
+    let idx = index_of(signed(payload, "homebrew-1", HEADER_JSON)?)?
+    assert idx.len() == 2
+    assert idx.resolve("b") == .Some("a")
+    assert idx.resolve("x") == .None
+}
