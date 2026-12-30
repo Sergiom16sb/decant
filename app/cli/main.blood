@@ -237,14 +237,14 @@ priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sy
 }
 
 priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
-    let host = libc_host(r).with_post(r.post.clone())
+    let host = libc_host(r).with_post(r.post)
     if r.verify_index && reads_index(r.cmd) { return serve_signed(r, host) }
     provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { dispatch(r.cmd, r.root, host) }
 }
 
 /// `--verify-index`: the formulae come from the signed index, and nothing else (ADR-0021). A signature that does not verify ends the
 /// command with a refusal (2); an index that cannot be fetched, with a failure (1). Neither falls back to the unsigned per-formula JSON.
-priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let opened = try { decant.app.open_index(r.root, CACHE_SECONDS, decant.sig.homebrew_keys())? } catch {
         e => {
             err(decant.app.render_index_error(e.clone()))
