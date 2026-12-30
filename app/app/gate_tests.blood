@@ -81,3 +81,32 @@ test "gate: a plan with a disabled formula is refused by the dry run too" {
         assert match r { .Err(UseError.Refused { .. }) => true, _ => false }
     }
 }
+
+test "gate: install --force installs a disabled formula with the sentence as a warning, and skips the conflict check" {
+    let w = registry_of([published("one", "1.0", [], "ONE")?, with_fields(published("two", "1.0", [], "TWO")?, ",\"conflicts_with\":[\"one\"]"), with_fields(published("old", "1.0", [], "OLD")?, ",\"disabled\":true,\"disable_reason\":\"unmaintained\"")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let h = host()?
+        let _ = try_install(["one"])?
+        // without --force: refused, as before
+        assert match try_install(["old"])? { .Err(UseError.Refused { .. }) => true, _ => false }
+        // with --force: the disabled formula is installed and the warning is the sentence
+        let old = roots(["old"])?
+        let forced: Result<InstallReport, UseError> = try { .Ok(install_formulae_with(PREFIX, h, old, InstallOpts { post: true, force: true })?) } catch { e => .Err(e) }
+        assert match forced { .Ok(rep) => rep.post.notes == ["old has been disabled because it is not maintained upstream!"], .Err(_) => false }
+        // and the conflicting formula goes in although "one" is linked
+        let two = roots(["two"])?
+        let h2 = host()?
+        let both: Result<InstallReport, UseError> = try { .Ok(install_formulae_with(PREFIX, h2, two, InstallOpts { post: true, force: true })?) } catch { e => .Err(e) }
+        assert match both { .Ok(rep) => rep.installed == ["two 1.0"], .Err(_) => false }
+    }
+}
+
+test "gate: the dry run takes --force too" {
+    let w = registry_of([with_fields(published("old", "1.0", [], "OLD")?, ",\"disabled\":true")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let h = host()?
+        let names = roots(["old"])?
+        let r: Result<Vec<decant.core.Step>, UseError> = try { .Ok(plan_install_with(PREFIX, h, names, true)?) } catch { e => .Err(e) }
+        assert match r { .Ok(steps) => steps.len() == 1, .Err(_) => false }
+    }
+}

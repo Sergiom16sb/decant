@@ -1,6 +1,6 @@
 namespace decant.cli
 
-// decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
+// decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
 //        | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -75,15 +75,15 @@ priv fn installed_names(prefix: str, names: Vec<decant.core.ValidName>) -> Resul
     .Ok(out)
 }
 
-priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, post: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, post: bool, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = formula_names(prefix, typed)
     if dry_run {
-        let steps = try { decant.app.plan_install(prefix, host, names)? } catch { e => { return code_of(e) } }
+        let steps = try { decant.app.plan_install_with(prefix, host, names, force)? } catch { e => { return code_of(e) } }
         for s in steps { out("would install ${s.formula.name.token()} ${s.formula.version.raw()}") }
         return 0
     }
-    let rep = try { decant.app.install_formulae(prefix, host, names, post)? } catch { e => { return code_of(e) } }
+    let rep = try { decant.app.install_formulae_with(prefix, host, names, decant.app.InstallOpts { post, force })? } catch { e => { return code_of(e) } }
     for a in rep.already { out("${decant.core.printable(a)} is already installed") }
     for i in rep.installed { out("installed ${i}") }
     let post_status = report_post(rep.post)
@@ -309,7 +309,7 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
 
 priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     match cmd {
-        .Install { names, dry_run, post } => do_install(root, host, names, dry_run, post),
+        .Install { names, dry_run, post, force } => do_install(root, host, names, dry_run, post, force),
         .Uninstall { names, force } => do_uninstall(root, host, names, force),
         .Upgrade { names, post } => do_upgrade(root, host, names, post),
         .Postinstall { names } => do_postinstall(root, host, names),
