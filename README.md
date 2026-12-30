@@ -40,7 +40,7 @@ $D --prefix $P list
 $D --prefix $P doctor --deps
 ```
 
-The default prefix is `/opt/decant`, which you create yourself (`sudo install -d -o "$USER" /opt/decant`). Put `<prefix>/bin` on your `PATH` to use what you install. Exit status: 0 done, 1 something broke, 2 refused or misused.
+The default prefix is `/opt/decant`, which you create yourself (`sudo install -d -o "$USER" /opt/decant`). Put `<prefix>/bin` on your `PATH` to use what you install (`eval "$(decant shellenv)"` does it, and `MANPATH` and `INFOPATH`). Exit status: 0 done, 1 something broke, 2 refused or misused.
 
 | Command | What it does |
 |---|---|
@@ -52,6 +52,7 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | `postinstall NAME...` | run the post-install steps again |
 | `doctor [--fix] [--deps]` | compare the disk with the state database and with what the machine needs; `--deps` asks the formula API whether each keg has the dependencies its formula lists |
 | `cleanup` | remove the store entries that no keg refers to, and temporary leftovers |
+| `shellenv [SHELL]` | print the lines that put the prefix `bin`/`sbin` on `PATH`, `MANPATH` and `INFOPATH`, byte for byte as `brew shellenv` does (bash, sh, zsh, fish, csh, tcsh, pwsh; no `HOMEBREW_REPOSITORY`); use it as `eval "$(decant shellenv)"`. No network |
 
 ## What it does differently
 

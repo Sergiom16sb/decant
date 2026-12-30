@@ -13,6 +13,8 @@ pub enum Cmd {
     List,
     Doctor { fix: bool, deps: bool },
     Cleanup,
+    /// `shellenv [SHELL]`: the shell is named here, or read from `$SHELL` by the caller.
+    Shellenv { shell: Option<str> },
     Help,
     Version,
 }
@@ -105,6 +107,11 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         "list" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "list" }) }; .Ok(Cmd.List) },
         "doctor" => { let names = split_flags(tail, ["--fix", "--deps"], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
         "cleanup" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cleanup" }) }; .Ok(Cmd.Cleanup) },
+        "shellenv" => {
+            let names = split_flags(tail, [], mut found)?
+            if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "shellenv" }) }
+            .Ok(Cmd.Shellenv { shell: if names.len() == 1 { .Some(names[0].clone()) } else { .None } })
+        },
         "help" | "--help" | "-h" => .Ok(Cmd.Help),
         "version" | "--version" | "-V" => .Ok(Cmd.Version),
         _ => .Err(UsageError.UnknownCommand { word: word.clone() }),
