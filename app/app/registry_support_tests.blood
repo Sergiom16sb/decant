@@ -131,6 +131,14 @@ pub layer FakePost(move fail_on: str): decant.core.PostRunner {
     fn runtime(cfg: decant.core.PostConfig, prefix: str) -> decant.core.PostOutcome { decant.core.PostOutcome.ok(0, 0, []) }
 }
 
+/// A runner that says the same thing about the sandbox for every formula, as the live one does, and then what it ran.
+pub layer FakePostSandboxNote: decant.core.PostRunner {
+    fn run(cfg: decant.core.PostConfig, prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome {
+        decant.core.PostOutcome.ok(steps.len(), 0, ["${decant.core.SANDBOX_NOTE}incomplete: file truncation is not confined", "ran ${name} ${version}"])
+    }
+    fn runtime(cfg: decant.core.PostConfig, prefix: str) -> decant.core.PostOutcome { decant.core.PostOutcome.ok(0, 0, ["${decant.core.SANDBOX_NOTE}incomplete: file truncation is not confined"]) }
+}
+
 /// A runner whose steps do nothing and whose runtime setup fails with a note.
 pub layer FakePostRuntime: decant.core.PostRunner {
     fn run(cfg: decant.core.PostConfig, prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome { decant.core.PostOutcome.ok(steps.len(), 0, []) }

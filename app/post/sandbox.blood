@@ -32,7 +32,7 @@ pub enum Sandbox { Off, On { abi: i64, net: bool } }
 @derive(Eq, Show)
 pub struct Decision { sandbox: Sandbox, notes: Vec<str>, refusal: Option<str> }
 
-fn unsandboxed(note: str) -> Decision { Decision { sandbox: Sandbox.Off, notes: ["Warning: post-install programs run without a sandbox: ${note}"], refusal: .None } }
+fn unsandboxed(note: str) -> Decision { Decision { sandbox: Sandbox.Off, notes: ["${decant.core.SANDBOX_NOTE}post-install programs run without a sandbox: ${note}"], refusal: .None } }
 
 /// What the kernel at `abi` leaves unconfined for a run that wants the network denied, and what it can do about the rest.
 fn gaps(abi: i64, net_allowed: bool) -> Vec<str> {
@@ -55,7 +55,7 @@ pub fn decide(mode: Mode, p: Probe, net_allowed: bool) -> Decision {
     let missing = gaps(abi, net_allowed)
     if mode == Mode.Require && missing.len() > 0 { return Decision { sandbox: Sandbox.Off, notes: [], refusal: .Some("DECANT_SANDBOX=require and ${missing[0]}") } }
     let notes: Vec<str> = []
-    for m in missing { notes.push("Warning: the post-install sandbox is incomplete: ${m}") }
+    for m in missing { notes.push("${decant.core.SANDBOX_NOTE}incomplete: ${m}") }
     Decision { sandbox: Sandbox.On { abi, net: net_allowed }, notes, refusal: .None }
 }
 

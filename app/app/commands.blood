@@ -130,6 +130,15 @@ pub struct PostLines {
 
 pub fn PostLines.empty() -> PostLines { PostLines { done: [], failed: [], skipped: [], notes: [] } }
 
+/// The lines a run of steps said, after those of the earlier ones. A note about the sandbox is the same for every formula
+/// (it is about the kernel), so it is kept once.
+fn add_notes(mut lines: PostLines, notes: Vec<str>) {
+    for n in notes {
+        if n.starts_with(decant.core.SANDBOX_NOTE) && lines.notes.contains(n) { continue }
+        lines.notes.push(n.clone())
+    }
+}
+
 /// Run the post-install steps of the formula whose keg was just made, and say what happened in `lines`.
 fn post_for(mut db: decant.db.State, prefix: str, host: decant.core.Host, f: decant.core.Formula, run: bool, mut lines: PostLines) needs { decant.core.PostRunner, std.sys.Fs } {
     let name = f.name.token()
@@ -140,7 +149,7 @@ fn post_for(mut db: decant.db.State, prefix: str, host: decant.core.Host, f: dec
         .Steps { steps } => {
             if !run { lines.skipped.push(name.clone()); return }
             let o = decant.core.PostRunner.run(host.post, prefix, name, f.version.raw(), steps)
-            for n in o.notes { lines.notes.push(n.clone()) }
+            add_notes(mut lines, o.notes)
             adopt_for(mut db, prefix, f, mut lines)
             match o.failure {
                 .Some(why) => { lines.failed.push("${name}: ${why}") },
@@ -187,7 +196,7 @@ fn link_runtime(prefix: str, host: decant.core.Host, mut lines: PostLines) needs
     if host.built_for != decant.core.BUILT_FOR_LINUX { return }
     prepare_loader(prefix, host)?
     let o = decant.core.PostRunner.runtime(host.post, prefix)
-    for n in o.notes { lines.notes.push(n.clone()) }
+    add_notes(mut lines, o.notes)
     match o.failure { .Some(why) => { lines.failed.push("the runtime of the prefix: ${why}") }, .None => {} }
 }
 

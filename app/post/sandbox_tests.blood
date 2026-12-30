@@ -15,8 +15,9 @@ attempt() { if ( eval "$2" ) 2>/dev/null; then echo "$1=allowed" >> "$R"; else e
 attempt keg_write 'echo x > "$P/Cellar/tool/1.0/libexec/made"'
 attempt link_dir_write 'echo x > "$P/lib/made"'
 attempt work_write 'echo x > "$TMPDIR/made"'
-attempt shm_write 'echo x > "/dev/shm/decant-sandbox-$$" && rm "/dev/shm/decant-sandbox-$$"'
+if [ -d /dev/shm ]; then attempt shm_write 'echo x > "/dev/shm/decant-sandbox-$$" && rm "/dev/shm/decant-sandbox-$$"'; else echo "shm_write=allowed" >> "$R"; fi
 attempt dev_null 'echo x > /dev/null'
+attempt fresh_dirs 'mkdir -p "$P/etc/a" "$P/share/b" "$P/include/c" && echo x > "$P/sbin/d" && echo x > "$P/libexec/d"'
 attempt outside_create 'echo x > "$O/new"'
 attempt outside_truncate ': > "$O/existing"'
 attempt outside_append 'echo x >> "$O/existing"'
@@ -176,7 +177,7 @@ test "sandbox: a program and its children write in the keg, the link directories
         assert verdict(r) == ""
         let seen = results(root)?
         // What the program may do, wherever it runs.
-        for k in ["keg_write", "link_dir_write", "work_write", "shm_write", "dev_null", "child_inside"] { assert seen.get(k)? == "allowed" }
+        for k in ["keg_write", "link_dir_write", "work_write", "shm_write", "dev_null", "fresh_dirs", "child_inside"] { assert seen.get(k)? == "allowed" }
         // What it may not, by itself or through a child: denied where there is a kernel to deny it, allowed (and said so by
         // `decide`) where there is not, so a machine without Landlock shows the fallback and not a pass.
         let want = if probe.abi >= MIN_ABI { "denied" } else { "allowed" }
@@ -327,7 +328,7 @@ test "sandbox: with no Landlock on the machine, auto warns once and runs the pro
         say_prefix(root)?
         let auto = outcome_of(root, "", "", RUN_SAY)?
         assert auto.failure.is_none() && auto.ran == 1
-        assert auto.notes.len() == 1 && auto.notes[0].starts_with("Warning: post-install programs run without a sandbox: this kernel has no Landlock")
+        assert auto.notes.len() == 1 && auto.notes[0].starts_with("Warning: sandbox: post-install programs run without a sandbox: this kernel has no Landlock")
         assert text_at(root, "var/said")? == "ran\n"
         std.sys.Fs.remove("${root}/var/said")?
         let required = outcome_of(root, "require", "", RUN_SAY)?
