@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | version | help
+//        | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | version")
+    err("usage: decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | version")
     2
 }
 
@@ -158,6 +158,12 @@ priv fn macos_of(arch: std.os.CpuArch, move prefix: decant.core.Prefix) -> Resul
     .Ok((decant.core.macos_host(arch, major, move prefix), "${major}"))
 }
 
+/// `shellenv`: the lines for `eval`, from the prefix, the shell named or `$SHELL`, and `$PATH`. Needs neither a host nor the network.
+priv fn shellenv(root: str, shell: Option<str>) needs { std.sys.Stdio, std.sys.Env } {
+    let name = shell ?? decant.app.shell_basename(std.sys.Env.var("SHELL") ?? "")
+    lines(decant.app.shellenv_lines(root, name, std.sys.Env.var("PATH") ?? ""))
+}
+
 /// `Ok` for a command that runs, `Err(status)` for one that is answered here (help, version) or refused.
 priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     match p.cmd {
@@ -167,6 +173,10 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     }
     let path = p.prefix ?? decant.core.DEFAULT_PREFIX
     let prefix = match decant.core.Prefix.parse(path, decant.core.PrefixPolicy.Strict) { .Ok(x) => x, .Err(e) => { err("the prefix ${decant.core.printable(path)} is refused (${std.text.show(e)})"); return .Err(2) } }
+    match p.cmd {
+        .Shellenv { shell } => { shellenv(prefix.path(), shell); return .Err(0) },
+        _ => {},
+    }
     let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return .Err(1) } }
     let found = if std.os.macos() { macos_of(arch, move prefix)? } else { (decant.core.linux_host(arch, move prefix), "") }
     let made = found.0

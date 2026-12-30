@@ -1,0 +1,76 @@
+namespace decant.app
+
+// `decant shellenv [SHELL]`: the lines that put the prefix on `PATH`, `MANPATH` and `INFOPATH`, in the shapes
+// `brew shellenv` prints for bash, csh, fish, pwsh, sh, tcsh and zsh (Homebrew 7.0.19, `cmd/shellenv.sh`). Pure:
+// the caller reads `PATH` and `SHELL` and prints the lines. The prefix passed the prefix check (a small charset,
+// no quote, no `$`), so it goes into the lines as it is.
+//
+// Differences from Homebrew, on purpose: `HOMEBREW_REPOSITORY` is not set (decant has no repository checkout);
+// the shell is not asked of the parent process (that would start `ps`), it is the argument or the name of `$SHELL`;
+// the lines are skipped when `PATH` itself already starts with `<prefix>/bin:<prefix>/sbin:` (Homebrew reads
+// `HOMEBREW_PATH` for this, which only its own `brew` sets).
+
+/// The last path segment of `$SHELL`: `/bin/zsh` is `zsh`.
+pub fn shell_basename(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    parts[parts.len() - 1].clone()
+}
+
+fn is_fish(s: str) -> bool { s == "fish" || s == "-fish" }
+
+fn is_csh(s: str) -> bool { s == "csh" || s == "-csh" || s == "tcsh" || s == "-tcsh" }
+
+fn is_pwsh(s: str) -> bool { s == "pwsh" || s == "-pwsh" || s == "pwsh-preview" || s == "-pwsh-preview" }
+
+fn is_zsh(s: str) -> bool { s == "zsh" || s == "-zsh" }
+
+fn fill(prefix: str, templates: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in templates { out.push(t.replace("@P@", prefix)) }
+    out
+}
+
+/// What `eval "$(decant shellenv)"` runs: nothing when the prefix leads `path` already, else the lines for `shell`
+/// (an unknown shell gets the POSIX exports, as in Homebrew).
+pub fn shellenv_lines(prefix: str, shell: str, path: str) -> Vec<str> {
+    if "${path}:".starts_with("${prefix}/bin:${prefix}/sbin:") { return [] }
+    if is_fish(shell) {
+        return fill(prefix, [
+            r#"set --global --export HOMEBREW_PREFIX "@P@";"#,
+            r#"set --global --export HOMEBREW_CELLAR "@P@/Cellar";"#,
+            r#"fish_add_path --global --move --path "@P@/bin" "@P@/sbin";"#,
+            r#"if test -n "$MANPATH"; set --global --export MANPATH (string replace --regex '^:*(.*?):*$' ':$1' -- "$MANPATH"); end;"#,
+            r#"if not set --query INFOPATH; set INFOPATH ''; end; set --global --export INFOPATH "@P@/share/info" $INFOPATH;"#,
+        ])
+    }
+    if is_csh(shell) {
+        return fill(prefix, [
+            r#"setenv HOMEBREW_PREFIX @P@;"#,
+            r#"setenv HOMEBREW_CELLAR @P@/Cellar;"#,
+            r#"setenv PATH "@P@/bin:@P@/sbin:$PATH";"#,
+            r#"test ${?MANPATH} -eq 1 && test -n "${MANPATH}" && setenv MANPATH :`printf '%s' "${MANPATH}" | /usr/bin/sed -e 's/^:*//' -e 's/:*$//'`;"#,
+            r#"test ${?INFOPATH} -eq 1 || setenv INFOPATH '';"#,
+            r#"setenv INFOPATH "@P@/share/info:${INFOPATH}";"#,
+        ])
+    }
+    if is_pwsh(shell) {
+        return fill(prefix, [
+            r#"[System.Environment]::SetEnvironmentVariable('HOMEBREW_PREFIX','@P@',[System.EnvironmentVariableTarget]::Process)"#,
+            r#"[System.Environment]::SetEnvironmentVariable('HOMEBREW_CELLAR','@P@/Cellar',[System.EnvironmentVariableTarget]::Process)"#,
+            r#"[System.Environment]::SetEnvironmentVariable('PATH',$('@P@/bin:@P@/sbin:'+$ENV:PATH),[System.EnvironmentVariableTarget]::Process)"#,
+            r#"if (${ENV:MANPATH}) { [System.Environment]::SetEnvironmentVariable('MANPATH',(':'+${ENV:MANPATH}.Trim(':')),[System.EnvironmentVariableTarget]::Process) }"#,
+            r#"[System.Environment]::SetEnvironmentVariable('INFOPATH',('@P@/share/info:'+${ENV:INFOPATH}),[System.EnvironmentVariableTarget]::Process)"#,
+        ])
+    }
+    let out = fill(prefix, [r#"export HOMEBREW_PREFIX="@P@";"#, r#"export HOMEBREW_CELLAR="@P@/Cellar";"#])
+    if is_zsh(shell) {
+        out.push("fpath[1,0]=\"${prefix}/share/zsh/site-functions\";")
+        out.push("export FPATH;")
+    }
+    for l in fill(prefix, [
+        r#"export PATH="@P@/bin:@P@/sbin${PATH+:$PATH}";"#,
+        r#"[ -z "${MANPATH-}" ] || { export MANPATH="${MANPATH%"${MANPATH##*[!:]}"}"; export MANPATH=":${MANPATH#"${MANPATH%%[!:]*}"}"; };"#,
+        r#"export INFOPATH="@P@/share/info:${INFOPATH:-}";"#,
+    ]) { out.push(l.clone()) }
+    out
+}

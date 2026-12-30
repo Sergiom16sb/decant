@@ -44,3 +44,11 @@ test "args: --no-post-install turns the steps off for install and upgrade, and p
     assert parsed(["postinstall"]) == .Err(UsageError.MissingName { cmd: "postinstall" })
     assert parsed(["postinstall", "--force", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }
+
+test "args: shellenv takes at most one shell name and no flags" {
+    assert parsed(["shellenv"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Shellenv { shell: .None } })
+    assert parsed(["shellenv", "zsh"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Shellenv { shell: .Some("zsh") } })
+    assert parsed(["--prefix", "/tmp/dt", "shellenv", "fish"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.Shellenv { shell: .Some("fish") } })
+    assert parsed(["shellenv", "a", "b"]) == .Err(UsageError.TooManyNames { cmd: "shellenv" })
+    assert parsed(["shellenv", "--fish"]) == .Err(UsageError.UnknownFlag { flag: "--fish" })
+}

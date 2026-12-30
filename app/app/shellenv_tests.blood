@@ -1,0 +1,62 @@
+namespace decant.app
+
+fn joined(ls: Vec<str>) -> str { std.text.join(ls, "\n") }
+
+test "shellenv: bash and sh get the POSIX exports of brew shellenv, without a repository variable" {
+    let want = joined([
+        "export HOMEBREW_PREFIX=\"/dt\";",
+        "export HOMEBREW_CELLAR=\"/dt/Cellar\";",
+        "export PATH=\"/dt/bin:/dt/sbin$${PATH+:$$PATH}\";",
+        "[ -z \"$${MANPATH-}\" ] || { export MANPATH=\"$${MANPATH%\"$${MANPATH##*[!:]}\"}\"; export MANPATH=\":$${MANPATH#\"$${MANPATH%%[!:]*}\"}\"; };",
+        "export INFOPATH=\"/dt/share/info:$${INFOPATH:-}\";",
+    ])
+    assert joined(shellenv_lines("/dt", "bash", "/usr/bin")) == want
+    assert joined(shellenv_lines("/dt", "sh", "/usr/bin")) == want
+    assert joined(shellenv_lines("/dt", "ksh93", "")) == want
+    assert joined(shellenv_lines("/dt", "", "")) == want
+}
+
+test "shellenv: zsh adds the completion directory to fpath after the variables and before PATH" {
+    let ls = shellenv_lines("/dt", "zsh", "/usr/bin")
+    assert ls.len() == 7
+    assert ls[2] == "fpath[1,0]=\"/dt/share/zsh/site-functions\";"
+    assert ls[3] == "export FPATH;"
+    assert ls[4] == "export PATH=\"/dt/bin:/dt/sbin$${PATH+:$$PATH}\";"
+    assert shellenv_lines("/dt", "-zsh", "/usr/bin") == ls
+}
+
+test "shellenv: fish, csh and pwsh get their own syntax" {
+    let f = shellenv_lines("/dt", "fish", "/usr/bin")
+    assert f.len() == 5
+    assert f[0] == "set --global --export HOMEBREW_PREFIX \"/dt\";"
+    assert f[2] == "fish_add_path --global --move --path \"/dt/bin\" \"/dt/sbin\";"
+    assert f[4] == "if not set --query INFOPATH; set INFOPATH ''; end; set --global --export INFOPATH \"/dt/share/info\" $$INFOPATH;"
+    let c = shellenv_lines("/dt", "tcsh", "/usr/bin")
+    assert c.len() == 6
+    assert c[0] == "setenv HOMEBREW_PREFIX /dt;"
+    assert c[2] == "setenv PATH \"/dt/bin:/dt/sbin:$$PATH\";"
+    assert c[5] == "setenv INFOPATH \"/dt/share/info:$${INFOPATH}\";"
+    assert shellenv_lines("/dt", "-csh", "") == c
+    assert shellenv_lines("/dt", "csh", "") == c
+    assert shellenv_lines("/dt", "-tcsh", "") == c
+    let w = shellenv_lines("/dt", "pwsh", "/usr/bin")
+    assert w.len() == 5
+    assert w[2] == "[System.Environment]::SetEnvironmentVariable('PATH',$$('/dt/bin:/dt/sbin:'+$$ENV:PATH),[System.EnvironmentVariableTarget]::Process)"
+    assert shellenv_lines("/dt", "-pwsh-preview", "") == w
+}
+
+test "shellenv: nothing is printed when the prefix already leads PATH, and only then" {
+    assert shellenv_lines("/dt", "bash", "/dt/bin:/dt/sbin:/usr/bin").len() == 0
+    assert shellenv_lines("/dt", "bash", "/dt/bin:/dt/sbin").len() == 0
+    assert shellenv_lines("/dt", "bash", "/dt/sbin:/dt/bin:/usr/bin").len() == 5
+    assert shellenv_lines("/dt", "bash", "/usr/bin:/dt/bin:/dt/sbin").len() == 5
+    assert shellenv_lines("/dt", "bash", "/dt/bin:/dt/sbinx:/usr/bin").len() == 5
+    assert shellenv_lines("/dt", "bash", "/dt/bin").len() == 5
+}
+
+test "shellenv: the shell is the last segment of $SHELL" {
+    assert shell_basename("/bin/zsh") == "zsh"
+    assert shell_basename("/usr/local/bin/fish") == "fish"
+    assert shell_basename("bash") == "bash"
+    assert shell_basename("") == ""
+}
