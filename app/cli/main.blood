@@ -76,7 +76,7 @@ priv fn installed_names(prefix: str, names: Vec<decant.core.ValidName>) -> Resul
     .Ok(out)
 }
 
-priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, post: bool, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, post: bool, force: bool, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = formula_names(prefix, typed)
     if dry_run {
@@ -91,7 +91,21 @@ priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
     report_caveats(rep.caveats)
     for n in rep.keg_only { err("${n} is keg-only: it is not linked into bin or lib, only into opt/${n}") }
     if rep.installed.len() > 0 { err(timing_line(rep.phases)) }
+    auto_clean(prefix, host, rep.installed, auto)
     post_status
+}
+
+/// What Homebrew does after an install or an upgrade by itself (ADR-0030): clean up the formulae that were touched, or all of it when a full cleanup is due. `done` are
+/// lines that start with a formula name (`name version`, `name old -> new`). Its output is on stderr and a failure of it is a note, not a failure of the command.
+priv fn auto_clean(prefix: str, host: decant.core.Host, done: Vec<str>, auto: decant.app.AutoClean) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let touched: Vec<decant.core.ValidName> = []
+    for d in done {
+        let at = d.find(" ") ?? d.len()
+        let first: str = d[0..at].clone()
+        match decant.core.ValidName.parse(first) { .Ok(n) => { touched.push(n) }, .Err(_) => {} }
+    }
+    let lines = try { decant.app.auto_cleanup(prefix, host, touched, auto)? } catch { e => { err("cleanup after the command did not finish: ${decant.app.render_error(e)}"); return } }
+    for l in lines { err("cleanup: ${l}") }
 }
 
 /// What the post-install steps said and did: their notes and failures to stderr. The status is 1 when some stopped (Homebrew exits non-zero too); the kegs are installed either way.
@@ -132,13 +146,15 @@ priv fn do_autoremove(prefix: str, host: decant.core.Host, dry_run: bool) -> u8 
     0
 }
 
-priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: bool, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let got = try { decant.app.upgrade_formulae(prefix, host, names, post)? } catch { e => { return code_of(e) } }
     if got.0.len() == 0 { out("nothing to upgrade") }
     for d in got.0 { out("upgraded ${d}") }
-    report_post(got.1)
+    let status = report_post(got.1)
+    auto_clean(prefix, host, got.0, auto)
+    status
 }
 
 priv fn do_postinstall(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry, decant.core.PostRunner } {
@@ -239,7 +255,7 @@ priv fn do_deps(prefix: str, host: decant.core.Host, raw: Vec<str>, opts: decant
 
 /// What a command needs that comes from the machine: the prefix and the host. Looked up on the main thread
 /// (`std.sys.Env` cannot be reached from a worker task).
-priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: decant.core.PostConfig, force_libc: bool, force_compiler: bool, verify_index: bool }
+priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: decant.core.PostConfig, force_libc: bool, force_compiler: bool, verify_index: bool, auto: decant.app.AutoClean }
 
 /// The names of the user's environment that steps may pass on to a program (docs/SECURITY.md S10); nothing else is read.
 priv fn inherited() -> Vec<str> { ["LANG", "HOMEBREW_LANG", "TERM", "TZ", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION"] }
@@ -268,6 +284,22 @@ priv fn shellenv(root: str, shell: Option<str>) needs { std.sys.Stdio, std.sys.E
 }
 
 /// `Ok` for a command that runs, `Err(status)` for one that is answered here (help, version) or refused.
+/// `DECANT_NO_INSTALL_CLEANUP`, `DECANT_CLEANUP_PERIODIC_FULL_DAYS`, `DECANT_NO_CLEANUP_FORMULAE` (comma-separated names) and `DECANT_NO_AUTOREMOVE`: Homebrew's variables
+/// of the same names, without the prefix `HOMEBREW_` (ADR-0030). A days value that is not a number is the default.
+priv fn auto_clean_settings() -> decant.app.AutoClean needs { std.sys.Env } {
+    let days = decant.app.CLEANUP_PERIODIC_DAYS
+    match std.sys.Env.var("DECANT_CLEANUP_PERIODIC_FULL_DAYS") {
+        .Some(v) => { days = try { std.num.parse_i64(v)? } catch { std.Malformed { .. } => { decant.app.CLEANUP_PERIODIC_DAYS }, std.Overflow { .. } => { decant.app.CLEANUP_PERIODIC_DAYS } } },
+        .None => {},
+    }
+    let skip: Vec<str> = []
+    match std.sys.Env.var("DECANT_NO_CLEANUP_FORMULAE") {
+        .Some(v) => { for part in std.text.split(v, ",") { let t = part.trim(); if t.len() > 0 { skip.push(t) } } },
+        .None => {},
+    }
+    decant.app.AutoClean { enabled: std.sys.Env.var("DECANT_NO_INSTALL_CLEANUP").is_none(), periodic_days: days, autoremove: std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none(), skip }
+}
+
 priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     match p.cmd {
         .Help => { return .Err(usage()) },
@@ -293,7 +325,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
         .Cleanup { dry_run, prune_days, names, autoremove } => Cmd.Cleanup { dry_run, prune_days, names, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none() },
         c => c,
     }
-    .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index })
+    .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index, auto: auto_clean_settings() })
 }
 
 /// `5` or `6.0.33`, or `unknown`.
@@ -335,7 +367,7 @@ priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sy
 priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let host = libc_host(r).with_post(r.post)
     if r.verify_index && reads_index(r.cmd) { return serve_signed(r, host) }
-    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { dispatch(r.cmd, r.root, host) }
+    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { dispatch(r.cmd, r.root, host, r.auto) }
 }
 
 /// `--verify-index`: the formulae come from the signed index, and nothing else (ADR-0021). A signature that does not verify ends the
@@ -348,7 +380,7 @@ priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.
         }
     }
     match opened.note { .Some(n) => { err(n) }, .None => {} }
-    provide { decant.app.RegistrySigned(move opened.index), decant.post.PostLive } { dispatch(r.cmd, r.root, host) }
+    provide { decant.app.RegistrySigned(move opened.index), decant.post.PostLive } { dispatch(r.cmd, r.root, host, r.auto) }
 }
 
 priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.post.Confined, decant.core.Registry, std.tasks.Tasks } {
@@ -357,12 +389,12 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
     watched(r)
 }
 
-priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     match cmd {
-        .Install { names, dry_run, post, force } => do_install(root, host, names, dry_run, post, force),
+        .Install { names, dry_run, post, force } => do_install(root, host, names, dry_run, post, force, auto),
         .Uninstall { names, force, autoremove } => do_uninstall(root, host, names, force, autoremove),
         .Autoremove { dry_run } => do_autoremove(root, host, dry_run),
-        .Upgrade { names, post } => do_upgrade(root, host, names, post),
+        .Upgrade { names, post } => do_upgrade(root, host, names, post, auto),
         .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
         .Unlink { names } => do_unlink(root, names),

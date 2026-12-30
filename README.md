@@ -63,6 +63,8 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 
 A name can be an alias or an old name (`python`, `python3`, `alloy`): when the formula API does not know it, decant looks it up in Homebrew's signed formula index; `uninstall` and `upgrade` take the aliases an installed formula was linked with, with no network ([ADR-0023](docs/adr/0023-names-typed-by-the-user.md)).
 
+After `install` and `upgrade`, as with Homebrew, decant cleans up the old versions of the formulae it touched (so `rollback` works only until then) and, every 30 days, runs a full cleanup with autoremove; `DECANT_NO_INSTALL_CLEANUP=1` turns that off, `DECANT_NO_AUTOREMOVE=1` the autoremove ([ADR-0030](docs/adr/0030-cleanup-after-install.md)).
+
 `--prefix DIR` and `--verify-index` go before or after the command word. `--verify-index` (for `install`, `upgrade`, `postinstall`, `doctor --deps`, `info`, `outdated` and `deps`) checks Homebrew's signature on the formula index and installs only from the signed formulae; a signature that does not verify ends the command with status 2 and nothing falls back to the unsigned metadata. It is off by default because it costs a 5.6 MB download, 105 MB of memory and 0.25 s per command, and what it relies on is as unaudited as the TLS it backs up ([ADR-0021](docs/adr/0021-signed-formula-index.md), [SECURITY](docs/SECURITY.md) S20).
 
 ## What it does differently
