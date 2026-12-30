@@ -27,8 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
-          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +64,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
-          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,8 +103,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-22.04,     blood_sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
-          - { arch: arm64,  runner: ubuntu-22.04-arm, blood_sha: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+          - { arch: x86_64, runner: ubuntu-22.04,     blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-22.04-arm, blood_sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,8 +138,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
-          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,7 +168,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood (SHA-256 checked)
-        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
       - name: Fetch dependencies (hash-locked by package.lock)
         working-directory: app
         run: blood pkg fetch
@@ -223,7 +223,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood (SHA-256 checked)
-        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
       - name: Fetch dependencies (hash-locked by package.lock)
         working-directory: app
         run: blood pkg fetch
@@ -251,7 +251,7 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-24.04
-            blood_sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+            blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
             bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -282,8 +282,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
-          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
+          - { arch: x86_64, runner: ubuntu-24.04,     blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b, bandage_sha: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d }
+          - { arch: arm64,  runner: ubuntu-24.04-arm, blood_sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce, bandage_sha: 54ad76977c16974fdea734e507b7535cee6b008d3cee253b62bb83a5d35e5586 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -318,7 +318,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood (SHA-256 checked)
-        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
       - name: Fetch dependencies and build decant
         run: |
           (cd app && blood pkg fetch)
@@ -358,7 +358,7 @@ jobs:
           uname -m
           df -h /tmp | tail -1
       - name: Install Blood (SHA-256 checked)
-        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 -
+        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 -
       - name: Fetch dependencies (hash-locked by package.lock)
         working-directory: app
         run: blood pkg fetch
@@ -387,7 +387,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood (SHA-256 checked)
-        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 -
+        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 -
       - name: Fetch dependencies (hash-locked by package.lock)
         working-directory: app
         run: blood pkg fetch
@@ -433,7 +433,7 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"; echo "head=$head" >> "$GITHUB_OUTPUT"
       - name: Install Blood (SHA-256 checked)
         if: steps.pick.outputs.skip != 'true'
-        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+        run: .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" x86_64 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
       - name: Build the base and the head
         if: steps.pick.outputs.skip != 'true'
         env:
@@ -469,7 +469,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Blood (SHA-256 checked)
-        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 -
+        run: DECANT_OS=macos .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" arm64 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 -
       - name: Fetch dependencies (hash-locked by package.lock)
         working-directory: app
         run: blood pkg fetch
