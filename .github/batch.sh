@@ -25,7 +25,7 @@ prefix=${BATCH_PREFIX:-/var/tmp/db}
 limit=${LIMIT:-900}
 max_mb=${MAX_MB:-40000}
 lddcmd=${BATCH_LDD:-ldd}
-mkdir -p "$out/logs" "$out/home" "$out/tmp"
+mkdir -p "$out/logs" "$out/home" "$out/tmp" "$out/proghome"
 darwin=0; [ "$(uname -s)" = Darwin ] && { darwin=1; BATCH_NOBWRAP=1; }
 
 # a command with a time limit, on a machine with or without `timeout`
@@ -36,7 +36,10 @@ dec() { limited "$limit" env -i PATH=/usr/bin:/bin HOME="$out/home" TMPDIR="$out
 sandbox() {
   # the working directory is a scratch one, never the prefix or a parent of it: `imake`'s `cleanlinks` removes the
   # dangling links of the tree it is started in, and did so to this prefix once
-  if [ -n "${BATCH_NOBWRAP:-}" ]; then (cd "$out/tmp" && limited 20 env -i PATH="$prefix/bin:/usr/bin:/bin" HOME=/nonexistent "$@"); return; fi
+  # no sandbox, so HOME is a directory of ours that exists and is writable: `pwsh` creates its directories under $HOME
+  # and ends with SIGABRT (an unhandled IOException, "Read-only file system: '/nonexistent'") when it cannot, with
+  # Homebrew's own install of the same bottle too (docs/COVERAGE.md). Under bubblewrap `/` is a tmpfs, where it can.
+  if [ -n "${BATCH_NOBWRAP:-}" ]; then (cd "$out/tmp" && limited 20 env -i PATH="$prefix/bin:/usr/bin:/bin" HOME="$out/proghome" "$@"); return; fi
   limited 20 bwrap --chdir /tmp --unshare-all --die-with-parent --new-session --clearenv \
     --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
     --ro-bind "$prefix" "$prefix" --proc /proc --dev /dev --tmpfs /tmp \
