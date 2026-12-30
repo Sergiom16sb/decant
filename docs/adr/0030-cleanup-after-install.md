@@ -24,7 +24,7 @@ After a successful `install` or `upgrade` (not `--dry-run`), the CLI calls `deca
 
 ## Refused: the upgrade of dependents (item 4 of #27)
 
-`brew upgrade X` also upgrades the outdated dependents of X and reinstalls the dependents whose library linkage broke (`upgrade.rb:261-545`, `linkage_checker.rb`). decant does neither, on purpose for now: it does not record which libraries each keg links (it would have to read every ELF and Mach-O of the Cellar, which Homebrew caches in a database), so it cannot tell a dependent whose linkage broke, and an upgrade that also moves every dependent is a much larger change than the one asked for. `decant outdated` lists what is old, `decant upgrade` takes names, and `decant doctor --deps` finds a missing dependency. Revisit with a linkage record in the ledger; [PARITY](../PARITY.md) B22 and B66 say so.
+`brew upgrade X` also upgrades the outdated dependents of X and reinstalls the dependents whose library linkage broke (`upgrade.rb:261-545`, `linkage_checker.rb`). decant does neither, on purpose for now: it does not record which libraries each keg links (it would have to read every ELF and Mach-O of the Cellar, which Homebrew caches in a database), so it cannot tell a dependent whose linkage broke, and an upgrade that also moves every dependent is a much larger change than the one asked for. `decant outdated` lists what is old, `decant upgrade` takes names, and `decant doctor --deps` finds a missing dependency. Revisit with a linkage record in the ledger; [PARITY](../PARITY.md) B22, C34 and E03 say so.
 
 ## Not done
 
