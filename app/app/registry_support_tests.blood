@@ -29,6 +29,10 @@ pub layer FakeRegistry(move formulas: Vec<(str, str)>, move blobs: Vec<(str, Vec
         }
         fail decant.core.NetError.Status { code: 404u16 }
     }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } {
+        std.sync.Shared.with_mutex<RegState, ()>(state, |mut st: RegState| -> () { st.log.push("index") })
+        fail decant.core.NetError.Status { code: 404u16 }
+    }
     fn asked() -> Vec<str> {
         std.sync.Shared.with_mutex<RegState, Vec<str>>(state, |mut st: RegState| -> Vec<str> { st.log.clone() })
     }
@@ -107,6 +111,7 @@ fn single(name: str, json: str, sha: str, bytes: Vec<u8>) -> (Vec<(str, str)>, V
 /// A network that is down: every request fails in transport.
 pub layer DownRegistry: decant.core.Registry {
     fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } { fail decant.core.NetError.Transport { what: "down" } }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } { fail decant.core.NetError.Transport { what: "down" } }
     fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } { fail decant.core.NetError.Transport { what: "down" } }
 }
 

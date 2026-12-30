@@ -1,0 +1,235 @@
+namespace decant.sig
+
+// The verifier against signatures made by OpenSSL (a second implementation) and by `tls` with a throwaway 2048-bit
+// test key ("A"), and against Homebrew's real key. The test key's private numbers are here on purpose: they sign
+// nothing but these fixtures. `B` is another public key, for the wrong-key case.
+
+const SPKI_A: str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnnii/m8sARAGGPU3wuI9xgB6j6EyQv3saoe/qC+PpbQ3Kzf12j5yY1uwjxC32U9LlvcacWiyRDINe318tL2HkhjvgZldzlS3DwmY19vh1yyJLfOXi4NVAZPCAlao/wvEqgkJc5bZf3iYwiDPbhNVyJKO+E54Hwp2PUsxPtOEpVqE7iX0hAbH+BJehukOebTXQeGkcISO3gTVfZKWCne89o5LUwSR8eEbLshRrl96iZD7rTgvrD8Op5kVhNekDeMJqi/pEbR0sw69eT4wvcu/9j+ZcAURtnyjse7lBGR8rXTJKg38ybJbhj6CROFSyCgCIA/Z0XQbyaTJ7kv1hvYrDQIDAQAB"
+const SPKI_B: str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuT4ZCbrDATiiD3yHKkJwbQ7TUpmscIn72z63BegQ5qR7RdiryoAvb+flo7e+EiHUb95AWKIWyT0327vTxMboq3Up0qpN/liGSWJqP8LXAa+SsjiqoEjb/ACrAwIVJPVjlK2v16ivG3EsA1H6Oc9Ym104PlB6tcqDWGtwR2Pkk52gD5a7fj8zmfIwxsqsJRHb/SinjT9qFCqEDi2SuZ5xGFUzOzv3MThiFAOg6KCzviaJz742B5hMiHCjs+x/ZMx9r0js+kBl0Zxc4NTQ8xKt8IpUXwZL8MW6n6wU8TnFo0juXU1XJTdNlpPf2ZWd6maQp6hLXZstObgnFQJPeZ0eWQIDAQAB"
+const N_A: str = "9e78a2fe6f2c01100618f537c2e23dc6007a8fa13242fdec6a87bfa82f8fa5b4372b37f5da3e72635bb08f10b7d94f4b96f71a7168b244320d7b7d7cb4bd879218ef81995dce54b70f0998d7dbe1d72c892df3978b83550193c20256a8ff0bc4aa09097396d97f7898c220cf6e1355c8928ef84e781f0a763d4b313ed384a55a84ee25f48406c7f8125e86e90e79b4d741e1a470848ede04d57d92960a77bcf68e4b530491f1e11b2ec851ae5f7a8990fbad382fac3f0ea7991584d7a40de309aa2fe911b474b30ebd793e30bdcbbff63f99700511b67ca3b1eee504647cad74c92a0dfcc9b25b863e8244e152c82802200fd9d1741bc9a4c9ee4bf586f62b0d"
+const E_A: str = "010001"
+const D_A: str = "09137cb658d4aadce9947d5aebb8fc73be2c46d4a325ce183fc3b598e2dc75cf9c074825b711b388784464f53eaa5e0dc4c0334e02828f4054a059800e73fa73462555855ca7881791ef694717ab58210f5c47e2ca9543859b1a55faf3a3e3df2823eb5c28ec1d0e61a560aeb0adbfd0848056bd5bc8df57054cacadddfc6f61e83e0dec0f2a1555143b4ce0bb7e74acdac8f36144434c4ec5b252e01a49dc4d5fc7a7ae757a98a9dbb5d03d6630a910f13c6845e7acce613eff77457fed1d35ff57972e59befb1e9ca9ee4dcfead3e06e9618803cf40e790cf81acbfb803fe69840b71372d036479286e0cf4d372fa177fdc03628ce47b41a5bd0fc2defab61"
+const P_A: str = "ce4c057790c190624aaf285413a825b776ade8ce5943f2a6fd67db795bf72a35b5f2e9efb3857b24c66222f6430f007aa195e7e94b05d1259b0a39f8e6dc296ab9d8ee7fd26fdd947ff20d9cbfcfde5bd30130e14e22634bd6b416a63277806758401171061e65d730828cc925dba55dbe6e9061f5b619887f1fd3c2df54f2f1"
+const Q_A: str = "c4a6d25a91ef598a02b914b742b11539681dcb5fa098f05731a9b5fde076a4be2df8e5111b5330045d2b0511162ce85c231878efccb277a5b47903425ec2688dd0f5db2a982aa0a5def6313e5920b0dabdfe3d00ad38d076018c98f5847ef58bbe19434ba0688aca50a2f962f556d96b7de29c8c0917984813059f50058581dd"
+const DP_A: str = "8ce3926043f64dfb32f248e292c225701497550588254595123f59be9a3645178579ae96cbcdff79f01a99b201be3f1f813775b8f849b2bab215dbddc71cd91450747cfdc2e42f39f9df7fb86baf353714f61d41e230ce0bbf4822a7c293a697edc763a20301c39fa13ba796c04a2fb7c414927ab46a7729a7583f31398134a1"
+const DQ_A: str = "75c3ed6f1dbbf7a425934eeb9c7dcdd70e19e1a407d9eefc589a68897bf5b11ccf0d21a8c7f35e6b0e9c67b15ed54fe57582ff51a405308fc46f3fdb6c420239036d686daea8c081f4eefc78790991bfbd4dd69c642004fed658ab75447e7f6fcb4cf7b6ff7dfbb7c2e8866e93bc0a024c65fc18048de3bd2ddf0d13efea8ee5"
+const QINV_A: str = "21f51b7f901c0998fb0c65d248e88b1a1117c22aa7754af5db749c9bddd1a9d8b5e1489b4c3505475b7ac613c7c4696d28021d1df695ba5fbbb2b61a0e128ab37214093de28cc5b94a7a242cda0d2c701f0bfe27f84dde93c5c857288b7c8181a3358593db125e9f39d32ae1e9620d4215f6851000d8d6c1d547db3f377e5202"
+
+/// `openssl dgst -sha512 -sign` with PSS, salt length 64, over this payload under key A: made by OpenSSL, not by Blood.
+const OPENSSL_ENVELOPE: str = r#"{"payload":"[{\"name\":\"alpha\",\"versions\":{\"stable\":\"1.0\"}},{\"name\":\"beta\",\"versions\":{\"stable\":\"2.0\"}}]","signatures":[{"header":{"kid":"homebrew-1"},"protected":"eyJhbGciOiJQUzUxMiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19","signature":"KzkQ8uN_m_M8KbhOhFMm3CNQDVU8ujlgXbd8QNX3dAcgFexRl4dLHnNk0Ow_-y9RHZvbWNXaupHvq3441n2yl8USoqhzmRY00BJb2NzVRTO5F1yvkNb3fKHhCz4YHGknbEqS047oSuJykk1pny1UqOS0Oy-Zrt81LWbDEEctMaTDPD8WCOzKYBBHrJ8P2khYboBEGgE3G4ALEzUx-ATPlM06pnWR-Fr0ye8EF6KDZ6NkgMEKlRaypOVTttQ1kk6taKJGMMKQ9N7UzMi1_62M-569FVqzOcrkhPiELAGG0K5lgybx8960FHcG9vv6a6qN7zxEnOO_uzNG3GaRTXSjRw"}]}"#
+const PROTECTED_OK: str = "eyJhbGciOiJQUzUxMiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19"
+/// The same payload and key as `OPENSSL_ENVELOPE`, signed by OpenSSL with a PSS salt of 20 bytes, the largest possible, and none.
+const SALT_20: str = r#"{"payload":"[{\"name\":\"alpha\",\"versions\":{\"stable\":\"1.0\"}},{\"name\":\"beta\",\"versions\":{\"stable\":\"2.0\"}}]","signatures":[{"header":{"kid":"homebrew-1"},"protected":"eyJhbGciOiJQUzUxMiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19","signature":"WYV8A3u_M0oOyTMDvQUUBReVU-tZJqqlA9-in0Ht9IJZlgajkwwFMmWFuY54oVgqXko3aWKIC2BDqildDXb3p8PveFxFAOr2qQlzIqgIO-hbNmoOlv09N94TGE4u1uSFBWkdxVcWQXEUyZsh_gJCamXSEukZ1ceImy-LXem3dX6rBLN0bwpTFJjhXznNy6VBP9zmdK-gI4pty0kUQ0Ucq7hIBN47D6Pn0zWjfR96YUu5N-WiME36H96TkPgcal-hh5j3UnxoEj0Rjt6Kwgk1p-0iA4WT8_W-1bmrfqXifI2frsRAV8Rrs755_SbNHuj2kSbTriw-RYqeteOKGljTdw"}]}"#
+const SALT_MAX: str = r#"{"payload":"[{\"name\":\"alpha\",\"versions\":{\"stable\":\"1.0\"}},{\"name\":\"beta\",\"versions\":{\"stable\":\"2.0\"}}]","signatures":[{"header":{"kid":"homebrew-1"},"protected":"eyJhbGciOiJQUzUxMiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19","signature":"GnWdWYGzgbtObTi_N-F5gTB847IBuZKOQTlNSd4DEV59HWiQstjthW3LeUbOW7aNv1yKttfUbXW0dUSTTfyGkTJSuygZBTu9ylKp07RWOQZ-zXk7pBU1P9cxLYCKPA9RE-PDJkGSOh8f143Z8TFuvGCeJfR7940XSfMsQf56T5Dz0QT-QaGKE7B1cNismG8yexSH7lFJa_n_drCt5MAmoP0oLvt3AWU6-GcziSoX1aBtxLG9VnIuO8xqITG_hnE9F6doETn4e-kBFnd0eWH_vE7VTPGYjGPSq5iFT2GtXl-jZ7bPL7DqvDmhVbDeVU_R8BKSjKQwM1aXv6TkEltRgA"}]}"#
+const SALT_0: str = r#"{"payload":"[{\"name\":\"alpha\",\"versions\":{\"stable\":\"1.0\"}},{\"name\":\"beta\",\"versions\":{\"stable\":\"2.0\"}}]","signatures":[{"header":{"kid":"homebrew-1"},"protected":"eyJhbGciOiJQUzUxMiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19","signature":"bAbvUuoeUqWMYwXQMONdPAHGT2DrBcZ_A2binFlkkVVPzO8KuOZERBcOuXarY81uGfc6UaD7afxbiS5VZMrp3SuHPzVtYpcQnPcFeEygekV8PSzXfmYJNI83Gt1RxVWIwZfVLBKo7ld5M7FWBGXGwKnL-fVxb2RcyPsIBz-X7cOMy54UpwX1Q1Vu0Ai2LLgjePt0yX-V6Y4y_XnbEjOvXBoKkHk19S-bhkcB0QPFgkaVcCBgIXPfF7YDYAUA1XGaUknuLh_blr56tlaoRvqtCC6YEfosR6mwqDknXmIh3bz0X6f_hrUq_YcpCvbf5sYavQsTD0rioObguE-E5gbSVg"}]}"#
+
+const PAYLOAD: str = "[{\"name\":\"alpha\",\"versions\":{\"stable\":\"1.0\"}},{\"name\":\"beta\",\"versions\":{\"stable\":\"2.0\"}}]"
+const HEADER_JSON: str = "{\"alg\":\"PS512\",\"b64\":false,\"crit\":[\"b64\"]}"
+
+fn key(kid: str, spki: str) -> TrustedKey fails { std.NotFound } {
+    match TrustedKey.from_spki(kid, spki).ok() { .Some(k) => k, .None => { fail std.NotFound {} } }
+}
+
+/// SHA-256 of the key's DER, lowercase hex: what a person compares with `openssl rsa -pubin -outform DER | sha256sum`.
+fn fingerprint(k: TrustedKey) -> str { std.enc.hex_32(std.crypto.sha256(k.der)) }
+
+fn hex(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+fn private_a() -> tls.ServerKey fails { std.Malformed, tls.ServerConfigError } {
+    tls.ServerKey.rsa(hex(N_A)?, hex(E_A)?, hex(D_A)?, hex(P_A)?, hex(Q_A)?, hex(DP_A)?, hex(DQ_A)?, hex(QINV_A)?)?
+}
+
+fn b64u(bytes: [u8]) -> str { std.enc.base64_str(bytes, std.enc.Base64.UrlNoPad) }
+
+/// The `protected` text and the signature (base64url) that key A makes over `protected + "." + payload`.
+fn sign_parts(payload: str, header_json: str) -> (str, str) fails { std.Malformed, tls.ServerConfigError, tls.BadSignature } {
+    let prot = b64u(std.bytes.of_str(header_json).view_of())
+    let pk = private_a()?
+    let sig = tls.rsa_pss_sign_message(pk, tls.HashAlg.Sha512, "${prot}.${payload}", [7u8; 32]) catch { tls.BadSignature { .. } => { tls.ServerKey.wipe(move pk); fail tls.BadSignature {} } }
+    tls.ServerKey.wipe(move pk)
+    (prot, b64u(sig.view_of()))
+}
+
+fn envelope_from(payload: str, kid: str, prot: str, sig: str) -> str {
+    "{\"payload\":${std.json.encode(payload)},\"signatures\":[{\"header\":{\"kid\":\"${kid}\"},\"protected\":\"${prot}\",\"signature\":\"${sig}\"}]}"
+}
+
+/// An envelope as Homebrew publishes one, signed under key A.
+fn signed(payload: str, kid: str, header_json: str) -> str fails { std.Malformed, tls.ServerConfigError, tls.BadSignature } {
+    let p = sign_parts(payload, header_json)?
+    envelope_from(payload, kid, p.0, p.1)
+}
+
+fn verdict(envelope: str, keys: [TrustedKey]) -> Option<Refusal> {
+    match verify_index_with(envelope, keys) { .Ok(_) => Option.None, .Err(r) => .Some(r) }
+}
+
+fn refused_a(envelope: str) -> Option<Refusal> fails { std.NotFound } { verdict(envelope, [key("homebrew-1", SPKI_A)?]) }
+
+fn index_of(envelope: str) -> SignedIndex fails { std.NotFound } {
+    match verify_index_with(envelope, [key("homebrew-1", SPKI_A)?]) { .Ok(i) => i, .Err(_) => { fail std.NotFound {} } }
+}
+
+test "a signature made by OpenSSL verifies and its payload is the index" {
+    let idx = index_of(OPENSSL_ENVELOPE)?
+    assert idx.len() == 2
+    assert idx.formula_json("alpha") == .Some("{\"name\":\"alpha\",\"versions\":{\"stable\":\"1.0\"}}")
+    assert idx.formula_json("beta") == .Some("{\"name\":\"beta\",\"versions\":{\"stable\":\"2.0\"}}")
+}
+
+test "a name that is not exactly one of the formulae gets nothing" {
+    let idx = index_of(OPENSSL_ENVELOPE)?
+    assert idx.formula_json("gamma") == .None
+    assert idx.formula_json("Alpha") == .None
+    assert idx.formula_json("alph") == .None
+    assert idx.formula_json("") == .None
+    assert idx.formula_json("alpha ") == .None
+}
+
+test "a signature made in process under the same key verifies too" {
+    let idx = index_of(signed(PAYLOAD, "homebrew-1", HEADER_JSON)?)?
+    assert idx.len() == 2
+}
+
+test "another key does not verify: the file is refused, nothing is read from it" {
+    assert verdict(OPENSSL_ENVELOPE, [key("homebrew-1", SPKI_B)?]) == .Some(Refusal.BadSignature)
+    assert verdict(signed(PAYLOAD, "homebrew-1", HEADER_JSON)?, [key("homebrew-1", SPKI_B)?]) == .Some(Refusal.BadSignature)
+}
+
+test "Homebrew's real key does not accept a file signed under the test key" {
+    assert verify_index_with(OPENSSL_ENVELOPE, homebrew_keys()) is .Err(Refusal.BadSignature)
+}
+
+test "a changed payload does not verify" {
+    let changed = OPENSSL_ENVELOPE.replace("1.0", "1.1")
+    assert changed != OPENSSL_ENVELOPE
+    assert refused_a(changed)? == .Some(Refusal.BadSignature)
+    assert refused_a(OPENSSL_ENVELOPE.replace("alpha", "alphb"))? == .Some(Refusal.BadSignature)
+    assert refused_a(OPENSSL_ENVELOPE.replace("[{", "[ {"))? == .Some(Refusal.BadSignature)
+}
+
+test "a changed protected header does not verify, even when it is a valid header" {
+    let other = b64u(std.bytes.of_str("{\"alg\":\"PS512\",\"b64\":false,\"crit\":[\"b64\"],\"x\":1}").view_of())
+    assert refused_a(OPENSSL_ENVELOPE.replace(PROTECTED_OK, other))? == .Some(Refusal.BadSignature)
+}
+
+test "a damaged, short or empty signature does not verify" {
+    let sig = signature_of(OPENSSL_ENVELOPE)?
+    assert sig.len() == 342
+    assert refused_a(OPENSSL_ENVELOPE.replace(sig, "A${sig[1..sig.len()]}"))? == .Some(Refusal.BadSignature)
+    assert refused_a(OPENSSL_ENVELOPE.replace(sig, sig[0..sig.len() - 4]))? == .Some(Refusal.BadSignature)
+    assert refused_a(OPENSSL_ENVELOPE.replace(sig, sig[0..100]))? == .Some(Refusal.BadSignature)
+    assert refused_a(OPENSSL_ENVELOPE.replace(sig, ""))? == .Some(Refusal.BadSignature)
+    assert refused_a(OPENSSL_ENVELOPE.replace(sig, "!!!!"))? == .Some(Refusal.Malformed)
+}
+
+fn signature_of(envelope: str) -> str fails { std.NotFound } {
+    let start = envelope.find("\"signature\":\"")? + 13
+    let rest = envelope[start..envelope.len()]
+    let end = rest.find("\"")?
+    rest[0..end].clone()
+}
+
+test "a kid the program does not trust is not found, however good the signature" {
+    assert verdict(OPENSSL_ENVELOPE, [key("homebrew-2", SPKI_A)?]) == .Some(Refusal.KeyNotFound)
+    assert verdict(signed(PAYLOAD, "homebrew-2", HEADER_JSON)?, [key("homebrew-1", SPKI_A)?]) == .Some(Refusal.KeyNotFound)
+    assert verdict(OPENSSL_ENVELOPE, []) == .Some(Refusal.KeyNotFound)
+}
+
+test "the trusted signature is found among others, and an untrusted one is never tried" {
+    let p = sign_parts(PAYLOAD, HEADER_JSON)?
+    let junk = "{\"header\":{\"kid\":\"someone-else\"},\"protected\":\"${p.0}\",\"signature\":\"AAAA\"}"
+    let good = "{\"header\":{\"kid\":\"homebrew-1\"},\"protected\":\"${p.0}\",\"signature\":\"${p.1}\"}"
+    let both = "{\"payload\":${std.json.encode(PAYLOAD)},\"signatures\":[${junk},${good}]}"
+    assert verdict(both, [key("homebrew-1", SPKI_A)?]) == .None
+    let only_junk = "{\"payload\":${std.json.encode(PAYLOAD)},\"signatures\":[${junk}]}"
+    assert verdict(only_junk, [key("homebrew-1", SPKI_A)?]) == .Some(Refusal.KeyNotFound)
+}
+
+test "the header must be PS512, unencoded and critical for b64" {
+    let k = [key("homebrew-1", SPKI_A)?]
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"PS256\",\"b64\":false,\"crit\":[\"b64\"]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"none\",\"b64\":false,\"crit\":[\"b64\"]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"b64\":false,\"crit\":[\"b64\"]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"PS512\",\"crit\":[\"b64\"]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"PS512\",\"b64\":true,\"crit\":[\"b64\"]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"PS512\",\"b64\":\"false\",\"crit\":[\"b64\"]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"PS512\",\"b64\":false}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"PS512\",\"b64\":false,\"crit\":[]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"PS512\",\"b64\":false,\"crit\":[\"exp\"]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "{\"alg\":\"PS512\",\"b64\":false,\"crit\":[\"b64\",\"exp\"]}")?, k) == .Some(Refusal.BadHeader)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "[\"PS512\"]")?, k) == .Some(Refusal.Malformed)
+    assert verdict(signed(PAYLOAD, "homebrew-1", "not json")?, k) == .Some(Refusal.Malformed)
+}
+
+test "what is not an envelope is malformed" {
+    let k = [key("homebrew-1", SPKI_A)?]
+    assert verdict("", k) == .Some(Refusal.Malformed)
+    assert verdict("not json", k) == .Some(Refusal.Malformed)
+    assert verdict("[]", k) == .Some(Refusal.Malformed)
+    assert verdict("{}", k) == .Some(Refusal.Malformed)
+    assert verdict("{\"payload\":\"[]\"}", k) == .Some(Refusal.Malformed)
+    assert verdict("{\"payload\":\"[]\",\"signatures\":{}}", k) == .Some(Refusal.Malformed)
+    assert verdict("{\"payload\":\"[]\",\"signatures\":[]}", k) == .Some(Refusal.KeyNotFound)
+    assert verdict("{\"signatures\":[{\"header\":{\"kid\":\"homebrew-1\"},\"protected\":\"${PROTECTED_OK}\",\"signature\":\"AAAA\"}]}", k) == .Some(Refusal.Malformed)
+    assert verdict("{\"payload\":7,\"signatures\":[{\"header\":{\"kid\":\"homebrew-1\"},\"protected\":\"${PROTECTED_OK}\",\"signature\":\"AAAA\"}]}", k) == .Some(Refusal.Malformed)
+    assert verdict("{\"payload\":\"[]\",\"signatures\":[{\"header\":{\"kid\":\"homebrew-1\"},\"signature\":\"AAAA\"}]}", k) == .Some(Refusal.Malformed)
+}
+
+test "a signed payload that is not a list of named formulae is refused" {
+    let k = [key("homebrew-1", SPKI_A)?]
+    assert verdict(signed("{\"name\":\"alpha\"}", "homebrew-1", HEADER_JSON)?, k) == .Some(Refusal.BadPayload)
+    assert verdict(signed("[]", "homebrew-1", HEADER_JSON)?, k) == .Some(Refusal.BadPayload)
+    assert verdict(signed("not json", "homebrew-1", HEADER_JSON)?, k) == .Some(Refusal.BadPayload)
+    assert verdict(signed("[1]", "homebrew-1", HEADER_JSON)?, k) == .Some(Refusal.BadPayload)
+    assert verdict(signed("[{\"version\":\"1\"}]", "homebrew-1", HEADER_JSON)?, k) == .Some(Refusal.BadPayload)
+    assert verdict(signed("[{\"name\":7}]", "homebrew-1", HEADER_JSON)?, k) == .Some(Refusal.BadPayload)
+    assert verdict(signed("[{\"name\":\"a\"},{\"name\":\"a\"}]", "homebrew-1", HEADER_JSON)?, k) == .Some(Refusal.BadPayload)
+}
+
+test "names with at signs and dots are looked up exactly" {
+    let payload = "[{\"name\":\"python@3.13\",\"v\":1},{\"name\":\"python@3.12\",\"v\":2},{\"name\":\"a+b\",\"v\":3}]"
+    let idx = index_of(signed(payload, "homebrew-1", HEADER_JSON)?)?
+    assert idx.formula_json("python@3.13") == .Some("{\"name\":\"python@3.13\",\"v\":1}")
+    assert idx.formula_json("python@3.12") == .Some("{\"name\":\"python@3.12\",\"v\":2}")
+    assert idx.formula_json("a+b") == .Some("{\"name\":\"a+b\",\"v\":3}")
+    assert idx.formula_json("python") == .None
+}
+
+test "Homebrew's key is the one pinned: homebrew-1, SHA-256 of its public key" {
+    let keys = homebrew_keys()
+    assert keys.len() == 1
+    assert keys[0].kid() == "homebrew-1"
+    assert fingerprint(keys[0]) == "f73fb42960f2948890dfcc9ff2b964dff5d1771269207ff766f642baabcf0cbb"
+}
+
+test "a public key that is not an RSA key, or has bytes after it, is refused" {
+    assert TrustedKey.from_spki("k", "") is .Err(Refusal.Malformed)
+    assert TrustedKey.from_spki("k", "AAAA") is .Err(Refusal.Malformed)
+    assert TrustedKey.from_spki("k", "not base64!") is .Err(Refusal.Malformed)
+    assert TrustedKey.from_spki("k", "${SPKI_A}AAAA") is .Err(Refusal.Malformed)
+    // the same key with its algorithm OID changed from rsaEncryption (1.2.840.113549.1.1.1) to the next one (1.2.840.113549.1.1.2)
+    assert TrustedKey.from_spki("k", "MIIBIjANBgkqhkiG9w0BAQIFAAOCAQ8AMIIBCgKCAQEAnnii/m8sARAGGPU3wuI9xgB6j6EyQv3saoe/qC+PpbQ3Kzf12j5yY1uwjxC32U9LlvcacWiyRDINe318tL2HkhjvgZldzlS3DwmY19vh1yyJLfOXi4NVAZPCAlao/wvEqgkJc5bZf3iYwiDPbhNVyJKO+E54Hwp2PUsxPtOEpVqE7iX0hAbH+BJehukOebTXQeGkcISO3gTVfZKWCne89o5LUwSR8eEbLshRrl96iZD7rTgvrD8Op5kVhNekDeMJqi/pEbR0sw69eT4wvcu/9j+ZcAURtnyjse7lBGR8rXTJKg38ybJbhj6CROFSyCgCIA/Z0XQbyaTJ7kv1hvYrDQIDAQAB") is .Err(Refusal.Malformed)
+}
+
+test "a PSS signature with another salt length than the digest's is refused, as Homebrew's check refuses it" {
+    let k = [key("homebrew-1", SPKI_A)?]
+    assert verdict(SALT_20, k) == .Some(Refusal.BadSignature)
+    assert verdict(SALT_MAX, k) == .Some(Refusal.BadSignature)
+    assert verdict(SALT_0, k) == .Some(Refusal.BadSignature)
+}
+
+test "a formula is handed out as the exact text that was signed, whatever sits around it and inside it" {
+    let payload = r#"[
+  {"name":"a{b","desc":"he said \"}\" and {\n","u":"é日本"},
+  {"name":"c","nested":{"name":"inner","list":[{"x":1},{"y":[]}]}} ,
+	{ "name" : "d" }
+]
+"#
+    let idx = index_of(signed(payload, "homebrew-1", HEADER_JSON)?)?
+    assert idx.len() == 3
+    assert idx.formula_json("a{b") == .Some(r#"{"name":"a{b","desc":"he said \"}\" and {\n","u":"é日本"}"#)
+    assert idx.formula_json("c") == .Some(r#"{"name":"c","nested":{"name":"inner","list":[{"x":1},{"y":[]}]}}"#)
+    assert idx.formula_json("d") == .Some(r#"{ "name" : "d" }"#)
+    assert idx.formula_json("inner") == .None
+}

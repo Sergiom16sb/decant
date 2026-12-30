@@ -7,6 +7,7 @@ Package {
     caps: [.Fs, .Clock, .Stdio, .Env, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "decant.core", source: .Path { path: "../core" } }
+        Dep { name: "decant.sig", source: .Path { path: "../sig" }, caps: [.Fs] }
         Dep { name: "decant.app", source: .Path { path: "../app" }, caps: [.Fs, .Clock, .Stdio, .Scheduler] }
         Dep { name: "decant.post", source: .Path { path: "../post" }, caps: [.Fs, .Process] }
         Dep { name: "decant.net", source: .Path { path: "../net" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

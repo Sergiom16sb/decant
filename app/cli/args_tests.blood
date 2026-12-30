@@ -3,22 +3,22 @@ namespace decant.cli
 fn parsed(a: Vec<str>) -> Result<Parsed, UsageError> { parse_args(a) }
 
 test "args: each command and its flags" {
-    assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, post: true } })
-    assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true } })
-    assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true } })
-    assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true } })
-    assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" } })
-    assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.List })
-    assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false } })
-    assert parsed(["doctor", "--deps", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: true } })
-    assert parsed(["cleanup"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup })
-    assert parsed(["--version"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Version })
-    assert parsed(["help"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Help })
+    assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, post: true }, verify_index: false })
+    assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true }, verify_index: false })
+    assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true }, verify_index: false })
+    assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true }, verify_index: false })
+    assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" }, verify_index: false })
+    assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.List, verify_index: false })
+    assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false }, verify_index: false })
+    assert parsed(["doctor", "--deps", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: true }, verify_index: false })
+    assert parsed(["cleanup"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup, verify_index: false })
+    assert parsed(["--version"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Version, verify_index: false })
+    assert parsed(["help"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Help, verify_index: false })
 }
 
 test "args: --prefix works before or after the command" {
-    assert parsed(["--prefix", "/tmp/dt", "list"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.List })
-    assert parsed(["list", "--prefix", "/tmp/dt"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.List })
+    assert parsed(["--prefix", "/tmp/dt", "list"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.List, verify_index: false })
+    assert parsed(["list", "--prefix", "/tmp/dt"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.List, verify_index: false })
     assert parsed(["list", "--prefix"]) == .Err(UsageError.MissingValue { flag: "--prefix" })
 }
 
@@ -38,30 +38,48 @@ test "args: a name that looks like a flag is never taken as a name" {
 }
 
 test "args: --no-post-install turns the steps off for install and upgrade, and postinstall takes names" {
-    assert parsed(["install", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: false } })
-    assert parsed(["upgrade", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: ["jq"], post: false } })
-    assert parsed(["postinstall", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq", "wget"] } })
+    assert parsed(["install", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: false }, verify_index: false })
+    assert parsed(["upgrade", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: ["jq"], post: false }, verify_index: false })
+    assert parsed(["postinstall", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq", "wget"] }, verify_index: false })
     assert parsed(["postinstall"]) == .Err(UsageError.MissingName { cmd: "postinstall" })
     assert parsed(["postinstall", "--force", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }
 
 test "args: shellenv takes at most one shell name and no flags" {
-    assert parsed(["shellenv"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Shellenv { shell: .None } })
-    assert parsed(["shellenv", "zsh"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Shellenv { shell: .Some("zsh") } })
-    assert parsed(["--prefix", "/tmp/dt", "shellenv", "fish"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.Shellenv { shell: .Some("fish") } })
+    assert parsed(["shellenv"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Shellenv { shell: .None }, verify_index: false })
+    assert parsed(["shellenv", "zsh"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Shellenv { shell: .Some("zsh") }, verify_index: false })
+    assert parsed(["--prefix", "/tmp/dt", "shellenv", "fish"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.Shellenv { shell: .Some("fish") }, verify_index: false })
     assert parsed(["shellenv", "a", "b"]) == .Err(UsageError.TooManyNames { cmd: "shellenv" })
     assert parsed(["shellenv", "--fish"]) == .Err(UsageError.UnknownFlag { flag: "--fish" })
 }
 
 test "args: info needs names; leaves takes the two filters, in long or short form, never both" {
-    assert parsed(["info", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq", "wget"] } })
+    assert parsed(["info", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq", "wget"] }, verify_index: false })
     assert parsed(["info"]) == .Err(UsageError.MissingName { cmd: "info" })
     assert parsed(["info", "--json", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--json" })
-    assert parsed(["leaves"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.All } })
-    assert parsed(["leaves", "-r"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.OnRequest } })
-    assert parsed(["leaves", "--installed-on-request"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.OnRequest } })
-    assert parsed(["leaves", "-p"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.AsDependency } })
-    assert parsed(["leaves", "--installed-as-dependency"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.AsDependency } })
+    assert parsed(["leaves"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.All }, verify_index: false })
+    assert parsed(["leaves", "-r"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.OnRequest }, verify_index: false })
+    assert parsed(["leaves", "--installed-on-request"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.OnRequest }, verify_index: false })
+    assert parsed(["leaves", "-p"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.AsDependency }, verify_index: false })
+    assert parsed(["leaves", "--installed-as-dependency"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.AsDependency }, verify_index: false })
     assert parsed(["leaves", "-r", "-p"]) == .Err(UsageError.Conflict { a: "--installed-on-request", b: "--installed-as-dependency" })
     assert parsed(["leaves", "jq"]) == .Err(UsageError.TooManyNames { cmd: "leaves" })
+}
+
+test "args: --verify-index works before or after the command and only on commands that read formulae" {
+    assert parsed(["--verify-index", "install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: true }, verify_index: true })
+    assert parsed(["install", "jq", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: true }, verify_index: true })
+    assert parsed(["install", "--dry-run", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true }, verify_index: true })
+    assert parsed(["upgrade", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true }, verify_index: true })
+    assert parsed(["postinstall", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq"] }, verify_index: true })
+    assert parsed(["doctor", "--deps", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: false, deps: true }, verify_index: true })
+    assert parsed(["doctor", "--verify-index"]) == .Err(UsageError.IndexNotRead { cmd: "doctor" })
+    assert parsed(["list", "--verify-index"]) == .Err(UsageError.IndexNotRead { cmd: "list" })
+    assert parsed(["uninstall", "--verify-index", "jq"]) == .Err(UsageError.IndexNotRead { cmd: "uninstall" })
+    assert parsed(["cleanup", "--verify-index"]) == .Err(UsageError.IndexNotRead { cmd: "cleanup" })
+}
+
+test "args: the index check is off unless it is asked for" {
+    assert !parsed(["install", "jq"])?.verify_index
+    assert !parsed(["upgrade"])?.verify_index
 }

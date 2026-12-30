@@ -1,0 +1,135 @@
+namespace decant.app
+
+// The signed formula index as the source of formula metadata (ADR-0021, `decant --verify-index`).
+//
+// `<prefix>/cache/api/formula.jws.json` holds the decoded envelope exactly as Homebrew published it, and
+// `formula.jws.json.meta` one line, `decant-index 1 <epoch seconds> <ETag>`. Nothing in either file is
+// trusted: every load verifies the signature again (about 60 ms), and bytes that fail are never written.
+// A copy that no longer verifies (damaged on disk) is deleted and fetched again; bytes that came over the
+// network and do not verify end the command, and nothing else takes their place (no unsigned fallback, no
+// older copy): a downgrade to unsigned data on failure is the attack the check exists for.
+
+const META_HEADER: str = "decant-index 1 "
+/// How old a verified copy may be when the network is down: Homebrew's `DEFAULT_API_STALE_SECONDS`, 7 days.
+pub const INDEX_STALE_SECONDS: i64 = 604_800
+
+@derive(Eq, Show)
+pub enum IndexError {
+    /// The index could not be fetched and no verified copy could stand in.
+    Net { why: decant.core.NetError },
+    /// What was fetched does not verify, or is not an index: nothing was stored and nothing is used.
+    Rejected { why: decant.sig.Refusal },
+}
+
+/// The index to read formulae from, and a sentence for the user when it is not the plain case.
+pub struct OpenedIndex { index: decant.sig.SignedIndex, note: Option<str> }
+
+fn index_path(root: str) -> str { "${root}/cache/api/formula.jws.json" }
+
+fn meta_path(root: str) -> str { "${index_path(root)}.meta" }
+
+/// The store time and the `ETag` of the cached copy, or `None` when the line is missing or unreadable.
+fn read_meta(root: str) -> Option<(i64, str)> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(meta_path(root))? } catch {
+        std.sys.IoError { .. } => { return .None },
+        std.Malformed { .. } => { return .None },
+    }
+    if !text.starts_with(META_HEADER) { return .None }
+    let body = text[META_HEADER.len()..text.len()]
+    let cut = try { body.find(" ")? } catch { std.NotFound { .. } => { return .None } }
+    let stamp = try { std.num.parse_i64(body[0..cut])? } catch {
+        std.Malformed { .. } => { return .None },
+        std.Overflow { .. } => { return .None },
+    }
+    .Some((stamp, body[cut + 1..body.len()].trim_end()))
+}
+
+/// A cached copy that verified: the index, when it was stored, and the `ETag` to ask the server about.
+struct Cached { index: decant.sig.SignedIndex, stamp: i64, etag: str }
+
+fn drop_cache(root: str) needs { std.sys.Fs } {
+    for path in [index_path(root), meta_path(root)] {
+        std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => { let _ = dbg("could not remove a damaged index cache file") } }
+    }
+}
+
+/// The cached copy if there is one and it verifies. A copy that is unreadable or does not verify is removed and counts as none.
+fn read_cached(root: str, keys: [decant.sig.TrustedKey]) -> Option<Cached> needs { std.sys.Fs } {
+    let meta = match read_meta(root) { .Some(m) => m, .None => { return .None } }
+    let bytes = try { std.sys.Fs.read(index_path(root))? } catch { std.sys.IoError { .. } => { return .None } }
+    match decant.sig.verify_index_with(bytes, keys) {
+        .Ok(index) => .Some(Cached { index: index, stamp: meta.0, etag: meta.1.clone() }),
+        .Err(_) => { drop_cache(root); .None },
+    }
+}
+
+/// Best effort: a cache that cannot be written is a slower next run, not a failure. The envelope goes first, so a crash
+/// between the two files leaves a new envelope with an old line, which only costs a full download. Each file is replaced
+/// atomically (`write_atomic`: a temporary file, then a rename).
+fn store(root: str, bytes: [u8], etag: str, now: i64) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(decant.store.parent_of(index_path(root)))?
+        std.sys.Fs.write_atomic(index_path(root), bytes)?
+        write_meta(root, etag, now)?
+    } catch { std.sys.IoError { .. } => { let _ = dbg("could not store the index in the cache") } }
+}
+
+fn write_meta(root: str, etag: str, now: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(meta_path(root), std.bytes.of_str("${META_HEADER}${now} ${etag}\n"))?
+}
+
+fn hours(seconds: i64) -> i64 { seconds / 3600 }
+
+/// The cached copy as the answer. Only called when `read_cached` found one; `None` here is a bug, reported as an error.
+fn from_cache(move cached: Option<Cached>, note: Option<str>) -> OpenedIndex fails { IndexError } {
+    match move cached {
+        .Some(c) => OpenedIndex { index: c.index, note: note.clone() },
+        .None => { fail IndexError.Net { why: decant.core.NetError.Io { what: "no cached index to use" } } },
+    }
+}
+
+/// The index, verified: from the cache while it is younger than `ttl` seconds; otherwise revalidated with the server (a `304`
+/// costs no download) or fetched. `keys` are the keys the signature may come from (`decant.sig.homebrew_keys()`).
+pub fn open_index(root: str, ttl: i64, keys: [decant.sig.TrustedKey]) -> OpenedIndex needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } fails { IndexError } {
+    let now = secs()
+    let cached = read_cached(root, keys)
+    let have = cached.is_some()
+    let stamp = match cached { .Some(c) => c.stamp, .None => 0 }
+    let known = match cached { .Some(c) => c.etag.clone(), .None => "" }
+    let usable = have && stamp <= now
+    if usable && now - stamp < ttl { return from_cache(move cached, .None)? }
+    let reply = try { decant.core.Registry.index(known)? } catch { e => {
+        if usable && is_transport(e.clone()) && now - stamp <= INDEX_STALE_SECONDS {
+            return from_cache(move cached, .Some("could not reach formulae.brew.sh; using the signed formula index checked ${hours(now - stamp)} hours ago"))?
+        }
+        fail IndexError.Net { why: e }
+    } }
+    match reply {
+        .NotModified => {
+            if !have { fail IndexError.Net { why: decant.core.NetError.Status { code: 304u16 } } }
+            try { write_meta(root, known, now)? } catch { std.sys.IoError { .. } => { let _ = dbg("could not renew the index cache") } }
+            from_cache(move cached, .None)?
+        },
+        .Body { etag, bytes } => {
+            let index = match decant.sig.verify_index_with(bytes, keys) { .Ok(i) => i, .Err(why) => { fail IndexError.Rejected { why: why } } }
+            store(root, bytes, etag, now)
+            OpenedIndex { index: index, note: .None }
+        },
+    }
+}
+
+/// The registry that answers formula requests from a verified index and leaves everything else to the one below it. The
+/// bottle digest and URL decant installs therefore come from signed bytes; the blob is still hashed against that digest (S06).
+/// A name the index does not hold is `404`, as the per-formula endpoint answers.
+pub layer RegistrySigned(move index: decant.sig.SignedIndex): decant.core.Registry needs { decant.core.Registry } {
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
+        match index.formula_json(name.token()) { .Some(text) => text, .None => { fail decant.core.NetError.Status { code: 404u16 } } }
+    }
+    // bandage-ignore-next-line code-duplication -- a layer implements every Registry operation, and the two that this one does not change just forward
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } {
+        decant.core.Registry.index(known_etag)?
+    }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
+        decant.core.Registry.download(f, file, dest)?
+    }
+}

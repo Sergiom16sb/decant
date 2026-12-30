@@ -1,0 +1,288 @@
+namespace decant.app
+
+// `open_index` and `RegistrySigned` (ADR-0021) against a server that is a layer in memory and a disk that is `MemFs`. The
+// envelopes are signed in process with a throwaway 2048-bit test key (A), as Homebrew's file is signed with its own; `decant.sig`
+// has the tests against signatures made by OpenSSL and against Homebrew's real key. B is another public key.
+
+const INDEX_SPKI_A: str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnnii/m8sARAGGPU3wuI9xgB6j6EyQv3saoe/qC+PpbQ3Kzf12j5yY1uwjxC32U9LlvcacWiyRDINe318tL2HkhjvgZldzlS3DwmY19vh1yyJLfOXi4NVAZPCAlao/wvEqgkJc5bZf3iYwiDPbhNVyJKO+E54Hwp2PUsxPtOEpVqE7iX0hAbH+BJehukOebTXQeGkcISO3gTVfZKWCne89o5LUwSR8eEbLshRrl96iZD7rTgvrD8Op5kVhNekDeMJqi/pEbR0sw69eT4wvcu/9j+ZcAURtnyjse7lBGR8rXTJKg38ybJbhj6CROFSyCgCIA/Z0XQbyaTJ7kv1hvYrDQIDAQAB"
+const INDEX_SPKI_B: str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuT4ZCbrDATiiD3yHKkJwbQ7TUpmscIn72z63BegQ5qR7RdiryoAvb+flo7e+EiHUb95AWKIWyT0327vTxMboq3Up0qpN/liGSWJqP8LXAa+SsjiqoEjb/ACrAwIVJPVjlK2v16ivG3EsA1H6Oc9Ym104PlB6tcqDWGtwR2Pkk52gD5a7fj8zmfIwxsqsJRHb/SinjT9qFCqEDi2SuZ5xGFUzOzv3MThiFAOg6KCzviaJz742B5hMiHCjs+x/ZMx9r0js+kBl0Zxc4NTQ8xKt8IpUXwZL8MW6n6wU8TnFo0juXU1XJTdNlpPf2ZWd6maQp6hLXZstObgnFQJPeZ0eWQIDAQAB"
+const N_A: str = "9e78a2fe6f2c01100618f537c2e23dc6007a8fa13242fdec6a87bfa82f8fa5b4372b37f5da3e72635bb08f10b7d94f4b96f71a7168b244320d7b7d7cb4bd879218ef81995dce54b70f0998d7dbe1d72c892df3978b83550193c20256a8ff0bc4aa09097396d97f7898c220cf6e1355c8928ef84e781f0a763d4b313ed384a55a84ee25f48406c7f8125e86e90e79b4d741e1a470848ede04d57d92960a77bcf68e4b530491f1e11b2ec851ae5f7a8990fbad382fac3f0ea7991584d7a40de309aa2fe911b474b30ebd793e30bdcbbff63f99700511b67ca3b1eee504647cad74c92a0dfcc9b25b863e8244e152c82802200fd9d1741bc9a4c9ee4bf586f62b0d"
+const E_A: str = "010001"
+const D_A: str = "09137cb658d4aadce9947d5aebb8fc73be2c46d4a325ce183fc3b598e2dc75cf9c074825b711b388784464f53eaa5e0dc4c0334e02828f4054a059800e73fa73462555855ca7881791ef694717ab58210f5c47e2ca9543859b1a55faf3a3e3df2823eb5c28ec1d0e61a560aeb0adbfd0848056bd5bc8df57054cacadddfc6f61e83e0dec0f2a1555143b4ce0bb7e74acdac8f36144434c4ec5b252e01a49dc4d5fc7a7ae757a98a9dbb5d03d6630a910f13c6845e7acce613eff77457fed1d35ff57972e59befb1e9ca9ee4dcfead3e06e9618803cf40e790cf81acbfb803fe69840b71372d036479286e0cf4d372fa177fdc03628ce47b41a5bd0fc2defab61"
+const P_A: str = "ce4c057790c190624aaf285413a825b776ade8ce5943f2a6fd67db795bf72a35b5f2e9efb3857b24c66222f6430f007aa195e7e94b05d1259b0a39f8e6dc296ab9d8ee7fd26fdd947ff20d9cbfcfde5bd30130e14e22634bd6b416a63277806758401171061e65d730828cc925dba55dbe6e9061f5b619887f1fd3c2df54f2f1"
+const Q_A: str = "c4a6d25a91ef598a02b914b742b11539681dcb5fa098f05731a9b5fde076a4be2df8e5111b5330045d2b0511162ce85c231878efccb277a5b47903425ec2688dd0f5db2a982aa0a5def6313e5920b0dabdfe3d00ad38d076018c98f5847ef58bbe19434ba0688aca50a2f962f556d96b7de29c8c0917984813059f50058581dd"
+const DP_A: str = "8ce3926043f64dfb32f248e292c225701497550588254595123f59be9a3645178579ae96cbcdff79f01a99b201be3f1f813775b8f849b2bab215dbddc71cd91450747cfdc2e42f39f9df7fb86baf353714f61d41e230ce0bbf4822a7c293a697edc763a20301c39fa13ba796c04a2fb7c414927ab46a7729a7583f31398134a1"
+const DQ_A: str = "75c3ed6f1dbbf7a425934eeb9c7dcdd70e19e1a407d9eefc589a68897bf5b11ccf0d21a8c7f35e6b0e9c67b15ed54fe57582ff51a405308fc46f3fdb6c420239036d686daea8c081f4eefc78790991bfbd4dd69c642004fed658ab75447e7f6fcb4cf7b6ff7dfbb7c2e8866e93bc0a024c65fc18048de3bd2ddf0d13efea8ee5"
+const QINV_A: str = "21f51b7f901c0998fb0c65d248e88b1a1117c22aa7754af5db749c9bddd1a9d8b5e1489b4c3505475b7ac613c7c4696d28021d1df695ba5fbbb2b61a0e128ab37214093de28cc5b94a7a242cda0d2c701f0bfe27f84dde93c5c857288b7c8181a3358593db125e9f39d32ae1e9620d4215f6851000d8d6c1d547db3f377e5202"
+
+const INDEX_HEADER: str = "{\"alg\":\"PS512\",\"b64\":false,\"crit\":[\"b64\"]}"
+
+
+fn hexv(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+fn b64u(bytes: [u8]) -> str { std.enc.base64_str(bytes, std.enc.Base64.UrlNoPad) }
+
+/// What Homebrew publishes, for `payload` (the text of the array), signed under test key A. `kid` is what the signature says.
+fn signed_envelope(payload: str, kid: str) -> Vec<u8> fails { std.Malformed, tls.ServerConfigError, tls.BadSignature } {
+    let pk = tls.ServerKey.rsa(hexv(N_A)?, hexv(E_A)?, hexv(D_A)?, hexv(P_A)?, hexv(Q_A)?, hexv(DP_A)?, hexv(DQ_A)?, hexv(QINV_A)?)?
+    let prot = b64u(std.bytes.of_str(INDEX_HEADER).view_of())
+    let sig = tls.rsa_pss_sign_message(pk, tls.HashAlg.Sha512, "${prot}.${payload}", [9u8; 32]) catch { tls.BadSignature { .. } => { tls.ServerKey.wipe(move pk); fail tls.BadSignature {} } }
+    tls.ServerKey.wipe(move pk)
+    std.bytes.of_str("{\"payload\":${std.json.encode(payload)},\"signatures\":[{\"header\":{\"kid\":\"${kid}\"},\"protected\":\"${prot}\",\"signature\":\"${b64u(sig.view_of())}\"}]}")
+}
+
+fn array_of(elements: Vec<str>) -> str { "[${std.text.join(elements, ",")}]" }
+
+/// An envelope whose elements are the formulae of `ps`.
+fn index_for(ps: Vec<Pub>) -> Vec<u8> fails { std.Malformed, tls.ServerConfigError, tls.BadSignature } {
+    let els: Vec<str> = []
+    for p in ps { els.push(p.json.1.clone()) }
+    signed_envelope(array_of(els), "homebrew-1")?
+}
+
+priv struct IdxState { log: Vec<str> }
+
+/// A server of the index only: it answers `index` with `body` and `etag` (a `304` when the caller already has that `ETag`),
+/// and logs `index <ETag asked about>`.
+pub layer IndexServer(move body: Vec<u8>, move etag: str): decant.core.Registry, RegProbe needs { std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<IdxState>> = std.sync.Shared.new_mutex<IdxState>(IdxState { log: [] })
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } { fail decant.core.NetError.Status { code: 404u16 } }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } {
+        let line = "index ${known_etag}"
+        std.sync.Shared.with_mutex<IdxState, ()>(state, |mut st: IdxState| -> () { st.log.push(line.clone()) })
+        if etag.len() > 0 && known_etag == etag { return decant.core.IndexReply.NotModified }
+        decant.core.IndexReply.Body { etag: etag.clone(), bytes: body.clone() }
+    }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } { fail decant.core.NetError.Status { code: 404u16 } }
+    fn asked() -> Vec<str> {
+        std.sync.Shared.with_mutex<IdxState, Vec<str>>(state, |mut st: IdxState| -> Vec<str> { st.log.clone() })
+    }
+}
+
+/// A server that answers the index with a status.
+pub layer IndexStatus(move code: u16): decant.core.Registry {
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } { fail decant.core.NetError.Status { code: code } }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } { fail decant.core.NetError.Status { code: code } }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } { fail decant.core.NetError.Status { code: code } }
+}
+
+const INDEX_FILE: str = "${PREFIX}/cache/api/formula.jws.json"
+const META_FILE: str = "${PREFIX}/cache/api/formula.jws.json.meta"
+
+/// `open_index` under the key `spki` (A or B), as a value.
+fn open_it(ttl: i64, spki: str) -> Result<OpenedIndex, IndexError> needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } {
+    let key = match decant.sig.TrustedKey.from_spki("homebrew-1", spki).ok() { .Some(k) => k, .None => { return .Err(IndexError.Rejected { why: decant.sig.Refusal.Malformed }) } }
+    try { Result.Ok(open_index(PREFIX, ttl, [key])?) } catch { e => Result.Err(e) }
+}
+
+fn note_of(r: Result<OpenedIndex, IndexError>) -> Option<str> {
+    match r { .Ok(o) => o.note.clone(), .Err(_) => Option.None }
+}
+
+fn rejected_with(r: Result<OpenedIndex, IndexError>) -> Option<decant.sig.Refusal> {
+    match r { .Err(IndexError.Rejected { why }) => .Some(why), _ => Option.None }
+}
+
+fn is_net(r: Result<OpenedIndex, IndexError>) -> bool {
+    match r { .Err(IndexError.Net { .. }) => true, _ => false }
+}
+
+fn has_formula(r: Result<OpenedIndex, IndexError>, name: str) -> bool {
+    match r { .Ok(o) => o.index.formula_json(name).is_some(), .Err(_) => false }
+}
+
+fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// The cache line as a stored copy would have it, `ago` seconds old.
+fn age_meta(etag: str, ago: i64) -> Vec<u8> needs { std.sys.Clock } { std.bytes.of_str("decant-index 1 ${now_s() - ago} ${etag}\n") }
+
+fn two_formulae() -> Vec<Pub> fails { tar.Error } { [published("lib", "1.0", [], "LIB1")?, published("tool", "1.0", ["lib"], "TOOL1")?] }
+
+test "index: the first open downloads, verifies and stores; the next one inside the ttl asks nobody" {
+    let body = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(body.clone(), "E1") } {
+        let first = open_it(600, INDEX_SPKI_A)
+        assert has_formula(first, "tool")
+        assert has_formula(first, "lib")
+        assert !has_formula(first, "other")
+        assert note_of(first) == Option.None
+        assert std.sys.Fs.read(INDEX_FILE)? == body
+        assert std.sys.Fs.read_text(META_FILE)?.ends_with(" E1\n")
+        let second = open_it(600, INDEX_SPKI_A)
+        assert has_formula(second, "tool")
+        assert RegProbe.asked() == ["index "]
+    }
+}
+
+test "index: past the ttl the cached ETag is sent, a 304 keeps the copy and renews its time, and nothing is downloaded again" {
+    let body = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(body.clone(), "E1") } {
+        let _ = open_it(0, INDEX_SPKI_A)
+        std.sys.Fs.write(META_FILE, age_meta("E1", 5000))?
+        let again = open_it(600, INDEX_SPKI_A)
+        assert has_formula(again, "tool")
+        assert RegProbe.asked() == ["index ", "index E1"]
+        let renewed = std.sys.Fs.read_text(META_FILE)?
+        assert renewed.contains(" ${now_s()} E1")
+    }
+}
+
+test "index: a new ETag brings the new bytes, which replace the cache" {
+    let old = index_for([published("lib", "1.0", [], "LIB1")?])?
+    let new = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { IndexServer(old.clone(), "E1") } { let _ = open_it(0, INDEX_SPKI_A) }
+        provide { IndexServer(new.clone(), "E2") } {
+            let got = open_it(0, INDEX_SPKI_A)
+            assert has_formula(got, "tool")
+            assert RegProbe.asked() == ["index E1"]
+        }
+        assert std.sys.Fs.read(INDEX_FILE)? == new
+        assert std.sys.Fs.read_text(META_FILE)?.ends_with(" E2\n")
+    }
+}
+
+test "index: a body signed by another key is refused, nothing is stored, and nothing else takes its place" {
+    let body = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(body.clone(), "E1") } {
+        let r = open_it(600, INDEX_SPKI_B)
+        assert rejected_with(r) == .Some(decant.sig.Refusal.BadSignature)
+        assert !std.sys.Fs.exists(INDEX_FILE)?
+        assert !std.sys.Fs.exists(META_FILE)?
+    }
+}
+
+test "index: a changed payload, an unknown kid and a body that is not an index are refused" {
+    let good = index_for(two_formulae()?)?
+    let changed = std.text.from_utf8_lossy(good.view_of()).replace("1.0", "1.1")
+    assert changed != std.text.from_utf8_lossy(good.view_of())
+    let other_kid = signed_envelope(array_of([two_formulae()?[0].json.1.clone()]), "homebrew-9")?
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { IndexServer(std.bytes.of_str(changed), "E1") } {
+            assert rejected_with(open_it(600, INDEX_SPKI_A)) == .Some(decant.sig.Refusal.BadSignature)
+        }
+        provide { IndexServer(other_kid.clone(), "E1") } {
+            assert rejected_with(open_it(600, INDEX_SPKI_A)) == .Some(decant.sig.Refusal.KeyNotFound)
+        }
+        provide { IndexServer(std.bytes.of_str("<html>captive portal</html>"), "") } {
+            assert rejected_with(open_it(600, INDEX_SPKI_A)) == .Some(decant.sig.Refusal.Malformed)
+        }
+        assert !std.sys.Fs.exists(INDEX_FILE)?
+    }
+}
+
+test "index: a good cached copy does not stand in for a body that fails to verify" {
+    let good = index_for(two_formulae()?)?
+    let evil = std.bytes.of_str(std.text.from_utf8_lossy(good.view_of()).replace("1.0", "1.1"))
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { IndexServer(good.clone(), "E1") } { let _ = open_it(0, INDEX_SPKI_A) }
+        provide { IndexServer(evil.clone(), "E2") } {
+            assert rejected_with(open_it(0, INDEX_SPKI_A)) == .Some(decant.sig.Refusal.BadSignature)
+        }
+        assert std.sys.Fs.read(INDEX_FILE)? == good
+    }
+}
+
+test "index: a cached copy that was changed on disk is dropped and fetched again, even with a fresh time" {
+    let good = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(good.clone(), "E1") } {
+        let _ = open_it(600, INDEX_SPKI_A)
+        let edited = std.bytes.of_str(std.text.from_utf8_lossy(good.view_of()).replace("1.0", "6.6"))
+        std.sys.Fs.write(INDEX_FILE, edited)?
+        let again = open_it(600, INDEX_SPKI_A)
+        assert has_formula(again, "tool")
+        assert RegProbe.asked() == ["index ", "index "]
+        assert std.sys.Fs.read(INDEX_FILE)? == good
+    }
+}
+
+test "index: a copy cached under another key is not trusted" {
+    let good = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test, IndexServer(good.clone(), "E1") } {
+        let _ = open_it(600, INDEX_SPKI_A)
+        let r = open_it(600, INDEX_SPKI_B)
+        assert rejected_with(r) == .Some(decant.sig.Refusal.BadSignature)
+        assert RegProbe.asked() == ["index ", "index "]
+    }
+}
+
+test "index: with the network down a verified copy up to seven days old is used, and the user is told" {
+    let good = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { IndexServer(good.clone(), "E1") } { let _ = open_it(0, INDEX_SPKI_A) }
+        std.sys.Fs.write(META_FILE, age_meta("E1", 3 * 3600 + 5))?
+        provide { DownRegistry } {
+            let r = open_it(600, INDEX_SPKI_A)
+            assert has_formula(r, "tool")
+            assert note_of(r) == .Some("could not reach formulae.brew.sh; using the signed formula index checked 3 hours ago")
+        }
+        std.sys.Fs.write(META_FILE, age_meta("E1", INDEX_STALE_SECONDS + 10))?
+        provide { DownRegistry } { assert is_net(open_it(600, INDEX_SPKI_A)) }
+    }
+}
+
+test "index: with the network down and nothing cached there is no index, and a server that answers is not 'down'" {
+    let good = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { DownRegistry } { assert is_net(open_it(600, INDEX_SPKI_A)) }
+        provide { IndexServer(good.clone(), "E1") } { let _ = open_it(0, INDEX_SPKI_A) }
+        std.sys.Fs.write(META_FILE, age_meta("E1", 100))?
+        provide { IndexStatus(503) } { assert is_net(open_it(0, INDEX_SPKI_A)) }
+        provide { IndexStatus(404) } { assert is_net(open_it(0, INDEX_SPKI_A)) }
+    }
+}
+
+test "signed registry: formula JSON comes from the index, a name it lacks is a 404, and the bottle download goes to the registry below" {
+    let ps = two_formulae()?
+    let body = index_for(ps)?
+    let w = registry_of(ps)
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let idx = provide { IndexServer(body.clone(), "E1") } { match open_it(600, INDEX_SPKI_A) { .Ok(o) => o.index, .Err(_) => { assert false; return } } }
+        provide { FakeRegistry([], w.1.clone()), RegistrySigned(move idx) } {
+            assert ask("tool")? == Result.Ok(ps[1].json.1.clone())
+            assert ask("absent")? == Result.Err(decant.core.NetError.Status { code: 404u16 })
+            assert RegProbe.asked().len() == 0
+        }
+    }
+}
+
+test "install through the signed registry: the digest comes from the index, so a different one in the per-formula JSON is never used" {
+    let good = published("tool", "1.0", [], "GOOD")?
+    let evil = published("tool", "1.0", [], "EVIL")?
+    // The per-formula endpoint (an attacker with the connection) offers the evil bottle; the signed index names the good one.
+    let attacker = registry_of([evil.clone()])
+    let blobs: Vec<(str, Vec<u8>)> = [good.blob.clone(), evil.blob.clone()]
+    let body = index_for([good.clone()])?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(attacker.0.clone(), blobs.clone()) } {
+            let r = try_install(["tool"])?
+            assert report_of(r).installed == ["tool 1.0"]
+            assert read("bin/tool")? == "EVIL"
+        }
+        let idx = provide { IndexServer(body.clone(), "E1") } { match open_it(600, INDEX_SPKI_A) { .Ok(o) => o.index, .Err(_) => { assert false; return } } }
+        std.sys.Fs.remove_tree(PREFIX)?
+        provide { FakeRegistry(attacker.0.clone(), blobs.clone()), RegistrySigned(move idx) } {
+            let r = try_install(["tool"])?
+            assert report_of(r).installed == ["tool 1.0"]
+            assert read("bin/tool")? == "GOOD"
+            assert RegProbe.asked() == ["blob ${good.blob.0}"]
+        }
+    }
+}
+
+test "index: a copy stamped in the future is not fresh, and a damaged copy is not used when the network is down" {
+    let good = index_for(two_formulae()?)?
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { IndexServer(good.clone(), "E1") } { let _ = open_it(0, INDEX_SPKI_A) }
+        std.sys.Fs.write(META_FILE, age_meta("E1", -99999))?
+        provide { IndexServer(good.clone(), "E1") } {
+            let r = open_it(600, INDEX_SPKI_A)
+            assert has_formula(r, "tool")
+            assert RegProbe.asked() == ["index E1"]
+        }
+        std.sys.Fs.write(META_FILE, age_meta("E1", 100))?
+        std.sys.Fs.write(INDEX_FILE, std.bytes.of_str(std.text.from_utf8_lossy(good.view_of()).replace("1.0", "6.6")))?
+        provide { DownRegistry } { assert is_net(open_it(600, INDEX_SPKI_A)) }
+        assert !std.sys.Fs.exists(INDEX_FILE)?
+    }
+}

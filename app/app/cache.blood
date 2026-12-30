@@ -60,6 +60,9 @@ pub layer RegistryCached(move root: str, move ttl: i64): decant.core.Registry ne
     fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
         formula_cached(root, ttl, name)?
     }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } {
+        decant.core.Registry.index(known_etag)?
+    }
     fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
         decant.core.Registry.download(f, file, dest)?
     }

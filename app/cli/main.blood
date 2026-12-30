@@ -1,6 +1,6 @@
 namespace decant.cli
 
-// decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
+// decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
 //        | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [-r | -p] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | version")
     2
 }
 
@@ -29,6 +29,7 @@ priv fn usage_text(e: UsageError) -> str {
         .MissingName { cmd } => "${cmd} needs at least one formula name",
         .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
         .Conflict { a, b } => "${a} and ${b} cannot be given together",
+        .IndexNotRead { cmd } => "--verify-index checks the signed formula index that install, upgrade, postinstall and doctor --deps read; ${cmd} reads none",
     }
 }
 
@@ -149,7 +150,7 @@ priv fn do_leaves(prefix: str, filter: decant.app.LeafFilter) -> u8 needs { std.
 
 /// What a command needs that comes from the machine: the prefix and the host. Looked up on the main thread
 /// (`std.sys.Env` cannot be reached from a worker task).
-priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: PostInfo, force_libc: bool, force_compiler: bool }
+priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: PostInfo, force_libc: bool, force_compiler: bool, verify_index: bool }
 
 /// What the post-install runner needs from the machine, read on the main thread: who the user is, the environment variables a
 /// program may inherit, the CPU name Homebrew uses, and the macOS release.
@@ -198,7 +199,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let root = host.prefix.path()
     let force_libc = std.sys.Env.var("DECANT_FORCE_LIBC_FORMULA").is_some()
     let force_compiler = std.sys.Env.var("DECANT_FORCE_COMPILER_FORMULA").is_some()
-    .Ok(Resolved { cmd: p.cmd.clone(), root, host, post: post_info(arch, found.1), force_libc, force_compiler })
+    .Ok(Resolved { cmd: p.cmd.clone(), root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index })
 }
 
 /// `5` or `6.0.33`, or `unknown`.
@@ -238,7 +239,21 @@ priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sy
 
 priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let host = libc_host(r)
+    if r.verify_index && reads_index(r.cmd) { return serve_signed(r, host) }
     provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive(r.post.user.clone(), r.post.passthrough.clone(), r.post.arch.clone(), r.post.macos, r.post.macos_version.clone()) } { dispatch(r.cmd, r.root, host) }
+}
+
+/// `--verify-index`: the formulae come from the signed index, and nothing else (ADR-0021). A signature that does not verify ends the
+/// command with a refusal (2); an index that cannot be fetched, with a failure (1). Neither falls back to the unsigned per-formula JSON.
+priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+    let opened = try { decant.app.open_index(r.root, CACHE_SECONDS, decant.sig.homebrew_keys())? } catch {
+        e => {
+            err(decant.app.render_index_error(e.clone()))
+            return match e { decant.app.IndexError.Rejected { .. } => 2, decant.app.IndexError.Net { .. } => 1 }
+        }
+    }
+    match opened.note { .Some(n) => { err(n) }, .None => {} }
+    provide { decant.app.RegistrySigned(move opened.index), decant.post.PostLive(r.post.user.clone(), r.post.passthrough.clone(), r.post.arch.clone(), r.post.macos, r.post.macos_version.clone()) } { dispatch(r.cmd, r.root, host) }
 }
 
 priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.core.Registry, std.tasks.Tasks } {

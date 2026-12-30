@@ -196,3 +196,71 @@ test "formula: the JSON text on 200, the status otherwise" {
         assert formula_of(name) == .Err(decant.core.NetError.Status { code: 404 })
     }
 }
+
+const INDEX: str = "https://formulae.brew.sh/api/formula.jws.json"
+
+fn index_route(status: u16, move headers: http.ClientHeaders, move body: Vec<u8>) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: INDEX }, status, move headers, move body))
+}
+
+fn headers_of(pairs: Vec<(str, str)>) -> http.ClientHeaders {
+    let h = http.ClientHeaders.new()
+    for p in pairs { h.set(p.0, p.1) catch { e => { let _ = dbg("bad header in a fixture") } } }
+    h
+}
+
+fn index_of(known: str) -> Result<decant.core.IndexReply, decant.core.NetError> needs { http.Client } {
+    try { Result.Ok(fetch_index(known)?) } catch { e => Result.Err(e) }
+}
+
+test "index: a gzip body is decoded, the ETag kept, and the request asks for gzip and sends no validator" {
+    let gz = std.compress.gzip.compress(std.bytes.of_str("{\"payload\":\"[]\"}").view_of())
+    let cfg = index_route(200, headers_of([("content-encoding", "gzip"), ("etag", "W/\"abc-1\"")]), gz)
+    provide { http.Client.Stub(cfg) } {
+        assert index_of("") == .Ok(decant.core.IndexReply.Body { etag: "W/\"abc-1\"", bytes: std.bytes.of_str("{\"payload\":\"[]\"}") })
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1
+        assert reqs[0].headers.get("accept-encoding") == .Some("gzip")
+        assert reqs[0].headers.get("if-none-match") == .None
+    }
+}
+
+test "index: a body without a content encoding is taken as it is" {
+    let cfg = index_route(200, headers_of([("etag", "\"plain\"")]), std.bytes.of_str("{\"payload\":\"[]\"}"))
+    provide { http.Client.Stub(cfg) } {
+        assert index_of("") == .Ok(decant.core.IndexReply.Body { etag: "\"plain\"", bytes: std.bytes.of_str("{\"payload\":\"[]\"}") })
+    }
+}
+
+test "index: a 304 for the ETag the caller sent is NotModified; one nobody asked for is a status" {
+    let cfg = index_route(304, headers_of([]), [])
+    provide { http.Client.Stub(cfg) } {
+        assert index_of("W/\"abc-1\"") == .Ok(decant.core.IndexReply.NotModified)
+        assert http.ClientStubCtrl.requests()[0].headers.get("if-none-match") == .Some("W/\"abc-1\"")
+    }
+    provide { http.Client.Stub(index_route(304, headers_of([]), [])) } {
+        assert index_of("") == .Err(decant.core.NetError.Status { code: 304 })
+    }
+}
+
+test "index: another status, an encoding decant does not read, and a gzip body that is not gzip are errors" {
+    provide { http.Client.Stub(index_route(503, headers_of([]), [])) } {
+        assert index_of("") == .Err(decant.core.NetError.Status { code: 503 })
+    }
+    provide { http.Client.Stub(index_route(200, headers_of([("content-encoding", "br")]), std.bytes.of_str("x"))) } {
+        assert index_of("") is .Err(decant.core.NetError.Transport { .. })
+    }
+    provide { http.Client.Stub(index_route(200, headers_of([("content-encoding", "gzip")]), std.bytes.of_str("not gzip"))) } {
+        assert index_of("") is .Err(decant.core.NetError.Transport { .. })
+    }
+}
+
+test "index: an ETag with a space or a control byte is not kept and is not sent back" {
+    provide { http.Client.Stub(index_route(200, headers_of([("etag", "a b")]), std.bytes.of_str("{}"))) } {
+        assert index_of("") == .Ok(decant.core.IndexReply.Body { etag: "", bytes: std.bytes.of_str("{}") })
+    }
+    provide { http.Client.Stub(index_route(200, headers_of([]), std.bytes.of_str("{}"))) } {
+        assert index_of("has space") == .Ok(decant.core.IndexReply.Body { etag: "", bytes: std.bytes.of_str("{}") })
+        assert http.ClientStubCtrl.requests()[0].headers.get("if-none-match") == .None
+    }
+}

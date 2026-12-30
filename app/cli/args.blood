@@ -23,7 +23,7 @@ pub enum Cmd {
 }
 
 @derive(Eq, Show)
-pub struct Parsed { prefix: Option<str>, cmd: Cmd }
+pub struct Parsed { prefix: Option<str>, cmd: Cmd, verify_index: bool }
 
 @derive(Eq, Show)
 pub enum UsageError {
@@ -35,13 +35,21 @@ pub enum UsageError {
     TooManyNames { cmd: str },
     /// Two flags that cannot be given together.
     Conflict { a: str, b: str },
+    /// `--verify-index` on a command that reads no formulae.
+    IndexNotRead { cmd: str },
 }
 
 fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
 
-/// `--prefix DIR` may come before or after the command word; every other flag belongs to a command.
+/// The commands that read formula metadata from the registry, and so from the signed index when `--verify-index` is on.
+pub fn reads_index(cmd: Cmd) -> bool {
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, _ => false }
+}
+
+/// `--prefix DIR` and `--verify-index` may come before or after the command word; every other flag belongs to a command.
 pub fn parse_args(args: Vec<str>) -> Result<Parsed, UsageError> {
     let prefix: Option<str> = .None
+    let verify_index = false
     let rest: Vec<str> = []
     let i: u64 = 0
     loop {
@@ -50,6 +58,9 @@ pub fn parse_args(args: Vec<str>) -> Result<Parsed, UsageError> {
             if i + 1 >= args.len() { return .Err(UsageError.MissingValue { flag: "--prefix" }) }
             prefix = .Some(args[i + 1].clone())
             i = i + 2
+        } else if args[i] == "--verify-index" {
+            verify_index = true
+            i = i + 1
         } else {
             rest.push(args[i].clone())
             i = i + 1
@@ -60,7 +71,8 @@ pub fn parse_args(args: Vec<str>) -> Result<Parsed, UsageError> {
     let tail: Vec<str> = []
     for j in 1..rest.len() { tail.push(rest[j].clone()) }
     let cmd = parse_command(word, tail)?
-    .Ok(Parsed { prefix, cmd })
+    if verify_index && !reads_index(cmd) { return .Err(UsageError.IndexNotRead { cmd: word.clone() }) }
+    .Ok(Parsed { prefix, cmd, verify_index })
 }
 
 /// Split `tail` into names and the flags in `allowed`; any other flag is an error.
