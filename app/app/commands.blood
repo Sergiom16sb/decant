@@ -81,7 +81,7 @@ fn unlink_family(mut db: decant.db.State, prefix: str, name: decant.core.ValidNa
     let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
     for k in kegs {
         if k.state != decant.core.KegState.Linked || !k.auto_linked || !decant.core.same_family(name.token(), k.name.token()) { continue }
-        let n = demote_to_keg_only(mut db, prefix, k.clone()) catch { e => { fail UseError.Install { name: k.name.token(), why: InstallError.Link { why: e } } } }
+        let n = demote_to_keg_only(mut db, prefix, k) catch { e => { fail UseError.Install { name: k.name.token(), why: InstallError.Link { why: e } } } }
         lines.notes.push("${k.name.token()} is unlinked because ${name.token()} is linked (${n} links removed): it stays in opt/${k.name.token()}, as in Homebrew")
     }
 }
