@@ -457,6 +457,21 @@ fn tool_with(odd: Odd) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Err
     single("tool", formula_text_with("tool", "1.0", [], sha, ":any_skip_relocation", odd), sha, bytes)
 }
 
+fn with_steps(name: str, version: str, deps: Vec<str>, content: str) -> Pub fails { tar.Error } {
+    let bytes = bottle_bytes(name, version, content)?
+    let sha = sha_hex(bytes)
+    Pub { json: (name.clone(), formula_text_with(name, version, deps, sha, ":any_skip_relocation", Odd { keg_only: false, post_install: false, steps: TOOL_STEPS })), blob: (sha, bytes) }
+}
+
+test "install: what the steps of several formulae say about the sandbox is said once, and what else they said stays" {
+    let w = registry_of([with_steps("lib", "1.0", [], "L")?, with_steps("tool", "1.0", ["lib"], "T")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePostSandboxNote, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let rep = report_of(try_install(["tool"])?)
+        assert rep.post.done == ["lib: 2 steps", "tool: 2 steps"]
+        assert rep.post.notes == ["${decant.core.SANDBOX_NOTE}incomplete: file truncation is not confined", "ran lib 1.0", "ran tool 1.0"]
+    }
+}
+
 test "install: a formula with post_install steps installs, and its steps are run after the keg is linked, once, with the version installed" {
     let w = tool_with(Odd { keg_only: false, post_install: false, steps: TOOL_STEPS })?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {

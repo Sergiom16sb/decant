@@ -77,11 +77,20 @@ fn prepare_work(c: Ctx) needs { std.sys.Fs } fails { PostError } {
     mkdir_p(c, c.env.home)?
 }
 
+/// The directories of the prefix its programs may write, made first: a rule needs a path that is there, and a fresh prefix has no
+/// `etc` yet (Homebrew makes them before it sandboxes, `prepare_writable_path`). Nothing is made when the programs are not confined.
+pub fn prepare_writable(c: Ctx) needs { std.sys.Fs } fails { PostError } {
+    match c.sandbox {
+        .Off => {},
+        .On { .. } => { for d in LINK_DIRS { mkdir_p(c, "${c.env.prefix}/${d}")? } },
+    }
+}
+
 /// Run `steps` of the formula `c` is for. The keg must be installed and linked. On a failure the notes so far
 /// are in the failure; on success they are in the report.
 pub fn run_steps(c: Ctx, steps: Vec<decant.core.PostStep>) -> PostReport needs { std.sys.Fs, Confined } fails { PostFailure } {
     let name = c.env.name.clone()
-    try { prepare_work(c)? } catch { e => { fail PostFailure { index: 0, kind: "prepare", why: e, notes: [] } } }
+    try { prepare_work(c)?; prepare_writable(c)? } catch { e => { fail PostFailure { index: 0, kind: "prepare", why: e, notes: [] } } }
     let report = PostReport { ran: 0, skipped: 0, notes: [] }
     let cache: Map<str, bool> = Map.new()
     let private = false

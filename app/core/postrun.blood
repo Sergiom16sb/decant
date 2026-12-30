@@ -40,6 +40,10 @@ pub struct PostConfig {
 /// A configuration for tests and for a host that never runs steps.
 pub fn PostConfig.unset() -> PostConfig { PostConfig { user: "nobody", passthrough: [], arch: "x86_64", macos: false, macos_version: "", sandbox: "", network: "" } }
 
+/// What every note about the state of the sandbox starts with. The notes come with every formula's outcome and say the same
+/// thing each time, so the use cases show each of them once per report.
+pub const SANDBOX_NOTE: str = "Warning: sandbox: "
+
 pub shareable service PostRunner {
     /// Run `steps` of the keg `name` `version` of `prefix`. The keg is installed and linked.
     fn run(cfg: PostConfig, prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome;

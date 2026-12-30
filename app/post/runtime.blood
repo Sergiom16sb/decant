@@ -54,6 +54,7 @@ fn write_preferred_conf(c: Ctx, mut notes: Vec<str>) needs { std.sys.Fs, Confine
     let ldconfig = "${prefix}/opt/glibc/sbin/ldconfig"
     if !exists_follow(ldconfig)? { return }
     mkdir_p(c, c.env.home)?
+    prepare_writable(c)?
     let ran = run_in_prefix(c, ldconfig, [], prefix, [], .None)?
     for l in ran.shown("ldconfig", Echo.Both) { notes.push(l.clone()) }
     if !ran.ok { notes.push("ldconfig: ${ran.how}") }
