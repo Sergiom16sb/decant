@@ -9,7 +9,7 @@ sudo=""; [ "$(id -u)" -eq 0 ] || sudo=sudo
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fsSL --retry 3 -o "$tmp/llvm.key" https://apt.llvm.org/llvm-snapshot.gpg.key
+curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors -o "$tmp/llvm.key" https://apt.llvm.org/llvm-snapshot.gpg.key
 gpg --show-keys --with-colons "$tmp/llvm.key" | awk -F: '$1 == "fpr" { print $10 }' | grep -qx "$fingerprint" \
   || { echo "install-clang.sh: the key of apt.llvm.org is not the one pinned in this script" >&2; exit 1; }
 gpg --dearmor < "$tmp/llvm.key" | $sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
