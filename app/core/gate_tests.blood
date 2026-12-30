@@ -81,3 +81,21 @@ test "version_scheme: read as the API has it, 0 when it is missing or null, refu
     assert Formula.from_json(gate_record(",\"version_scheme\":1000001")) == .Err(FormulaError.BadValue { field: "version_scheme" })
     assert Formula.from_json(gate_record(",\"version_scheme\":18446744073709551615")) == .Err(FormulaError.BadValue { field: "version_scheme" })
 }
+
+test "caveats: the text of the record, with the prefix and the Cellar put in and control bytes made visible; nothing for a record without" {
+    assert Formula.from_json(gate_record(""))?.caveats_for("/dt") == ""
+    assert Formula.from_json(gate_record(",\"caveats\":null"))?.caveats_for("/dt") == ""
+    assert Formula.from_json(gate_record(",\"caveats\":42"))?.caveats_for("/dt") == ""
+    let f = Formula.from_json(gate_record(",\"caveats\":\"Put it in\\n  $$HOMEBREW_PREFIX/etc/foo and see $$HOMEBREW_CELLAR/foo, $$HOME/.foo, $$(brew --prefix bar)\\n\\n\""))?
+    assert f.caveats_for("/dt") == "Put it in\n  /dt/etc/foo and see /dt/Cellar/foo, $$HOME/.foo, $$(brew --prefix bar)"
+    let esc = Formula.from_json(gate_record(",\"caveats\":\"red \\u001b[31mtext\""))?
+    assert esc.caveats_for("/dt") == "red \\x1b[31mtext"
+}
+
+test "caveats: a text longer than the cap is not read, and the record is still usable" {
+    let big = std.text.repeat("x", 16_385)
+    let f = Formula.from_json(gate_record(",\"caveats\":\"${big}\""))?
+    assert f.caveats_for("/dt") == ""
+    let ok = Formula.from_json(gate_record(",\"caveats\":\"${std.text.repeat("y", 16_384)}\""))?
+    assert ok.caveats_for("/dt").len() == 16_384
+}

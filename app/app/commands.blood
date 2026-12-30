@@ -120,6 +120,8 @@ pub struct InstallReport {
     post: PostLines,
     /// Formulae installed keg-only: linked as `opt/<name>` and nothing else.
     keg_only: Vec<str>,
+    /// `(name, text)` of the caveats of each formula that was asked for and installed in this run (`Formula.caveats_for`).
+    caveats: Vec<(str, str)>,
     /// Where the time went.
     phases: Phases,
 }
@@ -292,7 +294,7 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
     let warnings = gate_steps(steps, names, asked_as, installed, names_present(mut db)?, opts.force)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
-    let report = InstallReport { installed: [], already: already_of(names, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero() }
+    let report = InstallReport { installed: [], already: already_of(names, installed), post: PostLines.empty(), keg_only: [], caveats: [], phases: Phases.zero() }
     for w in warnings { report.post.notes.push(w.clone()) }
     report.phases.plan = std.sys.Clock.now() - t0
     // Every bottle first, several at a time; then the kegs, one at a time and in plan order (dependencies
@@ -344,6 +346,7 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     link_aliases_of(mut db, prefix, staged.id, s.formula, mut report.post)?
     if staged.kept.len() > 0 { report.post.notes.push("${name}: ${decant.core.printable(std.text.join(staged.kept, ", "))} holds Homebrew placeholders that only text files get; they stay as they are, as in Homebrew") }
     report.installed.push("${name} ${s.formula.version.raw()}")
+    if reason == decant.core.Reason.Direct { let c = s.formula.caveats_for(prefix); if c.len() > 0 { report.caveats.push((name.clone(), c)) } }
     own_interpreters(prefix, host, s.formula, mut report.post)
     etc_var(prefix, s.formula)?
     link_runtime(prefix, host, mut report.post)?

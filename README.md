@@ -44,7 +44,7 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 
 | Command | What it does |
 |---|---|
-| `install [--dry-run] [--no-post-install] [-f\|--force] NAME...` | resolve, download, verify, extract, relocate and link the formulae and their dependencies; a disabled formula, or a conflict with a linked formula, is refused unless `--force` ([ADR-0024](docs/adr/0024-disabled-deprecated-conflicts.md)) |
+| `install [--dry-run] [--no-post-install] [-f\|--force] NAME...` | resolve, download, verify, extract, relocate and link the formulae and their dependencies; the caveats of what was asked for are printed at the end (stderr); a disabled formula, or a conflict with a linked formula, is refused unless `--force` ([ADR-0024](docs/adr/0024-disabled-deprecated-conflicts.md)) |
 | `uninstall [--force] NAME...` | remove a keg; refused while another one needs it |
 | `upgrade [--no-post-install] [NAME...]` | move to the version the formula API serves now; the new keg is complete before the old one is touched, and the old version stays in the store for `rollback` |
 | `rollback NAME` | go back to the previous version, without the network |

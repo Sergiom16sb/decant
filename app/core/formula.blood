@@ -42,6 +42,8 @@ pub struct Formula {
     post_install: PostInstall,
     /// `version_scheme`: a formula whose version numbers went back raises it, and the new, smaller version is the newer one (version.blood `is_newer`).
     version_scheme: u64,
+    /// `caveats`: what Homebrew tells the user after an install, with `$HOMEBREW_PREFIX` and `$HOMEBREW_CELLAR` still in it (`Formula.caveats_for`); untrusted text.
+    caveats: str,
     /// `disabled` and `deprecated` (gate.blood).
     standing: Standing,
     /// `conflicts_with`: formulae that must not be linked while this one is (gate.blood).
@@ -96,6 +98,23 @@ fn opt_u64(v: std.json.Value, key: str) -> Result<u64, FormulaError> {
     let x = v.get(key) catch { std.NotFound { .. } => { return .Ok(0) } }
     if x.is_null() { return .Ok(0) }
     match x.as_u64() { .Some(n) => .Ok(n), .None => .Err(FormulaError.WrongType { field: key.clone() }) }
+}
+
+/// The longest caveats text read; the longest in the API of 2026-12-30 is 1 226 bytes (548 formulae have one).
+pub const MAX_CAVEATS_BYTES: u64 = 16_384
+
+/// `caveats` as text, "" when it is missing, null, not text or longer than `MAX_CAVEATS_BYTES` (a record is not worth refusing for its caveats).
+fn decode_caveats(root: std.json.Value) -> str {
+    let t = text_or_empty(root, "caveats")
+    if t.len() > MAX_CAVEATS_BYTES { return "" }
+    t
+}
+
+/// The caveats of `f` as Homebrew shows them for this prefix: `$HOMEBREW_PREFIX` is the prefix and `$HOMEBREW_CELLAR` its Cellar (`Formulary.replace_placeholders`,
+/// `formulary.rb:208`), and control bytes are made visible (S19). `$HOME` and `$(brew --prefix ...)` are shell and stay as they are. "" when there are none.
+pub fn Formula.caveats_for(f: Formula, prefix: str) -> str {
+    if f.caveats.len() == 0 { return "" }
+    printable(f.caveats.replace("$$HOMEBREW_CELLAR", "${prefix}/Cellar").replace("$$HOMEBREW_PREFIX", prefix)).trim_end()
 }
 
 /// Homebrew's schemes are 0 to a handful; a value that cannot be one is refused, not stored.
@@ -275,7 +294,7 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let linux_deps = linux_variations(root)?
     let got = decode_files(root)?
     let aliases = decode_aliases(root, name)
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, post_install, version_scheme: decode_scheme(root)?, standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),

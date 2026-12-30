@@ -59,6 +59,8 @@ pub fn info_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core
         let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
         if out.len() > 0 { out.push("") }
         for l in info_lines(f, f.deps_for(host), kegs) { out.push(l.clone()) }
+        let c = f.caveats_for(prefix)
+        if c.len() > 0 { out.push("==> Caveats"); out.push(c) }
     }
     out
 }

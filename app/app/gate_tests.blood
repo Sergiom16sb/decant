@@ -110,3 +110,38 @@ test "gate: the dry run takes --force too" {
         assert match r { .Ok(steps) => steps.len() == 1, .Err(_) => false }
     }
 }
+
+/// A formula with these caveats (a JSON string body, `\n` already escaped).
+fn with_caveats(p: Pub, text: str) -> Pub { with_fields(p, ",\"caveats\":\"${text}\"") }
+
+test "caveats: the caveats of a formula that was asked for are in the report once, and none for a dependency or one that was there already" {
+    let w = registry_of([with_caveats(published("app", "1.0", ["dep"], "APP")?, "Use $$HOMEBREW_PREFIX/opt/app/bin\\nand be happy"), with_caveats(published("dep", "1.0", [], "DEP")?, "dep caveat"), published("quiet", "1.0", [], "Q")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["app", "quiet"])?
+        assert match r { .Ok(rep) => rep.caveats == [("app", "Use /dt/opt/app/bin\nand be happy")], .Err(_) => false }
+        // installed again: nothing installed, nothing to say
+        let again = try_install(["app"])?
+        assert match again { .Ok(rep) => rep.caveats.len() == 0, .Err(_) => false }
+    }
+}
+
+test "caveats: a formula that came in as a dependency and is asked for later is already there, and says nothing" {
+    let w = registry_of([published("app", "1.0", ["dep"], "APP")?, with_caveats(published("dep", "1.0", [], "DEP")?, "dep caveat")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let first = try_install(["app"])?
+        assert match first { .Ok(rep) => rep.caveats.len() == 0, .Err(_) => false }
+        let later = try_install(["dep"])?
+        assert match later { .Ok(rep) => rep.caveats.len() == 0 && rep.already == ["dep"], .Err(_) => false }
+    }
+}
+
+test "caveats: info shows them again, after the other sections, whether the formula is installed or not" {
+    let w = registry_of([with_caveats(published("app", "1.0", [], "APP")?, "Open $$HOMEBREW_PREFIX/share/app\\nfirst")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let before = std.text.join(info_formulae(PREFIX, host()?, roots(["app"])?)?, "\n")
+        assert before.ends_with("==> Caveats\nOpen /dt/share/app\nfirst")
+        let _ = try_install(["app"])?
+        let after = std.text.join(info_formulae(PREFIX, host()?, roots(["app"])?)?, "\n")
+        assert after.ends_with("==> Caveats\nOpen /dt/share/app\nfirst")
+    }
+}
