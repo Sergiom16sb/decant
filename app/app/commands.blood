@@ -376,6 +376,59 @@ fn uninstall_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, na
     removed
 }
 
+/// `decant unlink NAME...` (Homebrew's `brew unlink`, ADR-0026): the links of the linked keg go and the keg stays, with `opt/`. A formula that is installed
+/// and not linked is not an error. One line each: `name version: N links removed`, or `name version: not linked`.
+pub fn unlink_formulae(prefix: str, names: Vec<decant.core.ValidName>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(unlink_in(mut db, prefix, names)?) } catch { e => .Err(e) })?
+}
+
+fn unlink_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.ValidName>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let lines: Vec<str> = []
+    for n in names {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
+        let cur = match linked_of(kegs) { .Some(k) => k, .None => { lines.push("${n.token()}: not linked"); continue } }
+        let dirs = empty_dirs_of(prefix, cur) catch { e => { fail UseError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+        let removed = unlink_keg(mut db, prefix, cur) catch { e => { fail UseError.Install { name: n.token(), why: InstallError.Link { why: e } } } }
+        remove_empty_dirs(prefix, dirs) catch { e => { fail UseError.Install { name: n.token(), why: InstallError.Link { why: e } } } }
+        lines.push("${n.token()} ${cur.version.raw()}: ${removed} links removed")
+    }
+    lines
+}
+
+/// `decant link [--force] NAME...` (Homebrew's `brew link`, ADR-0026): link the newest installed keg of each formula, unlinking the one that is linked now. A formula that is
+/// keg-only is linked only with `force`, except a versioned one (`python@3.14`), as Homebrew does; the keg then becomes an ordinary linked keg that `upgrade` keeps linked.
+/// One line each: what was done, or why nothing was.
+pub fn link_formulae(prefix: str, built_for: str, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(link_in(mut db, prefix, built_for, names, force)?) } catch { e => .Err(e) })?
+}
+
+fn newest_of(kegs: Vec<decant.core.Keg>) -> decant.core.Keg {
+    let best = kegs[0].clone()
+    for k in kegs { if decant.core.PkgVersion.compare_scheme(k.version, k.scheme, best.version, best.scheme) == decant.core.Order.Greater { best = k.clone() } }
+    best
+}
+
+fn link_in(mut db: decant.db.State, prefix: str, built_for: str, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    let lines: Vec<str> = []
+    for n in names {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
+        let target = newest_of(kegs)
+        let label = "${n.token()} ${target.version.raw()}"
+        if target.state == decant.core.KegState.Linked && !target.keg_only { lines.push("${label}: already linked"); continue }
+        let versioned = std.text.contains(n.token(), "@")
+        if target.keg_only && !force && !versioned { lines.push("${label}: keg-only, so it is linked into opt/ only; `decant link --force ${n.token()}` links it into the prefix"); continue }
+        if target.keg_only {
+            // linked by the user's choice: an ordinary linked keg from now on, marked as linked by a rule so that an upgrade keeps it linked
+            decant.db.release_keg_only(mut db, target.id) catch { e => { fail UseError.Db { why: e } } }
+        }
+        switch_to(mut db, prefix, built_for, n, target.version) catch { e => { fail UseError.Install { name: n.token(), why: e } } }
+        lines.push("${label}: linked")
+    }
+    lines
+}
+
 fn linked_of(kegs: Vec<decant.core.Keg>) -> Option<decant.core.Keg> {
     for k in kegs { if k.state == decant.core.KegState.Linked { return .Some(k.clone()) } }
     .None
@@ -438,7 +491,7 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
     let spent = Phases.zero()
     let digest = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
     if s.formula.name == n {
-        let staged = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only && (cur.keg_only || !s.formula.versioned_keg_only), s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let staged = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only && (cur.keg_only || (!s.formula.versioned_keg_only && !cur.auto_linked)), s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
         if cur.auto_linked { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }
         record_scheme(mut db, staged.id, s.formula)?
         own_interpreters(prefix, host, s.formula, mut lines)

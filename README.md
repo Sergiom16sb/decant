@@ -48,6 +48,8 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | `uninstall [--force] NAME...` | remove a keg; refused while another one needs it |
 | `upgrade [--no-post-install] [NAME...]` | move to the version the formula API serves now; the new keg is complete before the old one is touched, and the old version stays in the store for `rollback` |
 | `rollback NAME` | go back to the previous version, without the network |
+| `unlink NAME...` | take the links of the linked keg away and keep the keg and `opt/NAME` ([ADR-0026](docs/adr/0026-link-and-unlink.md)) |
+| `link [-f\|--force] NAME...` | link the newest installed keg (a keg-only formula only with `--force`, a versioned one without) |
 | `list` | the installed kegs |
 | `postinstall NAME...` | run the post-install steps again |
 | `doctor [--fix] [--deps]` | compare the disk with the state database and with what the machine needs; `--deps` asks the formula API whether each keg has the dependencies its formula lists |

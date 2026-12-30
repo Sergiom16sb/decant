@@ -10,6 +10,8 @@ pub enum Cmd {
     Upgrade { names: Vec<str>, post: bool },
     Postinstall { names: Vec<str> },
     Rollback { name: str },
+    Unlink { names: Vec<str> },
+    Link { names: Vec<str>, force: bool },
     List,
     Doctor { fix: bool, deps: bool },
     Cleanup,
@@ -124,6 +126,16 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "rollback" }) }
             if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "rollback" }) }
             .Ok(Cmd.Rollback { name: names[0].clone() })
+        },
+        "unlink" => {
+            let names = split_flags(tail, [], mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "unlink" }) }
+            .Ok(Cmd.Unlink { names })
+        },
+        "link" => {
+            let names = split_flags(tail, ["--force", "-f"], mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "link" }) }
+            .Ok(Cmd.Link { names, force: has(found, "--force") || has(found, "-f") })
         },
         "list" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "list" }) }; .Ok(Cmd.List) },
         "doctor" => { let names = split_flags(tail, ["--fix", "--deps"], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
