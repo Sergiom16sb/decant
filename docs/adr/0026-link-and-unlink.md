@@ -1,6 +1,6 @@
 # ADR-0026: `link` and `unlink`
 
-Status: accepted, 2026-12-31 ([#58](https://github.com/Sergiom16sb/decant/issues/58), part of [#18](https://github.com/Sergiom16sb/decant/issues/18), roadmap item R6; [PARITY](../PARITY.md) C50, C51).
+Status: accepted, 2026-12-30 ([#58](https://github.com/Sergiom16sb/decant/issues/58), part of [#18](https://github.com/Sergiom16sb/decant/issues/18), roadmap item R6; [PARITY](../PARITY.md) C50, C51).
 
 ## Context
 

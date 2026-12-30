@@ -1,6 +1,6 @@
 # ADR-0023: a name typed by the user can be an alias or an old name
 
-Status: accepted, 2026-12-31 ([#25](https://github.com/Sergiom16sb/decant/issues/25), roadmap item R13; found by the Phase 0 analysis, [PARITY](../PARITY.md) B83).
+Status: accepted, 2026-12-30 ([#25](https://github.com/Sergiom16sb/decant/issues/25), roadmap item R13; found by the Phase 0 analysis, [PARITY](../PARITY.md) B83).
 
 ## Context
 

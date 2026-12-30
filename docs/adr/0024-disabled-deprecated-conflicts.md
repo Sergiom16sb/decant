@@ -1,6 +1,6 @@
 # ADR-0024: a formula can say that it must not be installed now
 
-Status: accepted, 2026-12-31 ([#24](https://github.com/Sergiom16sb/decant/issues/24), roadmap item R12, first part; [PARITY](../PARITY.md) B02, B03).
+Status: accepted, 2026-12-30 ([#24](https://github.com/Sergiom16sb/decant/issues/24), roadmap item R12, first part; [PARITY](../PARITY.md) B02, B03).
 
 ## Context
 

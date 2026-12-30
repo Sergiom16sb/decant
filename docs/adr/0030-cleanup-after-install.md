@@ -1,6 +1,6 @@
 # ADR-0030: the cleanup that `install` and `upgrade` run by themselves
 
-Status: accepted, 2026-12-31 ([#27](https://github.com/Sergiom16sb/decant/issues/27), item 3; [PARITY](../PARITY.md) E04). The owner chose Homebrew's behaviour for #27 on 2026-12-31.
+Status: accepted, 2026-12-30 ([#27](https://github.com/Sergiom16sb/decant/issues/27), item 3; [PARITY](../PARITY.md) E04). The owner chose Homebrew's behaviour for #27 on 2026-12-30.
 
 ## Context
 

@@ -1,6 +1,6 @@
 # ADR-0029: `cleanup` removes the old versions
 
-Status: accepted, 2026-12-31 ([#27](https://github.com/Sergiom16sb/decant/issues/27), item 2; [PARITY](../PARITY.md) C60 to C63). The owner chose Homebrew's behaviour for #27 on 2026-12-31, knowing that it ends `rollback` for what `cleanup` removes.
+Status: accepted, 2026-12-30 ([#27](https://github.com/Sergiom16sb/decant/issues/27), item 2; [PARITY](../PARITY.md) C60 to C63). The owner chose Homebrew's behaviour for #27 on 2026-12-30, knowing that it ends `rollback` for what `cleanup` removes.
 
 ## Context
 
