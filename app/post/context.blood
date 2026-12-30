@@ -7,7 +7,8 @@ namespace decant.post
 //   - every path a step writes is inside the prefix, lexically and after the symbolic links on the way are
 //     followed (`Ctx.real_prefix`);
 //   - a program is started only by absolute path, from inside the prefix, as an argv array, never through a shell,
-//     with an environment decant builds and a time limit;
+//     with an environment decant builds and a time limit, and, where the kernel has Landlock, able to write only
+//     in its keg, the link directories and its work directory, with no network (docs/adr/0022);
 //   - a file in a keg is never changed in place: it may be a hard link to the store entry, so it is replaced
 //     by a private copy (`rewrite_file`, `privatize_keg`);
 //   - a step that decant cannot run stops the formula's steps; nothing is skipped silently.
@@ -44,6 +45,8 @@ pub struct Ctx {
     /// Variables of the user's environment that a program may see (`LANG`, `LC_*`, `TERM`, `TZ`, `USER`).
     passthrough: Vec<(str, str)>,
     seconds: u64,
+    /// How the programs of these steps run: confined by Landlock, or not (docs/adr/0022).
+    sandbox: Sandbox,
 }
 
 pub fn path_failure(e: decant.core.PathError) -> PostError { PostError.Path { why: e.clone() } }
@@ -70,7 +73,7 @@ pub fn PostError.text(e: PostError) -> str {
 }
 
 /// Build the context for one formula. `passthrough` is filtered here: only the names a program may inherit.
-pub fn context(env: decant.core.StepEnv, passthrough: Vec<(str, str)>) -> Ctx needs { std.sys.Fs } fails { PostError } {
+pub fn context(env: decant.core.StepEnv, passthrough: Vec<(str, str)>, sandbox: Sandbox) -> Ctx needs { std.sys.Fs } fails { PostError } {
     let real = try { std.sys.Fs.resolve(env.prefix)? } catch { e => { fail io_failure(e) } }
     let kept: Vec<(str, str)> = []
     for p in passthrough {
@@ -78,7 +81,7 @@ pub fn context(env: decant.core.StepEnv, passthrough: Vec<(str, str)>) -> Ctx ne
         let ok = n == "LANG" || n == "TERM" || n == "TZ" || n == "USER" || n == "LOGNAME" || n.starts_with("LC_") || n == "HOMEBREW_LANG"
         if ok && p.1.len() < 256 { kept.push((p.0.clone(), p.1.clone())) }
     }
-    Ctx { env: env.clone(), real_prefix: real, passthrough: kept, seconds: RUN_SECONDS }
+    Ctx { env: env.clone(), real_prefix: real, passthrough: kept, seconds: RUN_SECONDS, sandbox }
 }
 
 pub fn Ctx.macos(c: Ctx) -> bool { c.env.macos }

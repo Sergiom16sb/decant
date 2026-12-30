@@ -124,17 +124,17 @@ fn fake_loader() needs { std.sys.Fs } fails { std.sys.IoError } {
 /// A post-install runner that does not start anything: every formula's steps "run" and leave one note naming the keg, except the formula
 /// `fail_on`, whose steps stop after one with `boom`.
 pub layer FakePost(move fail_on: str): decant.core.PostRunner {
-    fn run(prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome {
+    fn run(cfg: decant.core.PostConfig, prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome {
         if name == fail_on { return decant.core.PostOutcome { ran: 1, skipped: 0, notes: ["partial ${name}"], failure: .Some("boom") } }
         decant.core.PostOutcome.ok(steps.len(), 0, ["ran ${name} ${version}"])
     }
-    fn runtime(prefix: str) -> decant.core.PostOutcome { decant.core.PostOutcome.ok(0, 0, []) }
+    fn runtime(cfg: decant.core.PostConfig, prefix: str) -> decant.core.PostOutcome { decant.core.PostOutcome.ok(0, 0, []) }
 }
 
 /// A runner whose steps do nothing and whose runtime setup fails with a note.
 pub layer FakePostRuntime: decant.core.PostRunner {
-    fn run(prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome { decant.core.PostOutcome.ok(steps.len(), 0, []) }
-    fn runtime(prefix: str) -> decant.core.PostOutcome { decant.core.PostOutcome { ran: 0, skipped: 0, notes: ["note of the runtime"], failure: .Some("ldconfig is broken") } }
+    fn run(cfg: decant.core.PostConfig, prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome { decant.core.PostOutcome.ok(steps.len(), 0, []) }
+    fn runtime(cfg: decant.core.PostConfig, prefix: str) -> decant.core.PostOutcome { decant.core.PostOutcome { ran: 0, skipped: 0, notes: ["note of the runtime"], failure: .Some("ldconfig is broken") } }
 }
 
 /// A bottle that also carries `.bottle/etc/<file>` with `text`, as Homebrew's bottles do for the configuration of a formula.

@@ -39,7 +39,7 @@ All 28 types of the API of 2026-12-29 are implemented. "Tested" means a test in 
 | `set_permissions` (17) | `chmod`, symbolic or octal, recursive unless `non_recursive`, links inside the tree skipped, globs with `**` | a file shared with the store is made private first |
 | `init_data_dir` (21) | `initdb`, `mysqld --initialize-insecure` or `mysql_install_db` into the directory unless its marker file is there | none |
 | `compile_gsettings_schemas` (29), `gio_querymodules`, `gdk_pixbuf_query_loaders` (3), `gtk_update_icon_cache` (24), `update_mime_database` (2), `update_desktop_database` (3) | run the tool of `glib`, `gdk-pixbuf`, `gtk4` (else `gtk+3`), `shared-mime-info`, `desktop-file-utils` from `<prefix>/opt/FORMULA/bin` | none; an error names the formula to install |
-| `run` (37) | start a program of the prefix with the step's arguments, environment, working directory, stdin file and stdout file | the program must be an absolute path in the prefix; no `PATH` lookup; no sandbox; 30 minute limit |
+| `run` (37) | start a program of the prefix with the step's arguments, environment, working directory, stdin file and stdout file | the program must be an absolute path in the prefix; no `PATH` lookup; on Linux with Landlock it can write only in its keg, the link directories and the work directory and has no network unless the step has `network_access` (ADR-0022); 30 minute limit |
 | `warn` (3) | print the message | none |
 | `install_gzipped_executable` (5) | decompress the `.gz` into an executable (mode 0755) and delete it | none |
 | `terminate_process` (2) | `killall` or `pkill -f`, with attempts and a failure message | no sleep between attempts; the tools are the system's |
@@ -63,7 +63,7 @@ Tokens `{{HOMEBREW_PREFIX}}`, `{{HOMEBREW_CELLAR}}`, `{{formula_name}}`, `{{user
 
 ## 4. Known gaps
 
-- No sandbox (ADR-0014). A step that is hostile because the formula API is hostile is not stopped by anything but the checks of section 2 and the user's own privileges.
+- The sandbox is Linux's Landlock and only where the kernel has it (ADR-0022; `DECANT_SANDBOX=auto|require|off`, `DECANT_POSTINSTALL_NETWORK=allow|deny`). On macOS and on a kernel without it a program that a hostile formula API names is stopped by nothing but the checks of section 2 and the user's own privileges, and the report says so.
 - The 166 formulae were not all run. The ones above were. A formula with a step decant cannot read is reported and left installed.
 - Steps of a version of Homebrew newer than 7.0.19 may add types: they make the formula fail with the type's name, never run partly.
 - The links of a step that the ledger cannot see (a link outside `bin`, `sbin`, `lib`, `include`, `share`, `etc`) are not removed by `uninstall`.

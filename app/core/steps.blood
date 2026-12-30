@@ -66,7 +66,7 @@ pub enum Action {
     Write { path: PathSpec, content: str, overwrite: bool },
     InitDataDir { path: PathSpec, using: str, locale: str },
     SetPermissions { paths: Vec<PathSpec>, mode: ModeSpec, non_recursive: bool },
-    Run { command: PathSpec, args: Vec<str>, env: Vec<(str, str)>, chdir: Option<PathSpec>, stdin_path: Option<PathSpec>, stdout_path: Option<PathSpec>, allow_failure: bool, print_stdout: bool, suppress_stderr: bool },
+    Run { command: PathSpec, args: Vec<str>, env: Vec<(str, str)>, chdir: Option<PathSpec>, stdin_path: Option<PathSpec>, stdout_path: Option<PathSpec>, allow_failure: bool, print_stdout: bool, suppress_stderr: bool, network_access: bool },
     TerminateProcess { name: str, full: bool, attempts: u64, must_succeed: bool, notices: Vec<str>, failure_message: Option<str> },
     ChangeDylibId { source: PathSpec, id: str, resolve_source: bool },
     Warn { message: str },
@@ -417,10 +417,11 @@ fn decode_action(kind: str, v: std.json.Value) -> Result<Action, StepError> {
         "run" => {
             only_fields(kind, v, with_common(["command", "args", "env", "sudo", "allow_failure", "print_stdout", "suppress_stderr", "stdin_path", "stdout_path", "chdir", "writable_paths", "network_access"]))?
             no_sudo(kind, v)?
-            // `writable_paths` and `network_access` only tell Homebrew's sandbox what to allow; decant has no sandbox (S10).
-            let _ = flag_of(kind, v, "network_access", false)?
+            // `network_access` lets the program use the network inside the sandbox (docs/adr/0022); `writable_paths` only tells
+            // Homebrew's sandbox of a cask what to allow, and no step of a formula has it, so it is read and dropped: the
+            // program may write where the sandbox lets every program write.
             match field_of(v, "writable_paths") { .Some(_) => { let _ = specs_field(kind, v, "writable_paths")? }, .None => {} }
-            .Ok(Action.Run { command: spec_field(kind, v, "command")?, args: strings_field(kind, v, "args", MAX_ARGS)?, env: decode_env(kind, v)?, chdir: opt_spec_field(kind, v, "chdir")?, stdin_path: opt_spec_field(kind, v, "stdin_path")?, stdout_path: opt_spec_field(kind, v, "stdout_path")?, allow_failure: flag_of(kind, v, "allow_failure", false)?, print_stdout: flag_of(kind, v, "print_stdout", false)?, suppress_stderr: flag_of(kind, v, "suppress_stderr", false)? })
+            .Ok(Action.Run { command: spec_field(kind, v, "command")?, args: strings_field(kind, v, "args", MAX_ARGS)?, env: decode_env(kind, v)?, chdir: opt_spec_field(kind, v, "chdir")?, stdin_path: opt_spec_field(kind, v, "stdin_path")?, stdout_path: opt_spec_field(kind, v, "stdout_path")?, allow_failure: flag_of(kind, v, "allow_failure", false)?, print_stdout: flag_of(kind, v, "print_stdout", false)?, suppress_stderr: flag_of(kind, v, "suppress_stderr", false)?, network_access: flag_of(kind, v, "network_access", false)? })
         },
         "terminate_process" => {
             only_fields(kind, v, with_common(["name", "match", "sudo", "attempts", "must_succeed", "notices", "failure_message"]))?

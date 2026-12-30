@@ -1,0 +1,211 @@
+namespace decant.post
+
+// Landlock, the Linux kernel's unprivileged file-system and network sandbox (docs/adr/0022): the system calls, the
+// rights each kernel version knows, and the ruleset a program of a post-install step runs under. The pure part
+// (`ruleset_for`) decides what is allowed; `enforce` is the only function that restricts anything, and what it
+// restricts is the calling thread and every process that thread starts afterwards, for good. `decant.post.confine`
+// calls it on a thread of its own that ends with the program.
+//
+// The calls are Linux's `landlock_create_ruleset`, `landlock_add_rule`, `landlock_restrict_self` (numbers 444 to 446 on
+// x86_64 and arm64 alike) and `prctl(PR_SET_NO_NEW_PRIVS)`, all through libc's `syscall`: `prctl` itself is not a symbol
+// on macOS, where nothing here is called (`decant.post.decide` never probes there). Homebrew does the same through
+// Ruby's Fiddle (`extend/os/linux/sandbox/landlock.rb`).
+
+const SYS_CREATE_RULESET: i64 = 444
+const SYS_ADD_RULE: i64 = 445
+const SYS_RESTRICT_SELF: i64 = 446
+const SYS_PRCTL_X86_64: i64 = 157
+const SYS_PRCTL_AARCH64: i64 = 167
+const PR_SET_NO_NEW_PRIVS: u64 = 38
+const CREATE_RULESET_VERSION: u64 = 1
+const RULE_PATH_BENEATH: u64 = 1
+const O_PATH_CLOEXEC: i32 = 0o12000000
+
+// Access rights (linux/landlock.h). The write rights are what is handled: reads and execution are left alone.
+const FS_WRITE_FILE: u64 = 0x2
+const FS_REMOVE_DIR: u64 = 0x10
+const FS_REMOVE_FILE: u64 = 0x20
+const FS_MAKE_CHAR: u64 = 0x40
+const FS_MAKE_DIR: u64 = 0x80
+const FS_MAKE_REG: u64 = 0x100
+const FS_MAKE_SOCK: u64 = 0x200
+const FS_MAKE_FIFO: u64 = 0x400
+const FS_MAKE_BLOCK: u64 = 0x800
+const FS_MAKE_SYM: u64 = 0x1000
+const FS_REFER: u64 = 0x2000
+const FS_TRUNCATE: u64 = 0x4000
+const FS_IOCTL_DEV: u64 = 0x8000
+const FS_RESOLVE_UNIX: u64 = 0x10000
+const NET_BIND_TCP: u64 = 0x1
+const NET_CONNECT_TCP: u64 = 0x2
+const NET_BIND_UDP: u64 = 0x4
+const NET_CONNECT_SEND_UDP: u64 = 0x8
+const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 0x1
+
+/// The oldest kernel interface decant sandboxes with. ABI 1 has no `REFER`, so every move or link across directories
+/// fails for the program; Homebrew's minimum is the same.
+pub const MIN_ABI: i64 = 2
+
+/// What the kernel's ruleset attribute looks like up to the newest field decant fills in (`struct landlock_ruleset_attr`).
+@repr(C) @derive(Copy)
+pub struct RulesetAttr { handled_access_fs: u64, handled_access_net: u64, scoped: u64 }
+
+/// `struct landlock_path_beneath_attr`, packed in the kernel (12 bytes); the 4 bytes after `parent_fd` are padding here and unread.
+@repr(C) @derive(Copy)
+pub struct PathBeneath { allowed_access: u64, parent_fd: i32 }
+
+pub shareable extern service Landlock {
+    fn query(nr: i64, ...attr: u64, size: u64, flags: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn create(nr: i64, ...attr: RulesetAttr, size: u64, flags: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn add_rule(nr: i64, ...ruleset_fd: i64, rule_type: u64, attr: PathBeneath, flags: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn restrict_self(nr: i64, ...ruleset_fd: i64, flags: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn prctl(nr: i64, ...option: u64, a: u64, b: u64, c: u64, d: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn open_path(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open"
+    fn close_fd(fd: i32) -> i32 fails { std.os.Errno } = "close"
+}
+
+/// What `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)` said: the interface version, or why none.
+/// `abi` is 0 when the kernel has no Landlock, and `errno` is then the code it answered with, or `NOT_LINUX`.
+@derive(Eq, Show, Copy)
+pub struct Probe { abi: i64, errno: i32 }
+
+/// The `errno` of a probe that was not made: the system calls above are Linux's, and on another system the same numbers
+/// are other calls, so nothing is asked there.
+pub const NOT_LINUX: i32 = -1
+
+/// Ask the kernel. Any failure means "absent": `ENOSYS` (no such call, or a seccomp filter that hides it),
+/// `EOPNOTSUPP` (disabled at boot) or whatever else a container's filter answers. Off Linux nothing is asked.
+pub fn probe_kernel() -> Probe needs { Landlock } {
+    if !std.os.linux() { return Probe { abi: 0, errno: NOT_LINUX } }
+    try {
+        let v = Landlock.query(SYS_CREATE_RULESET, 0u64, 0u64, CREATE_RULESET_VERSION)?
+        Probe { abi: v, errno: 0 }
+    } catch { e => { Probe { abi: 0, errno: e.code } } }
+}
+
+/// The right words for the user, from `probe_kernel`'s errno.
+pub fn probe_reason(errno: i32) -> str {
+    if errno == NOT_LINUX { return "decant has no sandbox on this operating system yet" }
+    if errno == std.os.ENOSYS { return "this kernel has no Landlock (or a filter hides it)" }
+    if errno == std.os.ENOTSUP { return "Landlock is disabled on this kernel" }
+    if errno == std.os.EPERM { return "the kernel refused Landlock (a seccomp filter of the container?)" }
+    "the kernel refused Landlock (error ${errno})"
+}
+
+/// The write rights the kernel at `abi` knows, all of them handled (a program may do none of them outside what is allowed).
+pub fn handled_fs(abi: i64, deny_net: bool) -> u64 {
+    let r = FS_WRITE_FILE | FS_REMOVE_DIR | FS_REMOVE_FILE | FS_MAKE_CHAR | FS_MAKE_DIR | FS_MAKE_REG | FS_MAKE_SOCK | FS_MAKE_FIFO | FS_MAKE_BLOCK | FS_MAKE_SYM
+    if abi >= 2 { r = r | FS_REFER }
+    if abi >= 3 { r = r | FS_TRUNCATE }
+    if abi >= 5 { r = r | FS_IOCTL_DEV }
+    // Connecting to a socket that is a file is a right of its own from ABI 9; it is taken away with the network.
+    if deny_net && abi >= 9 { r = r | FS_RESOLVE_UNIX }
+    r
+}
+
+/// TCP from ABI 4, UDP from ABI 10: what the kernel can deny of the network.
+pub fn handled_net(abi: i64, deny_net: bool) -> u64 {
+    if !deny_net || abi < 4 { return 0 }
+    if abi >= 10 { NET_BIND_TCP | NET_CONNECT_TCP | NET_BIND_UDP | NET_CONNECT_SEND_UDP } else { NET_BIND_TCP | NET_CONNECT_TCP }
+}
+
+/// Connecting to a socket whose name is not in the file system (D-Bus's abstract names), outside the sandbox: from ABI 6.
+pub fn handled_scope(abi: i64, deny_net: bool) -> u64 {
+    if deny_net && abi >= 6 { SCOPE_ABSTRACT_UNIX_SOCKET } else { 0 }
+}
+
+/// A path the program may write, with the rights it gets there.
+@derive(Eq, Show)
+pub struct Rule { path: str, rights: u64 }
+
+/// Everything `enforce` needs: what is handled and the paths that are let through.
+@derive(Eq, Show)
+pub struct Ruleset { abi: i64, fs: u64, net: u64, scoped: u64, rules: Vec<Rule> }
+
+/// The bytes of the attribute the kernel is told about: 8, 16 or 24, as many as there are fields in use. A kernel that
+/// knows more fields than that treats the missing ones as zero.
+pub fn Ruleset.attr_size(r: Ruleset) -> u64 {
+    if r.scoped != 0 { 24 } else { if r.net != 0 { 16 } else { 8 } }
+}
+
+/// The rights of a rule on a directory: every handled right but the two that are never allowed (`IOCTL_DEV`: no device
+/// ioctls from a file the program opens; `RESOLVE_UNIX`: only the private directory, see `ruleset_for`).
+const DIR_MASK: u64 = 0x7ff2
+
+/// The rights of a rule on a file that is not a directory (`/dev/null`): the ones that make sense for one.
+const FILE_MASK: u64 = 0x4002
+
+/// The ruleset for a program at kernel interface `abi` (2 or later): `dirs` are writable in full, `files` only to write
+/// and truncate, and `socket_dir`, one of the `dirs`, is where a path-named socket may be connected to when the
+/// network is denied. `deny_net` handles the network rights the kernel has; without it the network is left alone.
+pub fn ruleset_for(abi: i64, dirs: Vec<str>, files: Vec<str>, socket_dir: str, deny_net: bool) -> Ruleset {
+    let fs = handled_fs(abi, deny_net)
+    let rules: Vec<Rule> = []
+    for d in dirs {
+        let rights = fs & DIR_MASK
+        if d == socket_dir && (fs & FS_RESOLVE_UNIX) != 0 { rights = rights | FS_RESOLVE_UNIX }
+        rules.push(Rule { path: d.clone(), rights })
+    }
+    for f in files { rules.push(Rule { path: f.clone(), rights: fs & FILE_MASK }) }
+    Ruleset { abi, fs, net: handled_net(abi, deny_net), scoped: handled_scope(abi, deny_net), rules }
+}
+
+@derive(Eq, Show)
+pub enum ConfineError {
+    /// A Landlock call failed after the decision to use it: the program is not started (never run unconfined instead).
+    Landlock { what: str },
+    /// The program could not be started or was stopped.
+    Io { e: std.sys.IoError },
+}
+
+fn landlock_failed(call: str, e: std.os.Errno) -> ConfineError {
+    ConfineError.Landlock { what: "${call}: ${std.os.Errno.message(e)}" }
+}
+
+fn prctl_number() -> i64 {
+    match std.os.host_arch_raw() { .Some(std.os.CpuArch.Aarch64) => SYS_PRCTL_AARCH64, _ => SYS_PRCTL_X86_64 }
+}
+
+/// `open(path, O_PATH | O_CLOEXEC)`: a descriptor that names the path and nothing else. `ENOENT` and `ENOTDIR` are `None`:
+/// the path is not there (a keg without a `libexec`) and adds no rule.
+fn open_path(path: str) -> Result<Option<i32>, std.os.Errno> needs { Landlock } {
+    provide { std.mem.Arena } {
+        try {
+            let cpath = std.ffi.CStr.from_str(path)?
+            Result.Ok(Option.Some(Landlock.open_path(cpath, O_PATH_CLOEXEC, 0u32)?))
+        } catch {
+            std.Malformed => Result.Err(std.os.Errno { code: std.os.EINVAL }),
+            std.os.Errno { code } => { if code == std.os.ENOENT || code == std.os.ENOTDIR { Result.Ok(Option.None) } else { Result.Err(std.os.Errno { code }) } },
+        }
+    }
+}
+
+/// One rule: open the path, add it, close it.
+fn add_path(ruleset_fd: i64, rule: Rule) needs { Landlock } fails { ConfineError } {
+    let fd = match open_path(rule.path) {
+        .Ok(.Some(fd)) => fd,
+        .Ok(.None) => { return },
+        .Err(e) => { fail landlock_failed("open ${rule.path}", e) },
+    }
+    let added: Result<i64, std.os.Errno> = try { Landlock.add_rule(SYS_ADD_RULE, ruleset_fd, RULE_PATH_BENEATH, PathBeneath { allowed_access: rule.rights, parent_fd: fd }, 0u64)?; Result.Ok(0i64) } catch { e => Result.Err(e) }
+    let _ = Landlock.close_fd(fd) catch { std.os.Errno { .. } => { 0 } }
+    match added { .Err(e) => { fail landlock_failed("landlock_add_rule ${rule.path}", e) }, .Ok(_) => {} }
+}
+
+fn arm(ruleset_fd: i64, rs: Ruleset) needs { Landlock } fails { ConfineError } {
+    for rule in rs.rules { add_path(ruleset_fd, rule)? }
+    // Without this, restricting oneself needs `CAP_SYS_ADMIN`; with it a setuid program the child starts gets no privileges.
+    let _ = Landlock.prctl(prctl_number(), PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) catch { e => { fail landlock_failed("prctl(PR_SET_NO_NEW_PRIVS)", e) } }
+    let _ = Landlock.restrict_self(SYS_RESTRICT_SELF, ruleset_fd, 0u64) catch { e => { fail landlock_failed("landlock_restrict_self", e) } }
+}
+
+/// Restrict the calling thread, and the processes it starts from now on, to `rs`. There is no way back: call it only on a
+/// thread that ends with the program (`decant.post.ConfinedLive`).
+pub fn enforce(rs: Ruleset) needs { Landlock } fails { ConfineError } {
+    if !std.os.linux() { fail ConfineError.Landlock { what: probe_reason(NOT_LINUX) } }
+    let attr = RulesetAttr { handled_access_fs: rs.fs, handled_access_net: rs.net, scoped: rs.scoped }
+    let fd = Landlock.create(SYS_CREATE_RULESET, attr, rs.attr_size(), 0u64) catch { e => { fail landlock_failed("landlock_create_ruleset", e) } }
+    let armed: Result<i64, ConfineError> = try { arm(fd, rs)?; Result.Ok(0i64) } catch { e => Result.Err(e) }
+    let _ = Landlock.close_fd(fd.to_i32()) catch { std.os.Errno { .. } => { 0 } }
+    match armed { .Err(e) => { fail e }, .Ok(_) => {} }
+}

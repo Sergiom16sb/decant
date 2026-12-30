@@ -14,7 +14,7 @@ fn workdir(c: Ctx) -> str { c.env.temp.clone() }
 
 priv fn do_run(c: Ctx, name: str, command: decant.core.PathSpec, args: Vec<str>, env: Vec<(str, str)>, chdir: Option<decant.core.PathSpec>,
               stdin_path: Option<decant.core.PathSpec>, stdout_path: Option<decant.core.PathSpec>, allow_failure: bool,
-              print_stdout: bool, suppress_stderr: bool, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+              print_stdout: bool, suppress_stderr: bool, network_access: bool, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let program = c.at(command)?
     let argv: Vec<str> = []
     for a in args { argv.push(c.env.expand(a)) }
@@ -23,7 +23,7 @@ priv fn do_run(c: Ctx, name: str, command: decant.core.PathSpec, args: Vec<str>,
     let cwd = match chdir { .Some(d) => c.at(d)?, .None => workdir(c) }
     let input: Option<Vec<u8>> = .None
     match stdin_path { .Some(s) => { input = .Some(read_bounded(c.at(s)?)?) }, .None => {} }
-    let ran = run_in_prefix(c, program, argv, cwd, vars, input)?
+    let ran = run_in_prefix_net(c, program, argv, cwd, vars, input, network_access)?
     for l in ran.shown(name, echo_of(print_stdout, suppress_stderr)) { notes.push(l.clone()) }
     if !ran.ok && !allow_failure { fail ran.failure("${decant.core.printable(program)}") }
     if ran.ok {
@@ -39,7 +39,7 @@ priv fn do_run(c: Ctx, name: str, command: decant.core.PathSpec, args: Vec<str>,
 }
 
 /// `Runner#run_formula_tool`: `<prefix>/opt/<formula>/bin/<executable>` with `args`, its output shown.
-pub fn run_formula_tool(c: Ctx, name: str, formula: str, executable: str, args: Vec<str>, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn run_formula_tool(c: Ctx, name: str, formula: str, executable: str, args: Vec<str>, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let tool = "${c.env.prefix}/opt/${formula}/bin/${executable}"
     if !exists_follow(tool)? { fail failed("${formula} is missing the program ${executable}: install it first") }
     let ran = run_in_prefix(c, tool, args, workdir(c), [], .None)?
@@ -54,7 +54,7 @@ pub fn installed_any(c: Ctx, formula: str) -> bool needs { std.sys.Fs } fails { 
     names_in(dir)?.len() > 0
 }
 
-pub fn do_gtk_icon_cache(c: Ctx, name: str, path: decant.core.PathSpec, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn do_gtk_icon_cache(c: Ctx, name: str, path: decant.core.PathSpec, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let p = c.at(path)?
     if installed_any(c, "gtk4")? {
         run_formula_tool(c, name, "gtk4", "gtk4-update-icon-cache", ["-q", "-t", "-f", p], mut notes)?
@@ -64,7 +64,7 @@ pub fn do_gtk_icon_cache(c: Ctx, name: str, path: decant.core.PathSpec, mut note
 }
 
 /// `initdb`, `mysqld --initialize-insecure` or `mysql_install_db` into a data directory that does not have its marker file yet.
-pub fn do_init_data_dir(c: Ctx, name: str, path: decant.core.PathSpec, using: str, locale: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn do_init_data_dir(c: Ctx, name: str, path: decant.core.PathSpec, using: str, locale: str, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let dir = c.at(path)?
     mkdir_p(c, dir)?
     let marker = if using == "postgresql_initdb" { "PG_VERSION" } else if using == "mysql_initialize" { "mysql/general_log.CSM" } else { "mysql/user.frm" }
@@ -90,7 +90,7 @@ pub fn do_init_data_dir(c: Ctx, name: str, path: decant.core.PathSpec, using: st
 }
 
 /// `killall NAME` (or `pkill -f NAME`), up to `attempts` times; a failure is a warning unless the step says it must succeed.
-priv fn do_terminate(c: Ctx, name: str, target: str, full: bool, attempts: u64, must_succeed: bool, notices: Vec<str>, failure_message: Option<str>, mut notes: Vec<str>) needs { std.sys.Process } fails { PostError } {
+priv fn do_terminate(c: Ctx, name: str, target: str, full: bool, attempts: u64, must_succeed: bool, notices: Vec<str>, failure_message: Option<str>, mut notes: Vec<str>) needs { Confined } fails { PostError } {
     for n in notices { notes.push(c.env.expand(n)) }
     let what = c.env.expand(target)
     // The name is a process name, not text for anything else; it goes to the program as one argument.
@@ -115,7 +115,7 @@ priv fn do_terminate(c: Ctx, name: str, target: str, full: bool, attempts: u64, 
 }
 
 /// `install_name_tool -id` and an ad-hoc signature, on macOS (Homebrew uses ruby-macho and `codesign`).
-pub fn do_change_dylib_id(c: Ctx, name: str, source: decant.core.PathSpec, id: str, resolve: bool) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn do_change_dylib_id(c: Ctx, name: str, source: decant.core.PathSpec, id: str, resolve: bool) needs { std.sys.Fs, Confined } fails { PostError } {
     let file = c.at(source)?
     confine_follow(c, file)?
     let target = if resolve { try { std.sys.Fs.resolve(file)? } catch { e => { fail io_failure(e) } } } else { file.clone() }

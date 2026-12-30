@@ -4,7 +4,7 @@ namespace decant.post
 // resolver and the runner are exercised together.
 
 test "files: mkdir_p, touch, write, copy, move and remove do what Homebrew's runner does, under var and etc" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -33,7 +33,7 @@ test "files: mkdir_p, touch, write, copy, move and remove do what Homebrew's run
 }
 
 test "files: a guard is asked once per block, so every step of a block runs; a block with another id sees the new state" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -57,7 +57,7 @@ test "files: a guard is asked once per block, so every step of a block runs; a b
 }
 
 test "files: nothing is written outside the prefix: a path, a way up, and a link that leads out are all refused" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = "${tmp.path()}/prefix"
@@ -87,7 +87,7 @@ test "files: nothing is written outside the prefix: a path, a way up, and a link
 }
 
 test "files: the prefix and its first level are never removed" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -102,7 +102,7 @@ test "files: the prefix and its first level are never removed" {
 }
 
 test "files: a file of the keg that is a hard link to the store is never changed in place: inreplace, write, chmod and move leave the store alone" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -136,7 +136,7 @@ test "files: a file of the keg that is a hard link to the store is never changed
 }
 
 test "files: inreplace with a Ruby-style regexp: ^ is a line anchor, the first match only when asked, captures in the replacement; and a miss fails when audited" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -160,7 +160,7 @@ test "files: inreplace with a Ruby-style regexp: ^ is a line anchor, the first m
 }
 
 test "files: symlink, link_dir and link_children make relative or absolute links as Homebrew does and replace only what they own" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -194,7 +194,7 @@ test "files: symlink, link_dir and link_children make relative or absolute links
 }
 
 test "files: set_permissions follows chmod -R but leaves links inside the tree alone; a glob with ** reaches the files below" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -218,7 +218,7 @@ test "files: set_permissions follows chmod -R but leaves links inside the tree a
 }
 
 test "files: copy recursive replaces, copy without overwrite refuses, and a source glob must match exactly one path" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()

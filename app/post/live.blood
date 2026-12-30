@@ -5,28 +5,55 @@ namespace decant.post
 
 fn failure_text(f: PostFailure) -> str { "step ${f.index + 1} (${f.kind}): ${f.why.text()}" }
 
-pub layer PostLive(move user: str, move passthrough: Vec<(str, str)>, move arch: str, move macos: bool, move macos_version: str): decant.core.PostRunner needs { std.sys.Fs, std.sys.Process } {
-    fn run(prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome {
+/// What to do about the sandbox for a run of steps, from the two settings the user may have made (`DECANT_SANDBOX`,
+/// `DECANT_POSTINSTALL_NETWORK`, as the composition root read them): a decision, or the reason the run does not start.
+/// A run with no program to start asks nothing of the kernel.
+fn sandbox_for(sandbox: str, network: str, starts_programs: bool) -> Result<Decision, str> needs { Confined } {
+    let mode = match sandbox_mode_of(sandbox) { .Some(m) => m, .None => { return Result.Err("DECANT_SANDBOX is ${decant.core.printable(sandbox)}; it must be auto, require or off") } }
+    let net = match network_of(network) { .Some(n) => n, .None => { return Result.Err("DECANT_POSTINSTALL_NETWORK is ${decant.core.printable(network)}; it must be allow or deny") } }
+    if !starts_programs { return Result.Ok(Decision { sandbox: Sandbox.Off, notes: [], refusal: .None }) }
+    let d = decide(mode, Confined.probe(), net)
+    let refusal = d.refusal.clone()
+    match refusal { .Some(why) => Result.Err(why), .None => Result.Ok(d) }
+}
+
+fn starts_programs(steps: Vec<decant.core.PostStep>) -> bool {
+    for s in steps { if runs_programs(s.action) { return true } }
+    false
+}
+
+/// The notes of the decision first, then the steps' own.
+fn with_notes(first: Vec<str>, o: decant.core.PostOutcome) -> decant.core.PostOutcome {
+    let notes: Vec<str> = []
+    for n in first { notes.push(n.clone()) }
+    for n in o.notes.clone() { notes.push(n.clone()) }
+    decant.core.PostOutcome { ran: o.ran, skipped: o.skipped, notes, failure: o.failure.clone() }
+}
+
+pub layer PostLive: decant.core.PostRunner needs { std.sys.Fs, Confined } {
+    fn run(cfg: decant.core.PostConfig, prefix: str, name: str, version: str, steps: Vec<decant.core.PostStep>) -> decant.core.PostOutcome {
         let work = "${prefix}/tmp/post-${name}"
         let env = decant.core.StepEnv {
-            prefix: prefix.clone(), name: name.clone(), version: version.clone(), user: decant.core.plain_user(user), arch: arch.clone(),
-            macos, macos_version: macos_version.clone(), home: "${work}/home", temp: work,
+            prefix: prefix.clone(), name: name.clone(), version: version.clone(), user: decant.core.plain_user(cfg.user), arch: cfg.arch.clone(),
+            macos: cfg.macos, macos_version: cfg.macos_version.clone(), home: "${work}/home", temp: work,
         }
-        let c = context(env, passthrough) catch { e => { return decant.core.PostOutcome.failed(e.text()) } }
+        let d = match sandbox_for(cfg.sandbox, cfg.network, starts_programs(steps)) { .Ok(d) => d, .Err(why) => { return decant.core.PostOutcome.failed(why) } }
+        let c = context(env, cfg.passthrough, d.sandbox) catch { e => { return decant.core.PostOutcome.failed(e.text()) } }
         let rep = run_steps(c, steps) catch { f => {
-            return decant.core.PostOutcome { ran: f.index, skipped: 0, notes: f.notes, failure: .Some(failure_text(f)) }
+            return with_notes(d.notes, decant.core.PostOutcome { ran: f.index, skipped: 0, notes: f.notes, failure: .Some(failure_text(f)) })
         } }
-        decant.core.PostOutcome.ok(rep.ran, rep.skipped, rep.notes)
+        with_notes(d.notes, decant.core.PostOutcome.ok(rep.ran, rep.skipped, rep.notes))
     }
-    fn runtime(prefix: str) -> decant.core.PostOutcome {
+    fn runtime(cfg: decant.core.PostConfig, prefix: str) -> decant.core.PostOutcome {
         let work = "${prefix}/tmp/post-runtime"
         let env = decant.core.StepEnv {
-            prefix: prefix.clone(), name: "runtime", version: "", user: decant.core.plain_user(user), arch: arch.clone(),
-            macos, macos_version: macos_version.clone(), home: "${work}/home", temp: work.clone(),
+            prefix: prefix.clone(), name: "runtime", version: "", user: decant.core.plain_user(cfg.user), arch: cfg.arch.clone(),
+            macos: cfg.macos, macos_version: cfg.macos_version.clone(), home: "${work}/home", temp: work.clone(),
         }
-        let c = context(env, passthrough) catch { e => { return decant.core.PostOutcome.failed(e.text()) } }
+        let d = match sandbox_for(cfg.sandbox, cfg.network, true) { .Ok(d) => d, .Err(why) => { return decant.core.PostOutcome.failed(why) } }
+        let c = context(env, cfg.passthrough, d.sandbox) catch { e => { return decant.core.PostOutcome.failed(e.text()) } }
         let notes: Vec<str> = []
-        let result = try { setup_preferred_gcc_libs(c, mut notes)?; decant.core.PostOutcome.ok(1, 0, notes) } catch { e => decant.core.PostOutcome { ran: 0, skipped: 0, notes: notes.clone(), failure: .Some(e.text()) } }
+        let result = try { setup_preferred_gcc_libs(c, mut notes)?; with_notes(d.notes, decant.core.PostOutcome.ok(1, 0, notes)) } catch { e => with_notes(d.notes, decant.core.PostOutcome { ran: 0, skipped: 0, notes: notes.clone(), failure: .Some(e.text()) }) }
         // the work directory only holds the home of ldconfig
         try { remove_path(c, work, true)? } catch { e => { let _ = dbg("could not remove the work directory of the runtime setup") } }
         result

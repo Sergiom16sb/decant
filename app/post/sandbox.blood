@@ -1,0 +1,94 @@
+namespace decant.post
+
+// The policy of the sandbox (docs/adr/0022): when it is used, what the programs of a formula may write, and what is said
+// when it cannot be had. All of it is pure; the kernel is asked once per formula (`Confined.probe`) and the answer is data.
+
+/// `DECANT_SANDBOX`: `auto` runs sandboxed where the kernel can and says so where it cannot, `require` refuses to start a
+/// program that cannot be confined, `off` never confines.
+@derive(Eq, Show, Copy)
+pub enum Mode { Auto, Require, Off }
+
+/// The value of `DECANT_SANDBOX`; empty means `auto`, anything unknown is not a mode (the caller refuses it).
+pub fn sandbox_mode_of(text: str) -> Option<Mode> {
+    if text.len() == 0 || text == "auto" { return .Some(Mode.Auto) }
+    if text == "require" { return .Some(Mode.Require) }
+    if text == "off" { return .Some(Mode.Off) }
+    .None
+}
+
+/// The value of `DECANT_POSTINSTALL_NETWORK` (Homebrew's `HOMEBREW_FORMULA_POSTINSTALL_NETWORK`): is the network left alone
+/// for every program of the run? Empty and `deny` deny it, which is stricter than Homebrew's default.
+pub fn network_of(text: str) -> Option<bool> {
+    if text.len() == 0 || text == "deny" { return .Some(false) }
+    if text == "allow" { return .Some(true) }
+    .None
+}
+
+/// What a run of steps does about the sandbox. `net` is true when the network is left alone for every program.
+@derive(Eq, Show, Copy)
+pub enum Sandbox { Off, On { abi: i64, net: bool } }
+
+/// The outcome of `decide`: how the programs run, the lines the user is told, and, when the mode forbids going on, why.
+@derive(Eq, Show)
+pub struct Decision { sandbox: Sandbox, notes: Vec<str>, refusal: Option<str> }
+
+fn unsandboxed(note: str) -> Decision { Decision { sandbox: Sandbox.Off, notes: ["Warning: post-install programs run without a sandbox: ${note}"], refusal: .None } }
+
+/// What the kernel at `abi` leaves unconfined for a run that wants the network denied, and what it can do about the rest.
+fn gaps(abi: i64, net_allowed: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if abi < 3 { out.push("a program can still truncate files outside its directories (Landlock ABI 3 or later confines that; found ABI ${abi})") }
+    if !net_allowed && abi < 4 { out.push("this kernel cannot restrict network access (Landlock ABI 4 or later denies TCP, ABI 10 or later all of it; found ABI ${abi})") }
+    if !net_allowed && abi >= 4 && abi < 10 { out.push("Landlock ABI 10 or later is required to deny all network access; found ABI ${abi}, which denies TCP only") }
+    out
+}
+
+/// What to do about the sandbox, given the mode, what the kernel said and whether the network is left alone.
+pub fn decide(mode: Mode, p: Probe, net_allowed: bool) -> Decision {
+    if mode == Mode.Off { return Decision { sandbox: Sandbox.Off, notes: [], refusal: .None } }
+    let abi = p.abi
+    let reason = if abi == 0 { probe_reason(p.errno) } else { "Landlock ABI 1 cannot confine moves and links; ABI ${MIN_ABI} or later is needed" }
+    if abi < MIN_ABI {
+        if mode == Mode.Require { return Decision { sandbox: Sandbox.Off, notes: [], refusal: .Some("DECANT_SANDBOX=require and ${reason}") } }
+        return unsandboxed(reason)
+    }
+    let missing = gaps(abi, net_allowed)
+    if mode == Mode.Require && missing.len() > 0 { return Decision { sandbox: Sandbox.Off, notes: [], refusal: .Some("DECANT_SANDBOX=require and ${missing[0]}") } }
+    let notes: Vec<str> = []
+    for m in missing { notes.push("Warning: the post-install sandbox is incomplete: ${m}") }
+    Decision { sandbox: Sandbox.On { abi, net: net_allowed }, notes, refusal: .None }
+}
+
+/// The directories of the prefix a program may write besides its keg and its work directory (Homebrew's
+/// `Keg.keg_link_directories` and `libexec`).
+const LINK_DIRS: [str; 8] = ["bin", "etc", "include", "lib", "sbin", "share", "var", "libexec"]
+
+/// Devices a program may write to: the bit bucket and the full disk. Standard output and error are pipes decant made.
+const DEVICE_FILES: [str; 2] = ["/dev/null", "/dev/full"]
+
+/// POSIX shared memory and message queues (Homebrew allows both): `multiprocessing` in Python's byte compiler uses them.
+const DEVICE_DIRS: [str; 2] = ["/dev/shm", "/dev/mqueue"]
+
+/// What the programs of the formula `c` are for may write: its keg, the link directories of the prefix, its private
+/// work directory (which holds the `HOME` and `TMPDIR` of the steps) and the shared-memory directories. A path that is
+/// not there is left out when the ruleset is put in force. Never another keg, `opt`, the ledger, the store or the home.
+pub fn writable_dirs(c: Ctx) -> Vec<str> {
+    let out: Vec<str> = [c.env.keg()]
+    for d in LINK_DIRS { out.push("${c.env.prefix}/${d}") }
+    out.push(c.env.temp.clone())
+    for d in DEVICE_DIRS { out.push(d.clone()) }
+    out
+}
+
+/// The ruleset for one program of the formula `c`, or none when the run is not sandboxed. `allow_net` is the step's own
+/// `network_access`.
+pub fn rules_for(c: Ctx, allow_net: bool) -> Option<Ruleset> {
+    match c.sandbox {
+        .Off => .None,
+        .On { abi, net } => {
+            let files: Vec<str> = []
+            for f in DEVICE_FILES { files.push(f.clone()) }
+            .Some(ruleset_for(abi, writable_dirs(c), files, c.env.temp.clone(), !(net || allow_net)))
+        },
+    }
+}

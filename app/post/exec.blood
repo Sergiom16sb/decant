@@ -4,10 +4,9 @@ namespace decant.post
 // file inside the prefix (links followed) or one of the few system tools below; the arguments are an array, never
 // text for a shell; the environment is built here from nothing; the run has a time limit.
 //
-// There is no sandbox. Homebrew puts `post_install` in a sandbox when it can (Seatbelt on macOS, bubblewrap on Linux)
-// that allows writes to the Cellar, the prefix and the temp directory only, and no network for formulae that do not ask
-// for it. decant does neither: the confinement above is of what a *step* writes, not of what a program does once
-// started (docs/adr/0014, docs/SECURITY.md S10).
+// Where the kernel has Landlock a program also runs confined (docs/adr/0022, `confine.blood` and `sandbox.blood`): it can
+// write only in its keg, the link directories of the prefix and its work directory, and has no network unless its
+// step says so. Where it has not, `decide` says what happens (docs/SECURITY.md S10).
 
 /// System programs a step may start besides those in the prefix, by their absolute paths. All are Apple's or the C
 /// library's, used by Homebrew's own code for the same step.
@@ -88,16 +87,20 @@ fn how_it_ended(o: std.sys.Output) -> (bool, str) {
     }
 }
 
-/// A program that could not be run, or was stopped because it ran too long.
-fn run_failure(e: std.sys.IoError, program: str, seconds: u64) -> PostError {
-    match e.kind {
-        std.sys.IoKind.TimedOut => failed("${decant.core.printable(program)}: it did not finish in ${seconds} s and was stopped"),
-        _ => io_failure(e),
+/// A program that could not be run, or was stopped because it ran too long, or that could not be confined.
+fn run_failure(e: ConfineError, program: str, seconds: u64) -> PostError {
+    match e {
+        .Landlock { what } => failed("${decant.core.printable(program)} was not started, the sandbox could not be put in force (${what})"),
+        .Io { e: io } => match io.kind {
+            std.sys.IoKind.TimedOut => failed("${decant.core.printable(program)}: it did not finish in ${seconds} s and was stopped"),
+            _ => io_failure(io),
+        },
     }
 }
 
-/// Start `program` with `args` in `cwd`, wait, and say how it went. `stdin` is written to it and closed.
-fn start(c: Ctx, program: str, args: Vec<str>, cwd: str, extra_env: Vec<(str, str)>, stdin: Option<Vec<u8>>) -> Ran needs { std.sys.Process } fails { PostError } {
+/// Start `program` with `args` in `cwd`, wait, and say how it went. `stdin` is written to it and closed. `net` is the step's
+/// own `network_access`: the program may use the network.
+fn start(c: Ctx, program: str, args: Vec<str>, cwd: str, extra_env: Vec<(str, str)>, stdin: Option<Vec<u8>>, net: bool) -> Ran needs { Confined } fails { PostError } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     std.sys.in_dir(mut cmd, cwd)
@@ -105,33 +108,31 @@ fn start(c: Ctx, program: str, args: Vec<str>, cwd: str, extra_env: Vec<(str, st
     cmd.stdout = std.sys.Stream.Capture
     cmd.stderr = std.sys.Stream.Capture
     std.sys.timeout(mut cmd, c.seconds * 1_000_000_000)
-    let out = match stdin {
-        .None => { try { std.sys.Process.run_status(cmd)? } catch { e => { fail run_failure(e, program, c.seconds) } } },
-        .Some(bytes) => {
-            try {
-                let child = std.sys.spawn_stdin(cmd)?
-                child.write_all(bytes.view_of()) catch { std.sys.IoError { .. } => { let _ = dbg("the program closed its input early") } }
-                child.close_stdin()
-                child.close()?
-            } catch { e => { fail run_failure(e, program, c.seconds) } }
-        },
+    let out = match Confined.run(cmd, stdin, rules_for(c, net)) {
+        .Ok(o) => o,
+        .Err(e) => { fail run_failure(e, program, c.seconds) },
     }
     let ended = how_it_ended(out)
     Ran { ok: ended.0, stdout: out.stdout.clone(), stderr: out.stderr.clone(), how: ended.1 }
 }
 
 /// A program from the prefix.
-pub fn run_in_prefix(c: Ctx, program: str, args: Vec<str>, cwd: str, extra_env: Vec<(str, str)>, stdin: Option<Vec<u8>>) -> Ran needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn run_in_prefix(c: Ctx, program: str, args: Vec<str>, cwd: str, extra_env: Vec<(str, str)>, stdin: Option<Vec<u8>>) -> Ran needs { std.sys.Fs, Confined } fails { PostError } {
+    run_in_prefix_net(c, program, args, cwd, extra_env, stdin, false)?
+}
+
+/// A program from the prefix whose step may use the network (`network_access: true`).
+pub fn run_in_prefix_net(c: Ctx, program: str, args: Vec<str>, cwd: str, extra_env: Vec<(str, str)>, stdin: Option<Vec<u8>>, net: bool) -> Ran needs { std.sys.Fs, Confined } fails { PostError } {
     check_program(c, program)?
-    start(c, program, args, cwd, extra_env, stdin)?
+    start(c, program, args, cwd, extra_env, stdin, net)?
 }
 
 /// One of the system tools, by its absolute path from the list above.
-pub fn run_system(c: Ctx, program: str, args: Vec<str>, cwd: str) -> Ran needs { std.sys.Process } fails { PostError } {
+pub fn run_system(c: Ctx, program: str, args: Vec<str>, cwd: str) -> Ran needs { Confined } fails { PostError } {
     let known = false
     for t in system_tools() { if t == program { known = true } }
     if !known { fail PostError.Refused { what: "the system program ${decant.core.printable(program)}" } }
-    start(c, program, args, cwd, [], .None)?
+    start(c, program, args, cwd, [], .None, false)?
 }
 
 /// `what` failed: the line of the error, with the end of what the program said.

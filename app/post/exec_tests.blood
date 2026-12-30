@@ -16,7 +16,7 @@ fn lines_of(text: str) -> Map<str, str> {
 }
 
 test "exec: a program of the formula runs with the arguments, the environment and the directory decant makes, and not with the user's" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -43,7 +43,7 @@ test "exec: a program of the formula runs with the arguments, the environment an
 }
 
 test "exec: a program that is a link to a program of the keg runs (gtk+3's gtk3-update-icon-cache is one)" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -58,7 +58,7 @@ test "exec: a program that is a link to a program of the keg runs (gtk+3's gtk3-
 }
 
 test "exec: a program outside the prefix, a bare name, a link out of the prefix, a directory and a file that is not executable are all refused" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = "${tmp.path()}/prefix"
@@ -87,7 +87,7 @@ test "exec: a program outside the prefix, a bare name, a link out of the prefix,
 }
 
 test "exec: a program that fails stops the steps and the failure carries the end of what it said; allow_failure and a time limit" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -104,14 +104,14 @@ test "exec: a program that fails stops the steps and the failure carries the end
         assert verdict(tolerated) == ""
         assert tolerated.unwrap_or(PostReport { ran: 0, skipped: 0, notes: [] }).notes == ["tool: out-line"]
         assert std.sys.Fs.exists("${root}/var/after")?
-        let quick = Ctx { env: c.env.clone(), real_prefix: c.real_prefix.clone(), passthrough: c.passthrough.clone(), seconds: 1 }
+        let quick = Ctx { env: c.env.clone(), real_prefix: c.real_prefix.clone(), passthrough: c.passthrough.clone(), seconds: 1, sandbox: c.sandbox }
         let late = run_json(quick, r#"[{"type":"run","command":{"base":"libexec","path":"slow"}}]"#)?
         assert verdict(late).contains("did not finish in")
     }
 }
 
 test "exec: stdin_path feeds the program, stdout_path keeps what it printed, chdir sets its directory" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -127,7 +127,7 @@ test "exec: stdin_path feeds the program, stdout_path keeps what it printed, chd
 }
 
 test "exec: a program of the keg cannot change the store entry through a hard link: the keg is made private first" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -147,7 +147,7 @@ test "exec: a program of the keg cannot change the store entry through a hard li
 }
 
 test "exec: the tools of other formulae are run from opt: gtk4 before gtk+3, glib for schemas; a missing tool is an error that names the formula" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -179,7 +179,7 @@ test "exec: the tools of other formulae are run from opt: gtk4 before gtk+3, gli
 }
 
 test "exec: init_data_dir runs the initialiser once: not when the marker is there" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -195,7 +195,7 @@ test "exec: init_data_dir runs the initialiser once: not when the marker is ther
 }
 
 test "exec: change_dylib_id and terminate_process refuse programs that are not on the short list, and a system tool that is not there is a failed attempt" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()

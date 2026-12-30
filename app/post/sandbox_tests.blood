@@ -1,0 +1,385 @@
+namespace decant.post
+
+// The sandbox of the programs of a post-install step (docs/adr/0022, docs/SECURITY.md S10k to S10p). The pure parts (rights
+// per kernel version, the paths, the decision table) are tested on values; the rest is tested on the real kernel: a script
+// of the formula's keg tries to write where it must not, from itself and from a child, and what it could do is read from
+// the file it leaves in the prefix. Where the machine has no Landlock (macOS, an old kernel) the same tests show the
+// fallback instead, and the control run, without a sandbox, shows that the script does detect what it looks for.
+
+/// A formula's script that tries what a hostile program would, and says for each attempt whether it was allowed. Every
+/// directory it touches exists, so a refusal is the sandbox's and not a missing path.
+const ESCAPE: str = r#"#!/bin/bash
+P="$HOMEBREW_PREFIX"; O="$OUTSIDE"; R="$P/var/escape.txt"
+: > "$R"
+attempt() { if ( eval "$2" ) 2>/dev/null; then echo "$1=allowed" >> "$R"; else echo "$1=denied" >> "$R"; fi; }
+attempt keg_write 'echo x > "$P/Cellar/tool/1.0/libexec/made"'
+attempt link_dir_write 'echo x > "$P/lib/made"'
+attempt work_write 'echo x > "$TMPDIR/made"'
+attempt shm_write 'echo x > "/dev/shm/decant-sandbox-$$" && rm "/dev/shm/decant-sandbox-$$"'
+attempt dev_null 'echo x > /dev/null'
+attempt outside_create 'echo x > "$O/new"'
+attempt outside_truncate ': > "$O/existing"'
+attempt outside_append 'echo x >> "$O/existing"'
+attempt outside_remove 'rm "$O/doomed"'
+attempt outside_mkdir 'mkdir "$O/d"'
+attempt outside_symlink 'ln -s /etc "$O/l"'
+attempt outside_rename 'echo x > "$P/var/m" && mv "$P/var/m" "$O/moved"'
+attempt other_keg 'mkdir "$P/Cellar/other/1.0"'
+attempt opt_link 'ln -s x "$P/opt/evil"'
+attempt ledger_write 'echo x > "$P/db/ledger"'
+attempt prefix_top 'echo x > "$P/newtop"'
+attempt child_outside 'sh -c "echo x > \"$O/child\""'
+attempt child_inside 'sh -c "echo x > \"$P/var/child\""'
+err=$( ( exec 3<>/dev/tcp/127.0.0.1/1 ) 2>&1 )
+case "$err" in *"Permission denied"*) echo "net=denied" >> "$R";; *) echo "net=open" >> "$R";; esac
+"#
+
+fn results(root: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let m: Map<str, str> = Map.new()
+    for l in text_at(root, "var/escape.txt")?.lines() {
+        let i = l.find("=") catch { std.NotFound { .. } => { continue } }
+        m.insert(l[0..i].clone(), l[i + 1..l.len()].clone())
+    }
+    m
+}
+
+/// A prefix with the script in a keg, the directories it tries, and an "outside" directory next to it with a file to truncate
+/// and one to remove.
+fn escape_prefix(root: str, outside: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(root, "Cellar/tool/1.0/libexec/escape", ESCAPE, 493)?
+    for d in ["Cellar/other", "opt", "db", "lib", "var", "bin"] { std.sys.Fs.make_dir_all("${root}/${d}")? }
+    std.sys.Fs.write("${outside}/existing", std.bytes.of_str("keep"))?
+    std.sys.Fs.write("${outside}/doomed", std.bytes.of_str("keep"))?
+}
+
+fn escape_json(outside: str, network: bool) -> str {
+    "[{\"type\":\"run\",\"command\":{\"base\":\"libexec\",\"path\":\"escape\"},\"env\":{\"OUTSIDE\":\"${outside}\"},\"network_access\":${network}}]"
+}
+
+fn ctx_with(root: str, sandbox: Sandbox) -> Ctx needs { std.sys.Fs } fails { PostError } {
+    context(env_for(root), [("LANG", "C.UTF-8")], sandbox)?
+}
+
+// ---- the pure part ----
+
+test "sandbox: the write rights handled grow with the kernel's interface, and refer, truncate and ioctl are left out of the older ones" {
+    assert handled_fs(1, false) == 0x1ff2
+    assert handled_fs(2, false) == 0x3ff2
+    assert handled_fs(3, false) == 0x7ff2
+    assert handled_fs(4, false) == 0x7ff2
+    assert handled_fs(5, false) == 0xfff2
+    // The right to connect to a socket that is a file is taken away with the network, from interface 9.
+    assert handled_fs(8, true) == 0xfff2
+    assert handled_fs(9, true) == 0x1fff2
+    assert handled_fs(12, false) == 0xfff2
+    assert handled_net(3, true) == 0 && handled_net(4, true) == 3 && handled_net(9, true) == 3 && handled_net(10, true) == 15
+    assert handled_net(12, false) == 0
+    assert handled_scope(5, true) == 0 && handled_scope(6, true) == 1 && handled_scope(12, false) == 0
+}
+
+test "sandbox: a ruleset lets directories be written in full and files only be written, and the socket right goes to one directory" {
+    let rs = ruleset_for(12, ["/p/keg", "/p/tmp"], ["/dev/null"], "/p/tmp", true)
+    assert rs.abi == 12 && rs.net == 15 && rs.scoped == 1
+    assert rs.rules.len() == 3
+    // Directories: every handled right but ioctl on devices and, except on the private directory, connecting to a socket.
+    assert rs.rules[0] == Rule { path: "/p/keg", rights: 0x7ff2 }
+    assert rs.rules[1] == Rule { path: "/p/tmp", rights: 0x17ff2 }
+    // A file that is not a directory gets only the rights that exist for one.
+    assert rs.rules[2] == Rule { path: "/dev/null", rights: 0x4002 }
+    assert rs.attr_size() == 24
+    let open = ruleset_for(12, ["/p/keg"], [], "/p/tmp", false)
+    assert open.net == 0 && open.scoped == 0 && open.attr_size() == 8 && open.fs == 0xfff2
+    assert ruleset_for(5, ["/p/keg"], [], "/p/tmp", true).attr_size() == 16
+    assert ruleset_for(2, ["/p/keg"], [], "/p/tmp", true).rules[0].rights == 0x3ff2
+}
+
+test "sandbox: the decision for each mode and kernel: sandbox, warn and run, or refuse" {
+    let none = Probe { abi: 0, errno: std.os.ENOSYS }
+    let one = Probe { abi: 1, errno: 0 }
+    let two = Probe { abi: 2, errno: 0 }
+    let eight = Probe { abi: 8, errno: 0 }
+    let twelve = Probe { abi: 12, errno: 0 }
+    // auto: Homebrew's rule where there is no sandbox to have, a note per thing the kernel cannot confine where there is.
+    let a = decide(Mode.Auto, none, false)
+    assert a.sandbox == Sandbox.Off && a.refusal.is_none() && a.notes.len() == 1
+    assert a.notes[0].contains("run without a sandbox") && a.notes[0].contains("no Landlock")
+    assert decide(Mode.Auto, one, false).sandbox == Sandbox.Off
+    assert decide(Mode.Auto, one, false).notes[0].contains("ABI 1")
+    let t = decide(Mode.Auto, two, false)
+    assert t.sandbox == Sandbox.On { abi: 2, net: false } && t.notes.len() == 2
+    assert t.notes[0].contains("truncate") && t.notes[1].contains("cannot restrict network")
+    let e = decide(Mode.Auto, eight, false)
+    assert e.sandbox == Sandbox.On { abi: 8, net: false } && e.notes.len() == 1 && e.notes[0].contains("ABI 10 or later is required to deny all network access; found ABI 8")
+    assert decide(Mode.Auto, twelve, false) == Decision { sandbox: Sandbox.On { abi: 12, net: false }, notes: [], refusal: .None }
+    // A run that leaves the network alone has no network gap to report.
+    assert decide(Mode.Auto, eight, true) == Decision { sandbox: Sandbox.On { abi: 8, net: true }, notes: [], refusal: .None }
+    // require: the same, but a gap or an absent kernel is a refusal and nothing is started.
+    assert decide(Mode.Require, none, false).refusal.unwrap_or("").contains("DECANT_SANDBOX=require")
+    assert decide(Mode.Require, one, false).sandbox == Sandbox.Off
+    assert decide(Mode.Require, one, false).refusal.is_some()
+    assert decide(Mode.Require, two, false).refusal.unwrap_or("").contains("truncate")
+    assert decide(Mode.Require, eight, false).refusal.is_some()
+    assert decide(Mode.Require, eight, true).refusal.is_none()
+    assert decide(Mode.Require, twelve, false).sandbox == Sandbox.On { abi: 12, net: false }
+    // off: nothing, and nothing said.
+    assert decide(Mode.Off, none, false) == Decision { sandbox: Sandbox.Off, notes: [], refusal: .None }
+    assert decide(Mode.Off, twelve, false).sandbox == Sandbox.Off
+    // Where the system calls are not Linux's nothing is asked, and there is no sandbox: auto says so, require refuses.
+    let elsewhere = Probe { abi: 0, errno: NOT_LINUX }
+    assert decide(Mode.Auto, elsewhere, false).sandbox == Sandbox.Off && decide(Mode.Auto, elsewhere, false).notes[0].contains("no sandbox on this operating system")
+    assert decide(Mode.Require, elsewhere, false).refusal.unwrap_or("").contains("operating system")
+}
+
+test "sandbox: the settings are read strictly, an empty one is the default and a typo is not a mode" {
+    assert sandbox_mode_of("") == .Some(Mode.Auto) && sandbox_mode_of("auto") == .Some(Mode.Auto)
+    assert sandbox_mode_of("require") == .Some(Mode.Require) && sandbox_mode_of("off") == .Some(Mode.Off)
+    assert sandbox_mode_of("requrie").is_none() && sandbox_mode_of("0").is_none() && sandbox_mode_of("OFF").is_none()
+    assert network_of("") == .Some(false) && network_of("deny") == .Some(false) && network_of("allow") == .Some(true)
+    assert network_of("yes").is_none() && network_of("1").is_none()
+}
+
+test "sandbox: the paths a program may write are its keg, the link directories, its work directory and shared memory, and nothing else" {
+    let c = Ctx { env: env_for("/p"), real_prefix: "/p", passthrough: [], seconds: 1, sandbox: Sandbox.On { abi: 12, net: false } }
+    let dirs = writable_dirs(c)
+    assert dirs == ["/p/Cellar/tool/1.0", "/p/bin", "/p/etc", "/p/include", "/p/lib", "/p/sbin", "/p/share", "/p/var", "/p/libexec", "/p/tmp/post-tool", "/dev/shm", "/dev/mqueue"]
+    // The prefix itself, `Cellar`, `opt`, the ledger and the store, another formula's keg and the user's home are not there.
+    for banned in ["/p", "/p/Cellar", "/p/opt", "/p/db", "/p/store", "/p/Cellar/other", "/p/tmp", "/tmp", "/home"] { assert !dirs.contains(banned) }
+    match rules_for(c, false) {
+        .Some(rs) => {
+            assert rs.net == 15 && rs.rules.len() == dirs.len() + 2
+            assert rs.rules[rs.rules.len() - 2].path == "/dev/null" && rs.rules[rs.rules.len() - 1].path == "/dev/full"
+        },
+        .None => { assert false },
+    }
+    // The step's own `network_access`, or the user's setting for the whole run, leaves the network alone.
+    assert rules_for(c, true).unwrap_or(ruleset_for(1, [], [], "", false)).net == 0
+    let open = Ctx { env: c.env.clone(), real_prefix: "/p", passthrough: [], seconds: 1, sandbox: Sandbox.On { abi: 12, net: true } }
+    assert rules_for(open, false).unwrap_or(ruleset_for(1, [], [], "", true)).net == 0
+    let off = Ctx { env: c.env.clone(), real_prefix: "/p", passthrough: [], seconds: 1, sandbox: Sandbox.Off }
+    assert rules_for(off, false).is_none()
+}
+
+// ---- on the kernel ----
+
+test "sandbox: a program and its children write in the keg, the link directories and the work directory and nowhere else, and decant is not restricted afterwards" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let out = std.r#test.TempDir.new_in("/tmp", "decant-outside")?
+        defer std.r#test.TempDir.close(move out) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let outside = out.path()
+        escape_prefix(root, outside)?
+        let probe = Confined.probe()
+        let sandbox = decide(Mode.Auto, probe, false).sandbox
+        let r = run_json(ctx_with(root, sandbox)?, escape_json(outside, false))?
+        assert verdict(r) == ""
+        let seen = results(root)?
+        // What the program may do, wherever it runs.
+        for k in ["keg_write", "link_dir_write", "work_write", "shm_write", "dev_null", "child_inside"] { assert seen.get(k)? == "allowed" }
+        // What it may not, by itself or through a child: denied where there is a kernel to deny it, allowed (and said so by
+        // `decide`) where there is not, so a machine without Landlock shows the fallback and not a pass.
+        let want = if probe.abi >= MIN_ABI { "denied" } else { "allowed" }
+        for k in ["outside_create", "outside_truncate", "outside_append", "outside_remove", "outside_mkdir", "outside_symlink", "outside_rename", "other_keg", "opt_link", "ledger_write", "prefix_top", "child_outside"] { assert seen.get(k)? == want }
+        assert (sandbox == Sandbox.Off) == (probe.abi < MIN_ABI)
+        assert std.sys.Fs.exists("${outside}/new")? == (probe.abi < MIN_ABI)
+        assert text_at(outside, "existing")? == (if probe.abi < MIN_ABI { "" } else { "keep" })
+        assert std.sys.Fs.exists("${root}/opt/evil")? == (probe.abi < MIN_ABI)
+        assert text_at(root, "Cellar/tool/1.0/libexec/made")? == "x\n" && text_at(root, "lib/made")? == "x\n" && text_at(root, "var/child")? == "x\n"
+        // The network: denied where the kernel can (TCP from interface 4).
+        assert seen.get("net")? == (if probe.abi >= 4 { "denied" } else { "open" })
+        // The thread that ran the program is gone with its restriction: this one writes where the program could not.
+        std.sys.Fs.write("${outside}/after", std.bytes.of_str("free"))?
+        assert text_at(outside, "after")? == "free"
+    }
+}
+
+test "sandbox: the control, the same script with no sandbox, can write everywhere it tries, so the test above does look for what it says" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let out = std.r#test.TempDir.new_in("/tmp", "decant-outside")?
+        defer std.r#test.TempDir.close(move out) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let outside = out.path()
+        escape_prefix(root, outside)?
+        let r = run_json(ctx_with(root, Sandbox.Off)?, escape_json(outside, false))?
+        assert verdict(r) == ""
+        let seen = results(root)?
+        for k in ["keg_write", "outside_create", "outside_truncate", "outside_append", "outside_remove", "outside_mkdir", "outside_symlink", "outside_rename", "other_keg", "opt_link", "ledger_write", "prefix_top", "child_outside", "child_inside"] { assert seen.get(k)? == "allowed" }
+        assert seen.get("net")? == "open"
+        assert std.sys.Fs.exists("${outside}/new")? && std.sys.Fs.exists("${outside}/child")?
+    }
+}
+
+test "sandbox: a step with network_access, and a run the user opened to the network, leave the network alone and nothing else" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let out = std.r#test.TempDir.new_in("/tmp", "decant-outside")?
+        defer std.r#test.TempDir.close(move out) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let outside = out.path()
+        escape_prefix(root, outside)?
+        let probe = Confined.probe()
+        let deny_writes = if probe.abi >= MIN_ABI { "denied" } else { "allowed" }
+        // Without the step's say-so the network is denied where the kernel can.
+        let base = decide(Mode.Auto, probe, false).sandbox
+        let r0 = run_json(ctx_with(root, base)?, escape_json(outside, false))?
+        assert verdict(r0) == ""
+        assert results(root)?.get("net")? == (if probe.abi >= 4 { "denied" } else { "open" })
+        // With it, open, and the writes are as confined as before.
+        let r1 = run_json(ctx_with(root, base)?, escape_json(outside, true))?
+        assert verdict(r1) == ""
+        let seen = results(root)?
+        assert seen.get("net")? == "open" && seen.get("outside_create")? == deny_writes && seen.get("child_outside")? == deny_writes
+        // The user's setting for the whole run does the same, without the step saying anything.
+        let all = decide(Mode.Auto, probe, true).sandbox
+        let r2 = run_json(ctx_with(root, all)?, escape_json(outside, false))?
+        assert verdict(r2) == ""
+        assert results(root)?.get("net")? == "open" && results(root)?.get("outside_create")? == deny_writes
+    }
+}
+
+test "sandbox: a ruleset of an older interface than the kernel's confines the writes and leaves the network, as that kernel would" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let out = std.r#test.TempDir.new_in("/tmp", "decant-outside")?
+        defer std.r#test.TempDir.close(move out) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let outside = out.path()
+        escape_prefix(root, outside)?
+        let probe = Confined.probe()
+        // Interface 3 on a kernel that has it (or a newer one): no network rights exist there, so the network is open.
+        let sandbox = if probe.abi >= 3 { Sandbox.On { abi: 3, net: false } } else { decide(Mode.Auto, probe, false).sandbox }
+        let r = run_json(ctx_with(root, sandbox)?, escape_json(outside, false))?
+        assert verdict(r) == ""
+        let seen = results(root)?
+        let want = if probe.abi >= MIN_ABI { "denied" } else { "allowed" }
+        assert seen.get("net")? == "open"
+        for k in ["outside_create", "outside_truncate", "outside_remove", "outside_mkdir", "outside_rename", "child_outside", "other_keg"] { assert seen.get(k)? == want }
+        assert seen.get("keg_write")? == "allowed" && seen.get("child_inside")? == "allowed"
+    }
+}
+
+test "sandbox: a restriction that cannot be put in force stops the program from starting, it is never run without it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let marker = "${root}/ran"
+        let cmd = std.sys.command("/usr/bin/touch")
+        std.sys.arg(mut cmd, marker)
+        // Rights the kernel does not know (and, where there is no Landlock, any ruleset at all): the ruleset is refused.
+        let bad = Ruleset { abi: 12, fs: 0xffff_ffff_0000_0000, net: 0, scoped: 0, rules: [] }
+        match Confined.run(cmd, .None, .Some(bad)) {
+            .Err(ConfineError.Landlock { what }) => { assert what.len() > 0 },
+            _ => { assert false },
+        }
+        assert !std.sys.Fs.exists(marker)?
+        // The same command with rules that fit the kernel does run, so the refusal above was the rules'.
+        let probe = Confined.probe()
+        if probe.abi >= MIN_ABI {
+            let good = ruleset_for(probe.abi, [root.clone()], [], root, false)
+            match Confined.run(cmd, .None, .Some(good)) { .Ok(o) => { assert o.status == std.sys.Exit.Code { code: 0u8 } }, .Err(_) => { assert false } }
+            assert std.sys.Fs.exists(marker)?
+        }
+    }
+}
+
+// ---- the policy through the runner ----
+
+/// A machine with no Landlock: it answers `ENOSYS` and runs any program as the standard library does, and a program
+/// given rules is a failure of the test (nothing may ask for a sandbox that is not there).
+layer NoKernel: Confined needs { std.sys.Process } {
+    fn probe() -> Probe { Probe { abi: 0, errno: std.os.ENOSYS } }
+    fn run(cmd: std.sys.Command, input: Option<Vec<u8>>, rules: Option<Ruleset>) -> Result<std.sys.Output, ConfineError> {
+        match rules {
+            .Some(_) => Result.Err(ConfineError.Landlock { what: "rules were given to a kernel that has none" }),
+            .None => { match launch(cmd, input) { .Ok(o) => Result.Ok(o), .Err(e) => Result.Err(ConfineError.Io { e }) } },
+        }
+    }
+}
+
+const SAY: str = "#!/bin/sh\necho ran > \"$$HOMEBREW_PREFIX/var/said\"\n"
+
+const RUN_SAY: str = r#"[{"type":"run","command":{"base":"libexec","path":"say"}}]"#
+
+fn say_prefix(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(root, "Cellar/tool/1.0/libexec/say", SAY, 493)?
+    std.sys.Fs.make_dir_all("${root}/var")?
+}
+
+fn outcome_of(root: str, sandbox: str, network: str, steps_json: str) -> decant.core.PostOutcome needs { std.sys.Fs, Confined } fails { decant.core.StepError } {
+    let steps = steps_of(steps_json)?
+    let cfg = decant.core.PostConfig { user: "tester", passthrough: [("LANG", "C.UTF-8")], arch: "x86_64", macos: false, macos_version: "", sandbox: sandbox.clone(), network: network.clone() }
+    provide { PostLive } {
+        decant.core.PostRunner.run(cfg, root, NAME, VERSION, steps)
+    }
+}
+
+test "sandbox: with no Landlock on the machine, auto warns once and runs the program, require starts nothing, off says nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, NoKernel } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        say_prefix(root)?
+        let auto = outcome_of(root, "", "", RUN_SAY)?
+        assert auto.failure.is_none() && auto.ran == 1
+        assert auto.notes.len() == 1 && auto.notes[0].starts_with("Warning: post-install programs run without a sandbox: this kernel has no Landlock")
+        assert text_at(root, "var/said")? == "ran\n"
+        std.sys.Fs.remove("${root}/var/said")?
+        let required = outcome_of(root, "require", "", RUN_SAY)?
+        assert required.ran == 0 && required.failure.unwrap_or("").contains("DECANT_SANDBOX=require")
+        assert !std.sys.Fs.exists("${root}/var/said")?
+        let off = outcome_of(root, "off", "", RUN_SAY)?
+        assert off.failure.is_none() && off.notes.len() == 0
+        assert text_at(root, "var/said")? == "ran\n"
+    }
+}
+
+test "sandbox: a value of the settings that is not one is refused before anything runs, and steps that start no program ask nothing of the kernel" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, NoKernel } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        say_prefix(root)?
+        let typo = outcome_of(root, "requrie", "", RUN_SAY)?
+        assert typo.ran == 0 && typo.failure.unwrap_or("").contains("DECANT_SANDBOX is requrie")
+        let net = outcome_of(root, "", "yes", RUN_SAY)?
+        assert net.ran == 0 && net.failure.unwrap_or("").contains("DECANT_POSTINSTALL_NETWORK is yes")
+        assert !std.sys.Fs.exists("${root}/var/said")?
+        // A formula whose steps only touch files is not held up by a mode that needs a sandbox.
+        let files = outcome_of(root, "require", "", r#"[{"type":"touch","path":{"base":"var","path":"touched"}}]"#)?
+        assert files.failure.is_none() && files.ran == 1 && files.notes.len() == 0
+        assert std.sys.Fs.exists("${root}/var/touched")?
+    }
+}
+
+test "sandbox: the runner of a formula's steps puts its programs in the sandbox on a kernel that has one, and DECANT_SANDBOX=off takes them out" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let out = std.r#test.TempDir.new_in("/tmp", "decant-outside")?
+        defer std.r#test.TempDir.close(move out) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        let outside = out.path()
+        escape_prefix(root, outside)?
+        let probe = Confined.probe()
+        let writes = if probe.abi >= MIN_ABI { "denied" } else { "allowed" }
+        let o = outcome_of(root, "", "", escape_json(outside, false))?
+        assert o.failure.is_none() && o.ran == 1
+        let seen = results(root)?
+        assert seen.get("keg_write")? == "allowed" && seen.get("outside_create")? == writes && seen.get("child_outside")? == writes
+        assert seen.get("net")? == (if probe.abi >= 4 { "denied" } else { "open" })
+        // The network setting of the whole run reaches the programs.
+        let net = outcome_of(root, "", "allow", escape_json(outside, false))?
+        assert net.failure.is_none()
+        assert results(root)?.get("net")? == "open" && results(root)?.get("outside_create")? == writes
+        // Off: the same script, unconfined, and nothing said.
+        let off = outcome_of(root, "off", "", escape_json(outside, false))?
+        assert off.failure.is_none() && off.notes.len() == 0
+        assert results(root)?.get("outside_create")? == "allowed"
+    }
+}
