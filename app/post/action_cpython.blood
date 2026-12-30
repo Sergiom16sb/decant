@@ -32,7 +32,9 @@ fn rm_matches(c: Ctx, pattern: str) needs { std.sys.Fs } fails { PostError } {
 
 fn only_match(pattern: str) -> str needs { std.sys.Fs } fails { PostError } {
     let found = expand_glob(pattern, true)?
-    if found.len() != 1 { fail failed("CPython bootstrap wheel must match exactly one path: ${decant.core.printable(pattern)} found ${found.len()}: ${found.join(' | ')}") }
+    let listing = ""
+    for p in found { listing = "${listing} [${p}]" }
+    if found.len() != 1 { fail failed("CPython bootstrap wheel must match exactly one path: ${decant.core.printable(pattern)} found ${found.len()}: ${listing}") }
     found[0].clone()
 }
 
