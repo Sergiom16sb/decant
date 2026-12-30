@@ -15,12 +15,12 @@ A Homebrew-compatible **bottle client** written in [Blood](https://github.com/an
 
 | Platform | What was observed | Not observed |
 |---|---|---|
-| Linux x86_64 | 366 tests, 46 golden dependency trees, 4 install benchmarks. A batch of **247 real formulae into one prefix** in a clean `ubuntu:22.04` container: **245 installed**, 0 unresolved libraries, 0 programs on the system's libc, `doctor` clean ([COVERAGE](docs/COVERAGE.md)). | Every one of the 247 started: 210 programs were run with `--version`, the rest have no such flag or are libraries. |
-| Linux arm64 | GitHub Actions, 2026-12-29 (`ubuntu-24.04-arm`): the 366 tests, the smoke test (11 programs), the Ubuntu 22.04 old-host job and a sample of random formulae pass. | The 247-formula batch (x86_64 only). |
-| macOS (Apple silicon) | GitHub Actions, 2026-12-29 (`macos-15`, 15.8.3): the 366 tests pass; a sample of 100 random formulae installs with valid code signatures (98 counted by the script; the other 2 were counted wrong because it read a program's output line as a failure, fixed, not re-run). | The `uses_from_macos` rule on an older macOS than the runner's; the batch of 247; the post-install steps that need a real Mac beyond what the sample reached. |
+| Linux x86_64 | 392 tests, 46 golden dependency trees, 4 install benchmarks. A batch of **247 real formulae into one prefix** in a clean `ubuntu:22.04` container: **245 installed**, 0 unresolved libraries, 0 programs on the system's libc, `doctor` clean ([COVERAGE](docs/COVERAGE.md)). | Every one of the 247 started: 210 programs were run with `--version`, the rest have no such flag or are libraries. |
+| Linux arm64 | GitHub Actions, 2026-12-30 (`ubuntu-24.04-arm`): the 392 tests, the smoke test (11 programs), the Ubuntu 22.04 old-host job and a sample of random formulae pass. | The 247-formula batch (x86_64 only). |
+| macOS (Apple silicon) | GitHub Actions, 2026-12-29 (`macos-15`, 15.8.3): the 389 tests of that day pass (the suite has 392 now; not re-run there after the last three); a sample of 100 random formulae installs with valid code signatures (98 counted by the script; the other 2 were counted wrong because it read a program's output line as a failure, fixed, not re-run). | The `uses_from_macos` rule on an older macOS than the runner's; the batch of 247; the post-install steps that need a real Mac beyond what the sample reached. |
 | Other | | Intel macOS, Windows, other architectures: not supported. |
 
-The CI jobs run on GitHub Actions since the repository became public ([ROADMAP](docs/ROADMAP.md) lists what the first parity run found). Everything here is measured by the author unless marked otherwise; each claim cites the page that holds the numbers.
+The CI jobs run on GitHub Actions since the repository became public. A **parity job** installs 11 formulae (`ca-certificates openssl@3 nginx fontconfig docbook texinfo node python@3.13 postgresql@17 glib dbus`) with `brew install` and with `decant install` on an `ubuntu-24.04` runner and compares the two prefixes by what every path resolves to: on 2026-12-30 they were **identical, 39 734 entries each** ([ROADMAP](docs/ROADMAP.md) tells what the first runs found and fixed). That is one sample on one platform, not a proof of parity; the shape of the links differs from Homebrew's (it links files, Homebrew sometimes a whole directory, [#2](https://github.com/Sergiom16sb/decant/issues/2)). Everything here is measured by the author unless marked otherwise; each claim cites the page that holds the numbers.
 
 On a Linux machine older than Homebrew's bottles (glibc below 2.39 or libstdc++ below 6.0.33: Ubuntu 22.04, for one) decant installs Homebrew's `glibc` and `gcc` as dependencies of everything, as `brew` does, and the programs run on them ([ADR-0015](docs/adr/0015-old-hosts-glibc-and-gcc.md): read what it costs).
 
@@ -68,11 +68,13 @@ On a 2-CPU Linux runner, cold installs took 166 ms (`tree`), 335 ms (`jq`), 3.9 
 
 [docs/ROADMAP.md](docs/ROADMAP.md) is the plan for **parity with Homebrew**, in functionality and in security, with the evidence for each row. What comes first:
 
-1. **A sandbox for post-install programs on Linux** (Landlock, as Homebrew does). Today decant confines what a step writes and which program may start, not what the program does once started.
-2. **Signed metadata:** verify the JWS of `formula.jws.json`, then bottle attestations. Today the digest and the bottle come over the same kind of connection.
-3. **The commands and flags decant lacks:** `info`, `outdated`, `deps`, `uses`, `leaves`, `link`, `pin`, `reinstall`, `shellenv`, `--force`, `--only-dependencies` and more; `vulns` against OSV.dev.
-4. **A full analysis of Homebrew** (`docs/PARITY.md`) to replace the first pass in the roadmap, and a CI job that compares the prefix after `brew install` with the prefix after `decant install`.
-5. **Run what was only run once:** arm64 and macOS in CI again, once GitHub Actions is available.
+Each item is a public issue:
+
+1. **A sandbox for post-install programs on Linux** (Landlock, as Homebrew does): [#13](https://github.com/Sergiom16sb/decant/issues/13). Today decant confines what a step writes and which program may start, not what the program does once started.
+2. **Signed metadata and provenance:** the JWS of the formula index [#14](https://github.com/Sergiom16sb/decant/issues/14), bottle attestations [#15](https://github.com/Sergiom16sb/decant/issues/15). Today the digest and the bottle come over the same kind of connection.
+3. **Commands and flags decant lacks:** read-only ones (`info`, `outdated`, `deps`, `uses`, `leaves`, `search`, `shellenv`) [#17](https://github.com/Sergiom16sb/decant/issues/17); `link`, `pin`, `reinstall`, `--force`, `--only-dependencies` and more [#18](https://github.com/Sergiom16sb/decant/issues/18); `vulns` against OSV.dev [#16](https://github.com/Sergiom16sb/decant/issues/16).
+4. **A full analysis of Homebrew** (`docs/PARITY.md`) to replace the first pass in the roadmap: [#21](https://github.com/Sergiom16sb/decant/issues/21).
+5. **Run more of it:** the 247-formula batch on arm64 and macOS [#20](https://github.com/Sergiom16sb/decant/issues/20); prefixes longer than 13 bytes [#19](https://github.com/Sergiom16sb/decant/issues/19); link a directory as one symlink, as Homebrew does [#2](https://github.com/Sergiom16sb/decant/issues/2).
 
 ## Scope
 
@@ -80,7 +82,7 @@ In: formulae with a bottle for the host, their dependencies (including Homebrew'
 
 Out, on purpose: casks, source builds, services, taps other than homebrew-core, the Ruby `post_install`, a TUI, `.deb` support, self-update.
 
-Known limits, from the 247-formula batch: `btrfs-progs` conflicts with `krb5` (both ship `bin/compile_et`; decant refuses to overwrite files it did not create); `mariadb@11.8` needs to `chown` to another user; a file over 512 MiB that holds the build prefix is refused ([COVERAGE](docs/COVERAGE.md)). A prefix made before a change may lack the dependencies that change adds: `doctor --deps --fix` finds and adds them.
+Known limits, from the 247-formula batch: `btrfs-progs` conflicts with `krb5` (both ship `bin/compile_et`; decant refuses to overwrite files it did not create); `mariadb@11.8` needs to `chown` to another user; a file over 512 MiB that holds the build prefix is refused ([COVERAGE](docs/COVERAGE.md)). A prefix made before a change may lack the dependencies that change adds: `doctor --deps --fix` finds and adds them. Where Homebrew links a versioned keg-only formula you asked for (`postgresql@17`), decant does too, and unlinks it when a member of its family that is not keg-only comes in ([ADR-0019](docs/adr/0019-link-versioned-keg-only.md)); `opt/<alias>` links are made ([ADR-0020](docs/adr/0020-opt-aliases.md)).
 
 ## Documents
 
