@@ -110,10 +110,20 @@ pub fn uninstall_keg(mut db: decant.db.State, prefix: str, keg: decant.core.Keg,
     })
     match gone { .Ok(_) => {}, .Err(e) => { fail e } }
     remove_rows(prefix, rows) catch { e => { fail from_link(e) } }
+    let dirs = empty_dirs_of(prefix, keg) catch { e => { fail InstallError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+    remove_empty_dirs(prefix, dirs) catch { e => { fail from_link(e) } }
     try {
         std.sys.Fs.remove_tree(decant.store.keg_dir(prefix, keg.name, keg.version))?
         remove_empty_parent(prefix, keg.name.token())?
     } catch { e => { fail InstallError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+}
+
+/// The empty directories the keg had made in the prefix (`decant.core.empty_dirs`), read from its Cellar directory while it is still there.
+fn empty_dirs_of(prefix: str, keg: decant.core.Keg) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if keg.keg_only { return [] }
+    let dir = decant.store.keg_dir(prefix, keg.name, keg.version)
+    if !std.sys.Fs.exists(dir)? { return [] }
+    decant.core.empty_dirs(decant.store.walk_keg(dir)?)
 }
 
 fn remove_empty_parent(prefix: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -789,3 +789,46 @@ test "install: aliases survive the keg being unlinked for a family member" {
         assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
     }
 }
+
+/// A bottle whose keg has empty directories: `lib/perl5/site_perl/5.44` and `share/empty`, as `perl` has.
+fn bottle_with_empty_dirs(name: str, version: str) -> Vec<u8> fails { tar.Error } {
+    let root = "${name}/${version}"
+    std.compress.gzip.compress(tarball([tar_dir(name), tar_dir(root), tar_dir("${root}/bin"), tar_file("${root}/bin/${name}", "B"),
+        tar_dir("${root}/lib"), tar_dir("${root}/lib/perl5"), tar_dir("${root}/lib/perl5/site_perl"), tar_dir("${root}/lib/perl5/site_perl/5.44"),
+        tar_dir("${root}/share"), tar_dir("${root}/share/empty")])?.view_of())
+}
+
+test "install: the empty directories of a keg are made in the prefix, are not made for a keg-only keg, and go away with the keg" {
+    let bytes = bottle_with_empty_dirs("pl", "1.0")?
+    let sha = sha_hex(bytes)
+    let w = single("pl", formula_text("pl", "1.0", [], sha, ":any_skip_relocation"), sha, bytes)
+    let kbytes = bottle_with_empty_dirs("pk", "1.0")?
+    let ksha = sha_hex(kbytes)
+    let ko = single("pk", formula_text_with("pk", "1.0", [], ksha, ":any_skip_relocation", Odd { keg_only: true, post_install: false, steps: "" }), ksha, kbytes)
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["pl"])? }
+        assert exists("lib/perl5/site_perl/5.44")? && exists("share/empty")?
+        assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["pl"])?, false)?
+        assert lister("lib")? == ["ld.so"] && lister("share")? == []
+        provide { FakeRegistry(ko.0.clone(), ko.1.clone()) } { let r = try_install(["pk"])?; assert match r { .Ok(rep) => rep.keg_only == ["pk"], .Err(_) => false } }
+        assert lister("lib")? == ["ld.so"] && lister("share")? == []
+    }
+}
+
+test "install: an empty directory of a keg is left alone where the prefix has a file of that name, and a directory with something of the user's stays when the keg goes" {
+    let bytes = bottle_with_empty_dirs("pl", "1.0")?
+    let sha = sha_hex(bytes)
+    let w = single("pl", formula_text("pl", "1.0", [], sha, ":any_skip_relocation"), sha, bytes)
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        std.sys.Fs.make_dir_all("${PREFIX}/share")?
+        std.sys.Fs.write("${PREFIX}/share/empty", std.bytes.of_str("mine"))?
+        let _ = try_install(["pl"])?
+        assert read("share/empty")? == "mine"
+        assert exists("lib/perl5/site_perl/5.44")?
+        std.sys.Fs.write("${PREFIX}/lib/perl5/site_perl/5.44/theirs", std.bytes.of_str("x"))?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["pl"])?, false)?
+        assert read("lib/perl5/site_perl/5.44/theirs")? == "x"
+        assert read("share/empty")? == "mine"
+    }
+}

@@ -125,3 +125,21 @@ test "plan: a keg-only keg gets the opt link and nothing else" {
     for s in plan_links("hello", "2.12.3", es, true) { out.push("${s.path} -> ${s.target}") }
     assert out == ["opt/hello -> ../Cellar/hello/2.12.3"]
 }
+
+test "empty_dirs: directories with nothing below them, under a link directory but not bin or sbin and not the link directory itself" {
+    let es: Vec<KegEntry> = [
+        ent("bin", EntryKind.Dir), ent("bin/tool", EntryKind.File), ent("bin/sub", EntryKind.Dir),
+        ent("sbin", EntryKind.Dir), ent("sbin/empty", EntryKind.Dir),
+        ent("lib", EntryKind.Dir), ent("lib/perl5", EntryKind.Dir), ent("lib/perl5/site_perl", EntryKind.Dir), ent("lib/perl5/site_perl/5.44", EntryKind.Dir),
+        ent("lib/pkgconfig", EntryKind.Dir), ent("lib/pkgconfig/x.pc", EntryKind.File),
+        ent("lib/libx.so", EntryKind.Symlink),
+        ent("share", EntryKind.Dir), ent("share/doc", EntryKind.Dir), ent("share/doc/x", EntryKind.Dir), ent("share/doc/x/README", EntryKind.File),
+        ent("share/empty", EntryKind.Dir),
+        ent("libexec", EntryKind.Dir), ent("libexec/none", EntryKind.Dir),
+        ent("etc", EntryKind.Dir),
+    ]
+    assert empty_dirs(es) == ["lib/perl5", "lib/perl5/site_perl", "lib/perl5/site_perl/5.44", "share/empty"]
+    assert empty_dirs([]) == []
+    // a link inside makes every directory above it used
+    assert empty_dirs([ent("lib", EntryKind.Dir), ent("lib/a", EntryKind.Dir), ent("lib/a/b", EntryKind.Dir), ent("lib/a/b/l", EntryKind.Symlink)]) == []
+}

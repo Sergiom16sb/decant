@@ -68,7 +68,7 @@ fn held_by_others(mut db: decant.db.State, plans: Vec<Plan>) -> Vec<(str, str)> 
 }
 
 /// The links a keg would get, from the files in its Cellar directory.
-fn specs_for(prefix: str, keg: decant.core.Keg) -> Vec<decant.core.LinkSpec> needs { std.sys.Fs } fails { LinkError } {
+fn specs_for(prefix: str, keg: decant.core.Keg) -> (Vec<decant.core.LinkSpec>, Vec<str>) needs { std.sys.Fs } fails { LinkError } {
     let dir = decant.store.keg_dir(prefix, keg.name, keg.version)
     let present = try { std.sys.Fs.exists(dir)? } catch { e => { fail io_err(e) } }
     if !present { fail LinkError.Missing { what: dir } }
@@ -83,7 +83,37 @@ fn specs_for(prefix: str, keg: decant.core.Keg) -> Vec<decant.core.LinkSpec> nee
     }
     let specs: Vec<decant.core.LinkSpec> = []
     for s in decant.core.plan_links(name, version, entries, keg.keg_only) { if !loops.contains(s.path.clone()) { specs.push(s.clone()) } }
-    specs
+    let dirs: Vec<str> = if keg.keg_only { [] } else { decant.core.empty_dirs(entries) }
+    (specs, dirs)
+}
+
+/// Make the directories of `dirs` that are not there (a path that is a file or a link is left alone). Not in the ledger: `remove_empty_dirs` takes them away again.
+fn make_empty_dirs(prefix: str, dirs: Vec<str>) needs { std.sys.Fs } fails { LinkError } {
+    for d in dirs {
+        let seen = try { decant.store.existing_at("${prefix}/${d}")? } catch { e => { fail io_err(e) } }
+        match seen {
+            decant.core.Existing.Missing => { try { std.sys.Fs.make_dir_all("${prefix}/${d}")? } catch { e => { fail io_err(e) } } },
+            _ => {},
+        }
+    }
+}
+
+/// Take away the directories `empty_dirs` named, deepest first, when nothing is in them, and the empty parents above them.
+pub fn remove_empty_dirs(prefix: str, dirs: Vec<str>) needs { std.sys.Fs } fails { LinkError } {
+    let deepest = dirs.clone()
+    deepest.reverse()
+    for d in deepest {
+        let full = "${prefix}/${d}"
+        let there = try { std.sys.Fs.exists(full)? } catch { e => { fail io_err(e) } }
+        if !there { continue }
+        let st = try { std.sys.Fs.lstat(full)? } catch { e => { fail io_err(e) } }
+        if st.kind != std.sys.FileKind.Dir { continue }
+        let empty = try { std.sys.Fs.list(full)?.len() == 0 } catch { e => { fail io_err(e) } }
+        if empty {
+            try { std.sys.Fs.remove_tree(full)? } catch { e => { fail io_err(e) } }
+            try { decant.store.prune_empty(prefix, d)? } catch { e => { fail io_err(e) } }
+        }
+    }
 }
 
 /// Put back what a failed link changed: remove the links it created, re-point the ones it replaced.
@@ -136,7 +166,8 @@ fn drop_leftovers(prefix: str, rows: Vec<decant.core.LinkRow>, plans: Vec<Plan>)
 /// Link `keg` into the prefix; if `old` is given, in the same transaction `old` is unlinked. Idempotent
 /// for a keg that is already linked.
 pub fn relink(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Option<decant.core.Keg>) -> Linked needs { std.sys.Fs } fails { LinkError } {
-    let specs = specs_for(prefix, keg)?
+    let planned = specs_for(prefix, keg)?
+    let specs = planned.0
     // the aliases the old version had under opt/ move to the new one (an upgrade, a rollback)
     match old.clone() {
         .Some(o) => {
@@ -159,7 +190,7 @@ pub fn relink(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: O
         try { apply_links(mut d, prefix, keg.id, old.clone(), plans.clone())?; .Ok(Linked { created, adopted }) } catch { e => .Err(e) }
     })
     match outcome {
-        .Ok(l) => { drop_leftovers(prefix, old_rows, plans)?; l },
+        .Ok(l) => { drop_leftovers(prefix, old_rows, plans)?; make_empty_dirs(prefix, planned.1)?; l },
         .Err(e) => { undo(prefix, plans); fail e },
     }
 }
