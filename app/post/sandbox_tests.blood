@@ -17,7 +17,7 @@ attempt link_dir_write 'echo x > "$P/lib/made"'
 attempt work_write 'echo x > "$TMPDIR/made"'
 if [ -d /dev/shm ]; then attempt shm_write 'echo x > "/dev/shm/decant-sandbox-$$" && rm "/dev/shm/decant-sandbox-$$"'; else echo "shm_write=allowed" >> "$R"; fi
 attempt dev_null 'echo x > /dev/null'
-attempt fresh_dirs 'mkdir -p "$P/etc/a" "$P/share/b" "$P/include/c" && echo x > "$P/sbin/d" && echo x > "$P/libexec/d"'
+attempt fresh_dirs 'mkdir -p "$P/etc/a" "$P/share/b" "$P/include/c" "$P/sbin" "$P/libexec" && echo x > "$P/sbin/d" && echo x > "$P/libexec/d"'
 attempt outside_create 'echo x > "$O/new"'
 attempt outside_truncate ': > "$O/existing"'
 attempt outside_append 'echo x >> "$O/existing"'
