@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
+//        | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -129,6 +129,22 @@ priv fn do_postinstall(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8
     let got = try { decant.app.postinstall_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
     if got.done.len() == 0 && got.failed.len() == 0 { out("nothing to run") }
     report_post(got)
+}
+
+priv fn do_unlink(prefix: str, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let ls = try { decant.app.unlink_formulae(prefix, names)? } catch { e => { return code_of(e) } }
+    lines(ls)
+    0
+}
+
+priv fn do_link(prefix: str, built_for: str, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let ls = try { decant.app.link_formulae(prefix, built_for, names, force)? } catch { e => { return code_of(e) } }
+    lines(ls)
+    0
 }
 
 priv fn do_rollback(prefix: str, built_for: str, raw: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
@@ -314,6 +330,8 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.
         .Upgrade { names, post } => do_upgrade(root, host, names, post),
         .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
+        .Unlink { names } => do_unlink(root, names),
+        .Link { names, force } => do_link(root, host.built_for, names, force),
         .List => do_list(root),
         .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
         .Cleanup => do_cleanup(root),

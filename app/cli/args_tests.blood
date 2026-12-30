@@ -113,3 +113,14 @@ test "args: install takes --force or -f, anywhere among its flags and names, and
     assert !(parsed(["install", "jq"])? ).verify_index
     assert parsed(["upgrade", "--force"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }
+
+test "args: unlink takes names, link takes names and --force or -f" {
+    assert parsed(["unlink", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Unlink { names: ["a", "b"] }, verify_index: false })
+    assert parsed(["link", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: false }, verify_index: false })
+    assert parsed(["link", "--force", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: true }, verify_index: false })
+    assert parsed(["link", "a", "-f"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: true }, verify_index: false })
+    assert parsed(["unlink"]) == .Err(UsageError.MissingName { cmd: "unlink" })
+    assert parsed(["link", "--force"]) == .Err(UsageError.MissingName { cmd: "link" })
+    assert parsed(["unlink", "--force", "a"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
+    assert parsed(["link", "--verify-index", "a"]) == .Err(UsageError.IndexNotRead { cmd: "link" })
+}

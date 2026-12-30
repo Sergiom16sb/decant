@@ -220,6 +220,25 @@ pub fn demote_to_keg_only(mut db: decant.db.State, prefix: str, keg: decant.core
     remove_rows(prefix, stale)?
 }
 
+/// Take a linked keg's links away and leave the keg installed and unlinked (Homebrew's `brew unlink`): `opt/` stays. As in `demote_to_keg_only`, the ledger changes first
+/// in one transaction and the symlinks it no longer names are removed after it. Returns how many links were removed.
+pub fn unlink_keg(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> u64 needs { std.sys.Fs } fails { LinkError } {
+    let rows = decant.db.links_of(mut db, keg.id) catch { e => { fail db_err(e) } }
+    let stale: Vec<decant.core.LinkRow> = []
+    let kept: Vec<decant.core.LinkRow> = []
+    for r in rows { if r.path.starts_with("opt/") { kept.push(r.clone()) } else { stale.push(r.clone()) } }
+    let done: Result<(), LinkError> = decant.db.atomically(mut db, lift_db, |mut d| {
+        try {
+            decant.db.delete_links(mut d, keg.id) catch { e => { fail db_err(e) } }
+            decant.db.add_links(mut d, keg.id, kept.clone()) catch { e => { fail db_err(e) } }
+            decant.db.set_state(mut d, keg.id, decant.core.KegState.Unlinked) catch { e => { fail db_err(e) } }
+            .Ok(())
+        } catch { e => .Err(e) }
+    })
+    match done { .Ok(_) => {}, .Err(e) => { fail e } }
+    remove_rows(prefix, stale)?
+}
+
 /// What to do with one alias under `opt/`.
 @derive(Eq, Show, Copy)
 enum AliasAction { Create, Adopt, TakeOver }
