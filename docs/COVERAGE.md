@@ -1,6 +1,6 @@
 # Coverage: 247 real formulae in one prefix
 
-What happens when decant installs formulae nobody picked to suit it. Run twice on 2026-12-29 with `.github/batch.sh`, in a bare container (only `ca-certificates` added), as a normal user, with the prefix on disk (`/opt/decant` mounted from the host): first `ubuntu:24.04` (a machine as new as the bottles), then `ubuntu:22.04` (glibc 2.35: decant adds Homebrew's glibc and gcc, ADR-0015). x86_64 Linux only. The sections below are the 24.04 run unless they say 22.04.
+What happens when decant installs formulae nobody picked to suit it. Run twice on 2026-12-29 with `.github/batch.sh`, in a bare container (only `ca-certificates` added), as a normal user, with the prefix on disk (`/opt/decant` mounted from the host): first `ubuntu:24.04` (a machine as new as the bottles), then `ubuntu:22.04` (glibc 2.35: decant adds Homebrew's glibc and gcc, ADR-0015). The sections below are that x86_64 Linux run (24.04 unless they say 22.04); the arm64 Linux and macOS runs are in [the last section](#arm64-linux-and-macos).
 
 ## Method
 
@@ -8,7 +8,7 @@ What happens when decant installs formulae nobody picked to suit it. Run twice o
 - **One prefix.** They go in one after the other into the same prefix, so shared dependencies are reused and a conflict between two formulae shows up. 598 kegs and 39 GB at the end (every bottle is kept unpacked in the store and again, relocated, in the Cellar).
 - **Why a bare container.** A machine that has the libraries hides a bottle that lacks them: on the dev box the system `libssl.so.4` let `curl` start after the one in the prefix was deleted. In the container the same deletion is reported as `LOADFAIL` and `MISSING` (checked before the run).
 - **What is looked at after the installs** (no network, the prefix read-only, a scratch working directory): up to six programs of each keg are started with `--version`, `-V` or `--help` (a loader error in the output, or a crash signal, is a finding); every ELF file of the keg, up to 400, goes through `ldd` (any `not found` is a finding).
-- **Not covered:** aarch64, macOS, a prefix longer than 16 bytes. A program that answers none of the three flags is not judged (31 formulae); only its libraries are.
+- **Not covered by the x86_64 run:** aarch64, macOS (see the last section), a prefix longer than 16 bytes. A program that answers none of the three flags is not judged (31 formulae); only its libraries are.
 
 ## Result
 
@@ -92,3 +92,26 @@ cd app/cli && blood build -o /tmp/decant-bin/decant
 # on 22.04 build decant in a 22.04 container (the binary of a newer host needs GLIBC_2.38) and set
 # BATCH_LDD="/opt/decant/lib/ld.so --list" for the check
 ```
+
+## arm64 Linux and macOS
+
+`.github/batch.sh` runs in CI as the jobs `batch (arm64 Linux)` (`ubuntu-24.04-arm`) and `batch (macOS arm64)` (`macos-15`), selected only by the `[batch]` commit tag. Both install the pinned list `.github/batch-formulae.txt` (247 names: the most installed formulae plus a random draw, each with a bottle for that platform when the list was made) one after the other into one prefix, then start up to six programs of each keg and check its libraries (`ldd` on Linux, the load commands of every Mach-O file on macOS). The toolchain is Blood 0.0.28. The script counts a formula installed, skipped (`no bottle for this host`, not a failure) or failed, separately.
+
+Observed on 2026-12-30, commit `ci/batch-arm-mac` rebased on `main` at `96c86c8`, CI run [52798752211](https://github.com/Sergiom16sb/decant/actions/runs/52798752211) (the macOS job got its runner on the second rerun of the cancelled job):
+
+| Platform | Installed | Skipped (no bottle) | Failed | Programs that crash | Libraries missing |
+|---|---|---|---|---|---|
+| arm64 Linux | 244 | 0 | 3 | 1 | 0 |
+| macOS arm64 (`macos-15`) | 244 | 1 | 2 | 1 | 1 |
+
+What the numbers hold:
+
+- **`idutils`, both platforms:** it links `bin/gid` and `share/man/man1/gid.1`, which `coreutils` (installed before it) already links. decant refuses to overwrite what it did not create and changes nothing; Homebrew refuses the link too. Same class as `btrfs-progs` and `krb5` above. Not a decant fault.
+- **`mysql-client@8.4`, both platforms:** it links the same programs as `mysql` (`bin/comp_err`, `bin/my_print_defaults`, ...), installed earlier in the same prefix. Same class.
+- **`mysql`, arm64 Linux only:** the keg installs, `init_data_dir` fails because `mysqld` cannot open `/var/log/mysql/error.log` ([#47](https://github.com/Sergiom16sb/decant/issues/47); it installed on macOS in this run).
+- **`musepack`, arm64 Linux:** `mpcenc --version` dies with SIGSEGV ([#39](https://github.com/Sergiom16sb/decant/issues/39)).
+- **`powershell`, macOS:** `pwsh --version` ends with SIGABRT ([#50](https://github.com/Sergiom16sb/decant/issues/50)).
+- **`redis`, macOS:** `lib/redis/modules/rejson.so` names `librejson.dylib` in the same directory; the file is not in the keg. It is not in Homebrew's bottle either (the archive of `redis 8.12.2` for `arm64_sequoia` holds `redisbloom.so`, `redisearch.so`, `redistimeseries.so` and `rejson.so` only), so this is the bottle, not decant. Not filed.
+- **`atop`, macOS:** no bottle for `arm64_sequoia`: skipped, as Homebrew would not install it either.
+
+Found and fixed through the first runs of the batch (earlier runs, 2026-12-30): `python@3.11` failed on macOS in `bootstrap_cpython` because `Fs.stat` does not follow links and the runner's `/tmp` is one ([#48](https://github.com/Sergiom16sb/decant/issues/48), fixed by PR #49; installs in the run above); `git` and `powershell` were reported as crashes by the script itself (exit code 129 is git's usage error, fixed in the script).
