@@ -210,6 +210,9 @@ test "uninstall: a dependency is refused while its dependent is installed, then 
     }
 }
 
+/// `decant cleanup` with no flags and no names.
+fn everything() -> CleanupOpts { CleanupOpts { dry_run: false, prune_days: CLEANUP_MAX_AGE_DAYS, only: [] } }
+
 test "cleanup: store entries nothing refers to, work directories and unknown keg directories go; used entries stay" {
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
@@ -218,15 +221,15 @@ test "cleanup: store entries nothing refers to, work directories and unknown keg
         std.sys.Fs.make_dir_all("${PREFIX}/tmp/9999-1/tree")?
         std.sys.Fs.make_dir_all("${PREFIX}/Cellar/ghost/1.0/bin")?
         std.sys.Fs.make_dir_all("${PREFIX}/store/not-a-digest")?
-        let c = cleanup(PREFIX)?
-        assert c == Cleaned { store_entries: 1, keg_dirs: 1, tmp_dirs: 1 }
+        let c = cleanup(PREFIX, everything())?
+        assert c == Cleaned { old_kegs: [], skipped: [], store_entries: 1, keg_dirs: 1, tmp_dirs: 1, cache_files: 0 }
         assert kegs_line()? == "lib 1.0 linked dependency"
         assert store_entries()? == 2
         assert std.sys.Fs.exists("${PREFIX}/store/not-a-digest")?
         assert !std.sys.Fs.exists("${PREFIX}/Cellar/ghost")?
         assert read("bin/lib")? == "LIB1"
-        let again = cleanup(PREFIX)?
-        assert again == Cleaned { store_entries: 0, keg_dirs: 0, tmp_dirs: 0 }
+        let again = cleanup(PREFIX, everything())?
+        assert again == Cleaned { old_kegs: [], skipped: [], store_entries: 0, keg_dirs: 0, tmp_dirs: 0, cache_files: 0 }
     }
 }
 

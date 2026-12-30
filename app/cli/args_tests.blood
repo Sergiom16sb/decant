@@ -11,7 +11,7 @@ test "args: each command and its flags" {
     assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.List, verify_index: false })
     assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false }, verify_index: false })
     assert parsed(["doctor", "--deps", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: true }, verify_index: false })
-    assert parsed(["cleanup"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup, verify_index: false })
+    assert parsed(["cleanup"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup { dry_run: false, prune_days: 120, names: [], autoremove: true }, verify_index: false })
     assert parsed(["--version"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Version, verify_index: false })
     assert parsed(["help"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Help, verify_index: false })
 }
@@ -132,4 +132,15 @@ test "args: autoremove takes -n or --dry-run and no names, uninstall takes --no-
     assert parsed(["autoremove", "jq"]) == .Err(UsageError.TooManyNames { cmd: "autoremove" })
     assert parsed(["uninstall", "--no-autoremove", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: false, autoremove: false }, verify_index: false })
     assert parsed(["uninstall", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: false, autoremove: true }, verify_index: false })
+}
+
+test "args: cleanup takes -n or --dry-run, --prune=DAYS or --prune=all, and formula names" {
+    assert parsed(["cleanup", "-n"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup { dry_run: true, prune_days: 120, names: [], autoremove: true }, verify_index: false })
+    assert parsed(["cleanup", "--prune=30", "jq", "--dry-run"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup { dry_run: true, prune_days: 30, names: ["jq"], autoremove: false }, verify_index: false })
+    assert parsed(["cleanup", "--prune=all"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup { dry_run: false, prune_days: 0, names: [], autoremove: true }, verify_index: false })
+    assert parsed(["cleanup", "--prune=0"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup { dry_run: false, prune_days: 0, names: [], autoremove: true }, verify_index: false })
+    assert parsed(["cleanup", "--prune=soon"]) == .Err(UsageError.BadValue { flag: "--prune", value: "soon" })
+    assert parsed(["cleanup", "--prune=-3"]) == .Err(UsageError.BadValue { flag: "--prune", value: "-3" })
+    assert parsed(["cleanup", "--prune="]) == .Err(UsageError.BadValue { flag: "--prune", value: "" })
+    assert parsed(["cleanup", "--force"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }

@@ -1,0 +1,94 @@
+namespace decant.app
+
+// `cleanup` and the old versions it removes (docs/adr/0029).
+
+fn opts(dry_run: bool, days: i64, only: Vec<str>) -> CleanupOpts fails { decant.core.NameError } { CleanupOpts { dry_run, prune_days: days, only: roots(only)? } }
+
+/// `tool` 1.0 installed, then upgraded to 1.1: 1.0 is the old version, kept for `rollback` until `cleanup`.
+fn upgraded() -> ((Vec<(str, str)>, Vec<(str, Vec<u8>)>), (Vec<(str, str)>, Vec<(str, Vec<u8>)>)) fails { tar.Error } { (shop()?, newer()?) }
+
+test "cleanup: the old version of a formula goes with its store entry, the linked one stays, and rollback has nothing to go back to" {
+    let both = upgraded()?
+    let w = both.0
+    let n = both.1
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct, tool 1.1 linked direct"
+        let stores = store_entries()?
+        let c = cleanup(PREFIX, opts(false, 120, [])?)?
+        assert c.old_kegs == ["tool 1.0"] && c.skipped.len() == 0
+        assert c.store_entries == 1
+        assert store_entries()? == stores - 1
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.1 linked direct"
+        assert !exists("Cellar/tool/1.0")? && exists("Cellar/tool/1.1")?
+        assert read("bin/tool")? == "TOOL11"
+        let tool = roots(["tool"])?[0].clone()
+        let none: Result<str, UseError> = try { .Ok(rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, tool)?) } catch { e => .Err(e) }
+        assert match none { .Err(UseError.NoPrevious { .. }) => true, _ => false }
+        assert cleanup(PREFIX, opts(false, 120, [])?)?.old_kegs.len() == 0
+    }
+}
+
+test "cleanup: a dry run says what would go and changes nothing" {
+    let both = upgraded()?
+    let w = both.0
+    let n = both.1
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        std.sys.Fs.make_dir_all("${PREFIX}/tmp/9999-1/tree")?
+        let before = kegs_line()?
+        let stores = store_entries()?
+        let c = cleanup(PREFIX, opts(true, 120, [])?)?
+        assert c.old_kegs == ["tool 1.0"] && c.store_entries == 1 && c.tmp_dirs == 1
+        assert kegs_line()? == before && store_entries()? == stores
+        assert exists("Cellar/tool/1.0")? && exists("tmp/9999-1/tree")?
+    }
+}
+
+test "cleanup: an old version that is linked is left and named, after a rollback the newer one is the one that is kept" {
+    let both = upgraded()?
+    let w = both.0
+    let n = both.1
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        provide { FakeRegistry([], []) } { let _ = rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?[0].clone())? }
+        let c = cleanup(PREFIX, opts(false, 120, [])?)?
+        assert c.old_kegs.len() == 0 && c.skipped == ["tool 1.0"]
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct, tool 1.1 unlinked direct"
+        assert read("bin/tool")? == "TOOL1"
+    }
+}
+
+test "cleanup: with names only the old versions of those formulae go, and nothing else is swept" {
+    let both = upgraded()?
+    let w = both.0
+    let n = both.1
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        std.sys.Fs.make_dir_all("${PREFIX}/tmp/9999-1/tree")?
+        assert cleanup(PREFIX, opts(false, 120, ["lib"])?)?.old_kegs.len() == 0
+        let c = cleanup(PREFIX, opts(false, 120, ["tool"])?)?
+        assert c.old_kegs == ["tool 1.0"] && c.tmp_dirs == 0
+        assert exists("tmp/9999-1/tree")?
+    }
+}
+
+test "cleanup: the cache goes by age, everything for 0 days, nothing for the default of a file that was just written, and a dry run counts" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("${PREFIX}/cache/formula")?
+        std.sys.Fs.make_dir_all("${PREFIX}/cache/api")?
+        std.sys.Fs.write("${PREFIX}/cache/formula/a.json", std.bytes.of_str("x"))?
+        std.sys.Fs.write("${PREFIX}/cache/api/formula.jws.json", std.bytes.of_str("y"))?
+        let db = open_db()?
+        decant.db.State.close(move db)
+        assert cleanup(PREFIX, opts(false, 120, [])?)?.cache_files == 0
+        assert cleanup(PREFIX, opts(true, 0, [])?)?.cache_files == 2
+        assert exists("cache/formula/a.json")?
+        assert cleanup(PREFIX, opts(false, 0, [])?)?.cache_files == 2
+        assert !exists("cache/formula/a.json")? && !exists("cache/api/formula.jws.json")?
+    }
+}

@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
+//        | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | unlink NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -26,6 +26,7 @@ priv fn usage_text(e: UsageError) -> str {
         .UnknownCommand { word } => "unknown command ${decant.core.printable(word)}",
         .UnknownFlag { flag } => "unknown option ${decant.core.printable(flag)}",
         .MissingValue { flag } => "${flag} needs a value",
+        .BadValue { flag, value } => "${flag} takes a number of days or `all`, not ${decant.core.printable(value)}",
         .MissingName { cmd } => "${cmd} needs at least one formula name",
         .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
         .Conflict { a, b } => "${a} and ${b} cannot be given together",
@@ -184,9 +185,19 @@ priv fn do_doctor(prefix: str, host: decant.core.Host, fix: bool, deps: bool) ->
     if clean || (fix && r.1.left.len() == 0) { 0 } else { 1 }
 }
 
-priv fn do_cleanup(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    let c = try { decant.app.cleanup(prefix)? } catch { e => { return code_of(e) } }
-    out("removed ${c.store_entries} store entries, ${c.keg_dirs} keg directories, ${c.tmp_dirs} work directories")
+priv fn do_cleanup(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, prune_days: i64, autoremove: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let only = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let verb = if dry_run { "would remove" } else { "removed" }
+    // autoremove first: what it removes frees store entries that the sweep then takes (a dry run cannot count them, nothing has been removed)
+    if autoremove {
+        let more = try { decant.app.autoremove_formulae(prefix, host, dry_run)? } catch { e => { return code_of(e) } }
+        for g in more { out("${if dry_run { "would autoremove" } else { "autoremoved" }} ${g}") }
+    }
+    let c = try { decant.app.cleanup(prefix, decant.app.CleanupOpts { dry_run, prune_days, only })? } catch { e => { return code_of(e) } }
+    for k in c.old_kegs { out("${verb} ${k}") }
+    for k in c.skipped { err("${k} is an old version and is linked: it stays") }
+    out("${verb} ${c.old_kegs.len()} old versions, ${c.store_entries} store entries, ${c.keg_dirs} keg directories, ${c.tmp_dirs} work directories, ${c.cache_files} cache files")
     0
 }
 
@@ -279,6 +290,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     // `DECANT_NO_AUTOREMOVE` is Homebrew's `HOMEBREW_NO_AUTOREMOVE`: uninstall does not autoremove (the `autoremove` command still does)
     let cmd = match p.cmd.clone() {
         .Uninstall { names, force, autoremove } => Cmd.Uninstall { names, force, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none() },
+        .Cleanup { dry_run, prune_days, names, autoremove } => Cmd.Cleanup { dry_run, prune_days, names, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none() },
         c => c,
     }
     .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index })
@@ -357,7 +369,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.
         .Link { names, force } => do_link(root, host.built_for, names, force),
         .List => do_list(root),
         .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
-        .Cleanup => do_cleanup(root),
+        .Cleanup { dry_run, prune_days, names, autoremove } => do_cleanup(root, host, names, dry_run, prune_days, autoremove),
         .Info { names } => do_info(root, host, names),
         .Leaves { filter } => do_leaves(root, filter),
         .Outdated { names, show } => do_outdated(root, names, show),

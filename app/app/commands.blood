@@ -287,7 +287,7 @@ fn stop_if_asked(done: Vec<str>, left: u64) needs { decant.core.Interrupt } fail
 }
 
 fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts, asked_as: decant.core.Reason) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    sweep_tmp(prefix)?
+    sweep_tmp(prefix, false)?
     let installed = names_installed(mut db)?
     if asked_as == decant.core.Reason.Direct { mark_asked(mut db, names)? }
     let t0 = std.sys.Clock.now()
@@ -485,7 +485,7 @@ pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.co
 }
 
 fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    sweep_tmp(prefix)?
+    sweep_tmp(prefix, false)?
     let all = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
     let names: Vec<decant.core.ValidName> = []
     for k in all {
@@ -665,44 +665,91 @@ fn host_check_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, f
 }
 
 /// Every directory under `<prefix>/tmp`. Called with the lock held, so none of them is in use.
-fn sweep_tmp(prefix: str) -> u64 needs { std.sys.Fs } fails { UseError } {
+fn sweep_tmp(prefix: str, dry_run: bool) -> u64 needs { std.sys.Fs } fails { UseError } {
     let dir = "${prefix}/tmp"
     let n: u64 = 0
     try {
         if !std.sys.Fs.exists(dir)? { return 0 }
-        for e in std.sys.Fs.list(dir)? { std.sys.Fs.remove_tree("${dir}/${e.name}")?; n = n + 1 }
+        for e in std.sys.Fs.list(dir)? { if !dry_run { std.sys.Fs.remove_tree("${dir}/${e.name}")? }; n = n + 1 }
     } catch { e => { fail uio(e) } }
     n
 }
 
-@derive(Eq, Show, Copy)
+/// What `cleanup` removed, or with `dry_run` would remove.
+@derive(Eq, Show)
 pub struct Cleaned {
+    /// `name version` of each old keg removed: not the newest of its formula, and not linked.
+    old_kegs: Vec<str>,
+    /// `name version` of each old keg left because it is linked (a `rollback` leaves the older one linked).
+    skipped: Vec<str>,
     /// Store entries no keg row refers to.
     store_entries: u64,
     /// Keg directories no row names.
     keg_dirs: u64,
     /// Leftover work directories.
     tmp_dirs: u64,
+    /// Files of `<prefix>/cache` (formula records, the formula index) not touched for `prune_days`.
+    cache_files: u64,
 }
 
-/// Delete what nothing refers to: store entries without a keg row, keg directories without a row,
-/// and leftover work directories. The only command that deletes from the store.
-pub fn cleanup(prefix: str) -> Cleaned needs { std.sys.Fs } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(cleanup_in(mut db, prefix)?) } catch { e => .Err(e) })?
+/// What `cleanup` is asked: only say what it would do, how old a cache file has to be to go (`--prune=DAYS`; 0 is all of them), and the formulae whose old versions
+/// to remove (none means every formula, and the sweeps of the store, the work directories and the cache too).
+pub struct CleanupOpts { dry_run: bool, prune_days: i64, only: Vec<decant.core.ValidName> }
+
+/// Homebrew's default: a download older than this goes (`HOMEBREW_CLEANUP_MAX_AGE_DAYS`, `cleanup.rb`).
+pub const CLEANUP_MAX_AGE_DAYS: i64 = 120
+
+/// Homebrew's `brew cleanup` (docs/adr/0029): the old versions of every formula (`Formula#eligible_kegs_for_cleanup`: all but the newest, never one that is linked),
+/// then what nothing refers to: store entries without a keg row, keg directories without a row, leftover work directories, and cache files older than `prune_days`.
+/// The only command that deletes from the store. With `dry_run` nothing is changed and the report says what would be.
+pub fn cleanup(prefix: str, opts: CleanupOpts) -> Cleaned needs { std.sys.Fs, std.sys.Clock } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(cleanup_in(mut db, prefix, opts.clone())?) } catch { e => .Err(e) })?
 }
 
-fn cleanup_in(mut db: decant.db.State, prefix: str) -> Cleaned needs { std.sys.Fs } fails { UseError } {
+/// The kegs `cleanup` may remove: of each formula with more than one keg, all but the newest by `[scheme, version]`, and of those the ones that are not linked (the others are `skipped`).
+fn old_kegs(kegs: Vec<decant.core.Keg>, only: Vec<decant.core.ValidName>, mut skipped: Vec<str>) -> Vec<decant.core.Keg> {
+    let out: Vec<decant.core.Keg> = []
+    let seen: Set<str> = Set.new()
+    for k in kegs {
+        if seen.contains(k.name.token()) { continue }
+        seen.insert(k.name.token())
+        if only.len() > 0 && !contains_name(only, k.name) { continue }
+        let mine: Vec<decant.core.Keg> = []
+        for x in kegs { if x.name == k.name { mine.push(x.clone()) } }
+        if mine.len() < 2 { continue }
+        let newest = newest_of(mine)
+        for x in kegs {
+            if x.name != k.name || x.id == newest.id { continue }
+            if x.state == decant.core.KegState.Linked { skipped.push("${x.name.token()} ${x.version.raw()}") } else { out.push(x.clone()) }
+        }
+    }
+    out
+}
+
+fn cleanup_in(mut db: decant.db.State, prefix: str, opts: CleanupOpts) -> Cleaned needs { std.sys.Fs, std.sys.Clock } fails { UseError } {
     let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let skipped: Vec<str> = []
+    let old = old_kegs(kegs, opts.only, mut skipped)
+    let gone: Vec<str> = []
+    let dropped: Set<i64> = Set.new()
+    for k in old {
+        gone.push("${k.name.token()} ${k.version.raw()}")
+        dropped.insert(k.id)
+        // another version of the formula stays, so what depends on the formula is not affected: the dependents check is for removing the last one
+        if !opts.dry_run { uninstall_keg(mut db, prefix, k, true) catch { e => { fail UseError.Install { name: k.name.token(), why: e } } } }
+    }
     let used: Set<str> = Set.new()
-    for k in kegs { used.insert(k.store.hex()) }
-    let tmp = sweep_tmp(prefix)?
-    let entries = sweep_store(prefix, used)?
+    for k in kegs { if !dropped.contains(k.id) { used.insert(k.store.hex()) } }
+    let entries = sweep_store(prefix, used, opts.dry_run)?
+    if opts.only.len() > 0 { return Cleaned { old_kegs: gone, skipped, store_entries: entries, keg_dirs: 0, tmp_dirs: 0, cache_files: 0 } }
+    let tmp = sweep_tmp(prefix, opts.dry_run)?
     let found = diagnose(mut db, prefix) catch { e => { fail UseError.Doctor { why: e } } }
-    Cleaned { store_entries: entries, keg_dirs: sweep_keg_dirs(prefix, found)?, tmp_dirs: tmp }
+    let cache = prune_cache(prefix, opts.prune_days, opts.dry_run)?
+    Cleaned { old_kegs: gone, skipped, store_entries: entries, keg_dirs: sweep_keg_dirs(prefix, found, opts.dry_run)?, tmp_dirs: tmp, cache_files: cache }
 }
 
 /// Remove the `store/<digest>` directories no keg uses. Names that are not digests are not ours.
-fn sweep_store(prefix: str, used: Set<str>) -> u64 needs { std.sys.Fs } fails { UseError } {
+fn sweep_store(prefix: str, used: Set<str>, dry_run: bool) -> u64 needs { std.sys.Fs } fails { UseError } {
     let root = "${prefix}/store"
     let n: u64 = 0
     try {
@@ -710,7 +757,31 @@ fn sweep_store(prefix: str, used: Set<str>) -> u64 needs { std.sys.Fs } fails { 
         for e in std.sys.Fs.list(root)? {
             let is_digest = match decant.core.Digest64.parse(e.name) { .Ok(_) => true, .Err(_) => false }
             if is_digest && !used.contains(e.name.clone()) {
-                std.sys.Fs.remove_tree("${root}/${e.name}")?
+                if !dry_run { std.sys.Fs.remove_tree("${root}/${e.name}")? }
+                n = n + 1
+            }
+        }
+    } catch { e => { fail uio(e) } }
+    n
+}
+
+/// Files under `<prefix>/cache` whose last change is older than `days` days (all of them for 0), removed unless `dry_run`.
+fn prune_cache(prefix: str, days: i64, dry_run: bool) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { UseError } {
+    let root = "${prefix}/cache"
+    let n: u64 = 0
+    let cut = std.sys.Clock.wall().ns - days * 86_400_000_000_000
+    try {
+        if !std.sys.Fs.exists(root)? { return 0 }
+        let todo: Vec<str> = [root.clone()]
+        loop {
+            if todo.len() == 0 { break }
+            let dir = todo[todo.len() - 1].clone()
+            todo.truncate(todo.len() - 1)
+            for e in std.sys.Fs.list(dir)? {
+                let path = "${dir}/${e.name}"
+                if e.kind == std.sys.FileKind.Dir { todo.push(path.clone()); continue }
+                if days > 0 && std.sys.Fs.lstat(path)?.modified.ns > cut { continue }
+                if !dry_run { std.sys.Fs.remove(path)? }
                 n = n + 1
             }
         }
@@ -719,17 +790,19 @@ fn sweep_store(prefix: str, used: Set<str>) -> u64 needs { std.sys.Fs } fails { 
 }
 
 /// Remove the keg directories `doctor` found with no row, and the formula directory they leave empty.
-fn sweep_keg_dirs(prefix: str, found: Vec<Finding>) -> u64 needs { std.sys.Fs } fails { UseError } {
+fn sweep_keg_dirs(prefix: str, found: Vec<Finding>, dry_run: bool) -> u64 needs { std.sys.Fs } fails { UseError } {
     let n: u64 = 0
     for f in found {
         match f {
             Finding.KegDirUnknown { path } => {
                 let full = "${prefix}/${path}"
                 let up = decant.store.parent_of(full)
-                try {
-                    std.sys.Fs.remove_tree(full)?
-                    if std.sys.Fs.exists(up)? && std.sys.Fs.list(up)?.len() == 0 { std.sys.Fs.remove_tree(up)? }
-                } catch { e => { fail uio(e) } }
+                if !dry_run {
+                    try {
+                        std.sys.Fs.remove_tree(full)?
+                        if std.sys.Fs.exists(up)? && std.sys.Fs.list(up)?.len() == 0 { std.sys.Fs.remove_tree(up)? }
+                    } catch { e => { fail uio(e) } }
+                }
                 n = n + 1
             },
             _ => {},

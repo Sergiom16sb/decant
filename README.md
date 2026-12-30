@@ -54,7 +54,7 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | `list` | the installed kegs |
 | `postinstall NAME...` | run the post-install steps again |
 | `doctor [--fix] [--deps]` | compare the disk with the state database and with what the machine needs; `--deps` asks the formula API whether each keg has the dependencies its formula lists |
-| `cleanup` | remove the store entries that no keg refers to, and temporary leftovers |
+| `cleanup [-n] [--prune=DAYS] [NAME...]` | remove the old versions of every formula (never a linked one: `rollback` ends for them), what nothing refers to (store entries, keg directories, work directories), cache files older than 120 days, and autoremove ([ADR-0029](docs/adr/0029-cleanup.md)) |
 | `info NAME...` | what the formula API says (version, description, homepage, aliases, license, keg-only, dependencies) and what the ledger says (installed on request or as a dependency, the kegs and which one is linked), in the shape of `brew info` without its sizes, caveats and options; needs the network |
 | `leaves [-r\|-p]` | the installed formulae no other installed formula depends on, one per line, sorted, as `brew leaves` (`--installed-on-request`, `--installed-as-dependency`); reads the ledger only, no network |
 | `outdated [-q\|-v\|--json] [NAME...]` | the installed formulae the formula API serves a newer version of, by the test `upgrade` uses: names (`-q`, and the default: Homebrew prints names when stdout is not a terminal), `name (installed) < latest` (`-v`), or Homebrew's `--json` document; needs the network |
