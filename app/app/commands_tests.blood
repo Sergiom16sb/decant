@@ -559,7 +559,7 @@ fn versioned_pub(name: str, version: str, deps: Vec<str>) -> Pub fails { tar.Err
 }
 
 fn versioned_world(v17: str) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
-    registry_of([versioned_pub("pg@17", v17, [])?, versioned_pub("pg@16", "1.0", [])?, versioned_pub("pg@15", "1.0", [])?, published("app", "1.0", ["pg@17"], "APP")?, published("pgbouncer", "1.0", [], "PGB")?])
+    registry_of([versioned_pub("pg@17", v17, [])?, versioned_pub("pg@16", "1.0", [])?, versioned_pub("pg@15", "1.0", [])?, published("pg@18", "1.0", [], "BIN-pg@18-1.0")?, published("pg@19", "1.0", [], "BIN-pg@19-1.0")?, published("app", "1.0", ["pg@17"], "APP")?, published("pgbouncer", "1.0", [], "PGB")?])
 }
 
 test "install: a versioned keg-only formula that was asked for, alone in its family, is linked as Homebrew does" {
@@ -620,5 +620,70 @@ test "upgrade: a versioned keg that was linked stays linked, one that was kept k
             assert read("bin/pg@17")? == "BIN-pg@17-1.1"
             assert !exists("bin/pg@16")?
         }
+    }
+}
+
+test "install: a family member that is not keg-only unlinks the one that was linked by the versioned rule, and keeps it in opt" {
+    let w = versioned_world("1.0")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["pg@17"])?
+        assert exists("bin/pg@17")?
+        let r = try_install(["pg@18"])?
+        assert match r { .Ok(rep) => rep.keg_only.len() == 0 && rep.post.notes == ["pg@17 is unlinked because pg@18 is linked (1 links removed): it stays in opt/pg@17, as in Homebrew"], .Err(_) => false }
+        assert list_kegs(PREFIX)? == ["pg@17 1.0 linked direct keg-only", "pg@18 1.0 linked direct"]
+        assert !exists("bin/pg@17")?
+        assert read("bin/pg@18")? == "BIN-pg@18-1.0"
+        assert target_of("opt/pg@17")? == "../Cellar/pg@17/1.0"
+        assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
+        // once it is an ordinary keg-only keg it is not touched again, and uninstalling pg@18 does not link it back
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["pg@18"])?, false)?
+        assert !exists("bin/pg@17")?
+        let later = try_install(["pg@19"])?
+        assert match later { .Ok(rep) => rep.post.notes.len() == 0, .Err(_) => false }
+    }
+}
+
+test "install: the formula that is already linked wins in the other order, and a member that was linked normally is left alone" {
+    let w = versioned_world("1.0")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["pg@18"])?
+        let _ = try_install(["pg@17"])?
+        assert list_kegs(PREFIX)? == ["pg@17 1.0 linked direct keg-only", "pg@18 1.0 linked direct"]
+        // pg@19 is not keg-only and pg@18 was not linked by the versioned rule: both stay linked
+        let _ = try_install(["pg@19"])?
+        assert list_kegs(PREFIX)? == ["pg@17 1.0 linked direct keg-only", "pg@18 1.0 linked direct", "pg@19 1.0 linked direct"]
+        assert exists("bin/pg@18")? && exists("bin/pg@19")?
+    }
+}
+
+test "install: the versioned rule's mark survives an upgrade, so the new keg is unlinked too when a member comes in" {
+    let w = versioned_world("1.0")?
+    let n = registry_of([versioned_pub("pg@17", "1.1", [])?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["pg@17"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        assert read("bin/pg@17")? == "BIN-pg@17-1.1"
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["pg@18"])? }
+        assert !exists("bin/pg@17")?
+        assert list_kegs(PREFIX)? == ["pg@17 1.0 unlinked direct", "pg@17 1.1 linked direct keg-only", "pg@18 1.0 linked direct"]
+    }
+}
+
+test "install: two members of a family named in one command end with the one that is not keg-only linked" {
+    let w = versioned_world("1.0")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["pg@17", "pg@18"])?
+        assert match r { .Ok(rep) => rep.keg_only.len() == 0, .Err(_) => false }
+        assert list_kegs(PREFIX)? == ["pg@17 1.0 linked direct keg-only", "pg@18 1.0 linked direct"]
+    }
+}
+
+test "install: a formula that is not keg-only leaves a linked versioned formula of another family alone" {
+    let w = versioned_world("1.0")?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["pg@17"])?
+        let _ = try_install(["pgbouncer"])?
+        assert list_kegs(PREFIX)? == ["pg@17 1.0 linked direct", "pgbouncer 1.0 linked direct"]
+        assert exists("bin/pg@17")?
     }
 }
