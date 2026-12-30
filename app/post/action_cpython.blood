@@ -37,7 +37,7 @@ fn only_match(pattern: str) -> str needs { std.sys.Fs } fails { PostError } {
 }
 
 /// Run one of the formula's programs, its output shown; a failure stops the steps.
-fn run_shown(c: Ctx, name: str, program: str, args: Vec<str>, cwd: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+fn run_shown(c: Ctx, name: str, program: str, args: Vec<str>, cwd: str, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let ran = run_in_prefix(c, program, args, cwd, [], .None)?
     for l in ran.shown(name, Echo.Both) { notes.push(l.clone()) }
     if !ran.ok { fail ran.failure("${decant.core.printable(program)}") }
@@ -51,7 +51,7 @@ pub fn make_cpython_venv_activation_scripts_writable(c: Ctx, lib_cellar: str) ne
     }
 }
 
-pub fn bootstrap_cpython(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn bootstrap_cpython(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let vmm = c.env.version_major_minor()
     if vmm == "" { fail failed("CPython bootstrap requires a version") }
     let prefix = c.env.prefix.clone()

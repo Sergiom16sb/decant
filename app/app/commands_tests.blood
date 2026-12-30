@@ -520,9 +520,10 @@ test "install: what a bottle keeps in etc and var is copied into the prefix; a c
     }
 }
 
-fn run_post(names: Vec<str>) -> Result<PostLines, UseError> needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs } fails { decant.core.NameError } {
+fn run_post(names: Vec<str>) -> Result<PostLines, UseError> needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs } fails { decant.core.NameError, decant.core.PrefixError } {
     let r = roots(names)?
-    try { .Ok(postinstall_formulae(PREFIX, r)?) } catch { e => .Err(e) }
+    let h = host()?
+    try { .Ok(postinstall_formulae(PREFIX, h, r)?) } catch { e => .Err(e) }
 }
 
 test "postinstall: the steps of the installed version run again, a formula that is not installed is refused, and so is a version the API no longer serves" {

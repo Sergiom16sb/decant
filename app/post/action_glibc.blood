@@ -32,7 +32,7 @@ pub fn wanted_locales(passthrough: Vec<(str, str)>, legacy: bool) -> Vec<str> {
     out
 }
 
-pub fn configure_glibc_runtime(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn configure_glibc_runtime(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let keg = c.env.keg()
     mkdir_p(c, "${keg}/lib/locale")?
     let legacy = c.env.name != "glibc"

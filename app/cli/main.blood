@@ -96,9 +96,9 @@ priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: boo
     report_post(got.1)
 }
 
-priv fn do_postinstall(prefix: str, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry, decant.core.PostRunner } {
+priv fn do_postinstall(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry, decant.core.PostRunner } {
     let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
-    let got = try { decant.app.postinstall_formulae(prefix, names)? } catch { e => { return code_of(e) } }
+    let got = try { decant.app.postinstall_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
     if got.done.len() == 0 && got.failed.len() == 0 { out("nothing to run") }
     report_post(got)
 }
@@ -150,20 +150,19 @@ priv fn do_leaves(prefix: str, filter: decant.app.LeafFilter) -> u8 needs { std.
 
 /// What a command needs that comes from the machine: the prefix and the host. Looked up on the main thread
 /// (`std.sys.Env` cannot be reached from a worker task).
-priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: PostInfo, force_libc: bool, force_compiler: bool, verify_index: bool }
-
-/// What the post-install runner needs from the machine, read on the main thread: who the user is, the environment variables a
-/// program may inherit, the CPU name Homebrew uses, and the macOS release.
-priv struct PostInfo { user: str, passthrough: Vec<(str, str)>, arch: str, macos: bool, macos_version: str }
+priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: decant.core.PostConfig, force_libc: bool, force_compiler: bool, verify_index: bool }
 
 /// The names of the user's environment that steps may pass on to a program (docs/SECURITY.md S10); nothing else is read.
 priv fn inherited() -> Vec<str> { ["LANG", "HOMEBREW_LANG", "TERM", "TZ", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION"] }
 
-priv fn post_info(arch: std.os.CpuArch, macos_version: str) -> PostInfo needs { std.sys.Env } {
+/// What the post-install runner needs from the machine, read on the main thread: who the user is, the environment variables a
+/// program may inherit, the CPU name Homebrew uses, the macOS release, and the two settings of the sandbox (`DECANT_SANDBOX`,
+/// `DECANT_POSTINSTALL_NETWORK`; docs/adr/0022), as text: `decant.post` says what is wrong with a value it does not know.
+priv fn post_info(arch: std.os.CpuArch, macos_version: str) -> decant.core.PostConfig needs { std.sys.Env } {
     let kept: Vec<(str, str)> = []
     for n in inherited() { match std.sys.Env.var(n) { .Some(v) => { kept.push((n.clone(), v)) }, .None => {} } }
     let user = std.sys.Env.var("USER") ?? (std.sys.Env.var("LOGNAME") ?? "nobody")
-    PostInfo { user, passthrough: kept, arch: match arch { std.os.CpuArch.X86_64 => "x86_64", std.os.CpuArch.Aarch64 => "arm64" }, macos: std.os.macos(), macos_version: macos_version.clone() }
+    decant.core.PostConfig { user, passthrough: kept, arch: match arch { std.os.CpuArch.X86_64 => "x86_64", std.os.CpuArch.Aarch64 => "arm64" }, macos: std.os.macos(), macos_version: macos_version.clone(), sandbox: std.sys.Env.var("DECANT_SANDBOX") ?? "", network: std.sys.Env.var("DECANT_POSTINSTALL_NETWORK") ?? "" }
 }
 
 /// The host on macOS: the release is read from the system version file, which every macOS has.
@@ -237,15 +236,15 @@ priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sy
     r.host.with_libc(needs)
 }
 
-priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
-    let host = libc_host(r)
+priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+    let host = libc_host(r).with_post(r.post.clone())
     if r.verify_index && reads_index(r.cmd) { return serve_signed(r, host) }
-    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive(r.post.user.clone(), r.post.passthrough.clone(), r.post.arch.clone(), r.post.macos, r.post.macos_version.clone()) } { dispatch(r.cmd, r.root, host) }
+    provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { dispatch(r.cmd, r.root, host) }
 }
 
 /// `--verify-index`: the formulae come from the signed index, and nothing else (ADR-0021). A signature that does not verify ends the
 /// command with a refusal (2); an index that cannot be fetched, with a failure (1). Neither falls back to the unsigned per-formula JSON.
-priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let opened = try { decant.app.open_index(r.root, CACHE_SECONDS, decant.sig.homebrew_keys())? } catch {
         e => {
             err(decant.app.render_index_error(e.clone()))
@@ -253,10 +252,10 @@ priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.
         }
     }
     match opened.note { .Some(n) => { err(n) }, .None => {} }
-    provide { decant.app.RegistrySigned(move opened.index), decant.post.PostLive(r.post.user.clone(), r.post.passthrough.clone(), r.post.arch.clone(), r.post.macos, r.post.macos_version.clone()) } { dispatch(r.cmd, r.root, host) }
+    provide { decant.app.RegistrySigned(move opened.index), decant.post.PostLive } { dispatch(r.cmd, r.root, host) }
 }
 
-priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.core.Registry, std.tasks.Tasks } {
+priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.post.Confined, decant.core.Registry, std.tasks.Tasks } {
     let r = match resolve(p) { .Ok(r) => r, .Err(code) => { return code } }
     if !polls(r.cmd) { return provide { decant.core.NoInterrupt } { serve(r) } }
     watched(r)
@@ -267,7 +266,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.
         .Install { names, dry_run, post } => do_install(root, host, names, dry_run, post),
         .Uninstall { names, force } => do_uninstall(root, host, names, force),
         .Upgrade { names, post } => do_upgrade(root, host, names, post),
-        .Postinstall { names } => do_postinstall(root, names),
+        .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
         .List => do_list(root),
         .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
@@ -288,7 +287,7 @@ priv fn polls(cmd: Cmd) -> bool {
 /// at its next safe point, the second ends the process (`watch`). The watcher is opened before the worker, so the
 /// threads the worker starts inherit the blocked signals and only this thread sees them. If the signals cannot
 /// be watched the command runs as before: Ctrl-C ends it at once.
-priv fn watched(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, std.tasks.Tasks } {
+priv fn watched(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, std.tasks.Tasks } {
     provide { std.sys.Signals.Live } {
         let w = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Usr1]) catch { std.sys.IoError { .. } => { return provide { decant.core.NoInterrupt } { serve(r) } } }
         let done = std.tasks.CancelSource.new()
@@ -307,7 +306,7 @@ priv fn watched(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cl
 }
 
 /// The worker: the command, then the wake-up (`SIGUSR1` to ourselves) that ends the watcher's wait at once.
-priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let code = serve(r)
     done.cancel()
     let _ = std.sys.Process.kill(std.sys.Process.pid().to_u64(), std.sys.Signal.Usr1.number()) catch { std.os.Errno { .. } => { let _ = dbg("could not wake the signal watcher; it wakes by itself within half a second") } }
@@ -315,7 +314,7 @@ priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.St
 }
 
 pub fn main() -> u8 {
-    provide { http.Client.Host, decant.net.RegistryLive } {
+    provide { http.Client.Host, decant.net.RegistryLive, decant.post.Landlock, decant.post.ConfinedLive, std.sys.Threads.Live } {
         let args = std.os.args()
         match parse_args(args) {
             .Ok(p) => run(p),

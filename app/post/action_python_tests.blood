@@ -7,9 +7,9 @@ fn py_env(root: str, name: str, version: str, macos: bool) -> decant.core.StepEn
     decant.core.StepEnv { prefix: root.clone(), name: name.clone(), version: version.clone(), user: "tester", arch: "x86_64", macos: macos, macos_version: "", home: "${root}/tmp/post-tool/home", temp: "${root}/tmp/post-tool" }
 }
 
-fn py_ctx(root: str, name: str, version: str, macos: bool) -> Ctx needs { std.sys.Fs } fails { PostError } { context(py_env(root, name, version, macos), [("LANG", "C.UTF-8")])? }
+fn py_ctx(root: str, name: str, version: str, macos: bool) -> Ctx needs { std.sys.Fs, Confined } fails { PostError } { context(py_env(root, name, version, macos), [("LANG", "C.UTF-8")], host_sandbox())? }
 
-fn outcome(c: Ctx, pypy_abi: str) -> Result<Vec<str>, PostError> needs { std.sys.Fs, std.sys.Process } {
+fn outcome(c: Ctx, pypy_abi: str) -> Result<Vec<str>, PostError> needs { std.sys.Fs, Confined } {
     let notes: Vec<str> = []
     try {
         if pypy_abi == "" { bootstrap_cpython(c, c.env.name, mut notes)? } else { bootstrap_pypy(c, c.env.name, pypy_abi, mut notes)? }
@@ -55,7 +55,7 @@ fn cpython_prefix(root: str, name: str, version: str, vmm: str, macos: bool) -> 
 }
 
 test "action bootstrap_cpython: linux layout, ensurepip, wheels, links and writable venv scripts" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -92,7 +92,7 @@ test "action bootstrap_cpython: linux layout, ensurepip, wheels, links and writa
 }
 
 test "action bootstrap_cpython: macOS uses the framework layout" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -108,7 +108,7 @@ test "action bootstrap_cpython: macOS uses the framework layout" {
 }
 
 test "action bootstrap_cpython: version 3.9 gets distutils.cfg and the Homebrew prefix in _framework_compat.py" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -123,7 +123,7 @@ test "action bootstrap_cpython: version 3.9 gets distutils.cfg and the Homebrew 
 }
 
 test "action bootstrap_cpython: a wheel pattern that matches two paths stops the steps before pip install" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -138,7 +138,7 @@ test "action bootstrap_cpython: a wheel pattern that matches two paths stops the
 }
 
 test "action bootstrap_cpython: a python that fails stops the steps and the error names it" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -154,7 +154,7 @@ test "action bootstrap_cpython: a python that fails stops the steps and the erro
 }
 
 test "action bootstrap_cpython: a prefix directory that is a link out of the prefix is refused and nothing is written there" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = "${tmp.path()}/prefix"
@@ -201,7 +201,7 @@ fn pypy_prefix(root: str, name: str, version: str, abi: str) -> str needs { std.
 }
 
 test "action bootstrap_pypy: probes, directories, distutils.cfg, both archives installed from their directories, links" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -236,7 +236,7 @@ test "action bootstrap_pypy: probes, directories, distutils.cfg, both archives i
 }
 
 test "action bootstrap_pypy: a formula that is not pypy3 gets no pip_pypy3 link; 3.9 replaces a link in share with the pkgshare children and links libexec/bin" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -260,7 +260,7 @@ test "action bootstrap_pypy: a formula that is not pypy3 gets no pip_pypy3 link;
 }
 
 test "action bootstrap_pypy: a setup.py that fails stops the steps, names the program and leaves no unpacked directory" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -276,7 +276,7 @@ test "action bootstrap_pypy: a setup.py that fails stops the steps, names the pr
 }
 
 test "action bootstrap_pypy: a missing archive and an archive tar cannot read are errors" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = tmp.path()
@@ -294,7 +294,7 @@ test "action bootstrap_pypy: a missing archive and an archive tar cannot read ar
 }
 
 test "action bootstrap_pypy: a prefix directory that is a link out of the prefix is refused" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, Landlock, ConfinedLive } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "decant-post")?
         defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
         let root = "${tmp.path()}/prefix"

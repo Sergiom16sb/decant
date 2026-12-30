@@ -11,7 +11,11 @@ pub fn env_for(root: str) -> decant.core.StepEnv {
     decant.core.StepEnv { prefix: root.clone(), name: NAME, version: VERSION, user: "tester", arch: "x86_64", macos: false, macos_version: "", home: "${root}/tmp/post-tool/home", temp: "${root}/tmp/post-tool" }
 }
 
-pub fn ctx_for(root: str) -> Ctx needs { std.sys.Fs } fails { PostError } { context(env_for(root), [("LANG", "C.UTF-8"), ("SECRET_TOKEN", "hunter2")])? }
+/// How programs run on this machine: confined where it has Landlock, so every test that starts a program is also a test that the
+/// policy lets a real step do its job.
+pub fn host_sandbox() -> Sandbox needs { Confined } { decide(Mode.Auto, Confined.probe(), false).sandbox }
+
+pub fn ctx_for(root: str) -> Ctx needs { std.sys.Fs, Confined } fails { PostError } { context(env_for(root), [("LANG", "C.UTF-8"), ("SECRET_TOKEN", "hunter2")], host_sandbox())? }
 
 
 /// Make `rel` below the prefix a file with `text` (directories made), executable when `mode` says so.
@@ -32,7 +36,7 @@ pub fn steps_of(json: str) -> Vec<decant.core.PostStep> fails { decant.core.Step
 }
 
 /// Run the steps given as JSON; the failure, if any, comes back as a value.
-pub fn run_json(c: Ctx, json: str) -> Result<PostReport, PostFailure> needs { std.sys.Fs, std.sys.Process } fails { decant.core.StepError } {
+pub fn run_json(c: Ctx, json: str) -> Result<PostReport, PostFailure> needs { std.sys.Fs, Confined } fails { decant.core.StepError } {
     let steps = steps_of(json)?
     try { Result.Ok(run_steps(c, steps)?) } catch { e => Result.Err(e) }
 }

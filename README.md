@@ -6,7 +6,7 @@ A Homebrew-compatible **bottle client** written in [Blood](https://github.com/an
 > **decant is pre-1.0 and not for production.** Do not use it for installs that matter.
 >
 > - **TLS and crypto are unaudited.** decant is built on Blood 0.0.x, whose `pkg/tls` and `std.crypto` are documented upstream as pre-alpha and unaudited. The bottle's SHA-256 and the bottle itself travel over connections of the same kind, so a break in TLS lets an attacker change both. [docs/SECURITY.md](docs/SECURITY.md) has the threat model; [docs/PRODUCTION.md](docs/PRODUCTION.md) lists what stands in the way, with the upstream issues.
-> - **Bottles are third-party software.** decant installs what Homebrew publishes and runs the post-install steps of a formula **without a sandbox** ([ADR-0014](docs/adr/0014-post-install-steps.md)).
+> - **Bottles are third-party software.** decant installs what Homebrew publishes and runs the post-install steps of a formula, in a Landlock sandbox on a Linux kernel that has it and **without one** on macOS and on older kernels ([ADR-0014](docs/adr/0014-post-install-steps.md), [ADR-0022](docs/adr/0022-landlock-sandbox-for-post-install.md)).
 > - **It is not Homebrew** and is not affiliated with it. It is not meant to replace it.
 >
 > Use a throwaway prefix (`--prefix`) or a machine you can wipe.
@@ -64,6 +64,7 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 - **State in SQLite**, links recorded in a ledger, installs and version switches crash-safe, Ctrl-C ends an install between two steps ([INTERRUPTS](docs/INTERRUPTS.md)).
 - **Relocation without Ruby:** placeholders in text files, interpreter and RPATH in ELF, load commands and ad-hoc signatures in Mach-O, the build prefix written as machine code ([ADR-0009](docs/adr/0009-relocation.md), [ADR-0017](docs/adr/0017-placeholders-in-binary-files.md), [ADR-0018](docs/adr/0018-prefix-in-machine-code.md)).
 - **Post-install steps** that Homebrew publishes as data are run natively; a formula whose `post_install` is only Ruby is refused, not guessed ([docs/POST-INSTALL.md](docs/POST-INSTALL.md)).
+- **A Landlock sandbox for the programs those steps start**, on a Linux kernel that has it (ABI 2 or later): they write only in their keg, the link directories of the prefix and a private work directory, and have no network unless the step asks ([ADR-0022](docs/adr/0022-landlock-sandbox-for-post-install.md)). `DECANT_SANDBOX=auto` (default) warns and runs where the kernel cannot, `require` refuses, `off` is silent; `DECANT_POSTINSTALL_NETWORK=allow` opens the network for the run (Homebrew's default; decant denies it).
 
 ## Speed
 
@@ -75,7 +76,7 @@ On a 2-CPU Linux runner, cold installs took 166 ms (`tree`), 335 ms (`jq`), 3.9 
 
 Each item is a public issue:
 
-1. **A sandbox for post-install programs on Linux** (Landlock, as Homebrew does): [#13](https://github.com/Sergiom16sb/decant/issues/13). Today decant confines what a step writes and which program may start, not what the program does once started.
+1. **A sandbox for post-install programs on macOS** (Seatbelt): [#13](https://github.com/Sergiom16sb/decant/issues/13) keeps the macOS half open; on Linux the programs run in Landlock where the kernel has it.
 2. **Signed metadata and provenance:** the JWS of the formula index is checked by `--verify-index`, opt-in ([#14](https://github.com/Sergiom16sb/decant/issues/14), [ADR-0021](docs/adr/0021-signed-formula-index.md)): off by default, so by default the digest and the bottle still come over the same kind of connection. Bottle attestations [#15](https://github.com/Sergiom16sb/decant/issues/15) are not checked.
 3. **Commands and flags decant lacks:** read-only ones (`info`, `outdated`, `deps`, `uses`, `leaves`, `search`, `shellenv`) [#17](https://github.com/Sergiom16sb/decant/issues/17); `link`, `pin`, `reinstall`, `--force`, `--only-dependencies` and more [#18](https://github.com/Sergiom16sb/decant/issues/18); `vulns` against OSV.dev [#16](https://github.com/Sergiom16sb/decant/issues/16).
 4. **The full analysis of Homebrew** is done: [docs/PARITY.md](docs/PARITY.md) has 187 rows, each **have**, **will**, **won't** or **unknown**, with a source line in Homebrew ([#21](https://github.com/Sergiom16sb/decant/issues/21)). What it found beyond the items above: formula fields decant does not read and Homebrew refuses on ([#24](https://github.com/Sergiom16sb/decant/issues/24)), names that are aliases ([#25](https://github.com/Sergiom16sb/decant/issues/25)), caveats ([#26](https://github.com/Sergiom16sb/decant/issues/26)) and the default side effects of `uninstall`, `cleanup` and `upgrade` ([#27](https://github.com/Sergiom16sb/decant/issues/27)).

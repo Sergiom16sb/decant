@@ -19,16 +19,37 @@ pub struct PostOutcome {
 pub fn PostOutcome.ok(ran: u64, skipped: u64, notes: Vec<str>) -> PostOutcome { PostOutcome { ran, skipped, notes: notes.clone(), failure: .None } }
 pub fn PostOutcome.failed(why: str) -> PostOutcome { PostOutcome { ran: 0, skipped: 0, notes: [], failure: .Some(why.clone()) } }
 
+/// What the post-install runner needs to know about the machine and the user, read once by the composition root and carried
+/// by the `Host`. It is an argument of every operation, not the state of a layer, on purpose: the runner starts programs
+/// on threads of their own (docs/adr/0022), and Blood refuses to start one below an operation of a layer that has state.
+@derive(Eq, Show)
+pub struct PostConfig {
+    /// The user's name, checked later to be a plain word (`plain_user`).
+    user: str,
+    /// The variables of the user's environment that a program may inherit (`LANG`, `LC_*`, `TERM`, `TZ`); filtered again by the runner.
+    passthrough: Vec<(str, str)>,
+    /// `arm64` or `x86_64`, as `Hardware::CPU.arch` says.
+    arch: str,
+    macos: bool,
+    macos_version: str,
+    /// `DECANT_SANDBOX` and `DECANT_POSTINSTALL_NETWORK` as the user set them, empty when they did not (docs/adr/0022).
+    sandbox: str,
+    network: str,
+}
+
+/// A configuration for tests and for a host that never runs steps.
+pub fn PostConfig.unset() -> PostConfig { PostConfig { user: "nobody", passthrough: [], arch: "x86_64", macos: false, macos_version: "", sandbox: "", network: "" } }
+
 pub shareable service PostRunner {
     /// Run `steps` of the keg `name` `version` of `prefix`. The keg is installed and linked.
-    fn run(prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome;
+    fn run(cfg: PostConfig, prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome;
     /// What Homebrew does after every keg on Linux (`global_post_install`), apart from the loader link: make the programs of
     /// the prefix find the runtime of the `gcc` formula (docs/adr/0015). Nothing happens while `gcc` is not installed.
-    fn runtime(prefix: str) -> PostOutcome;
+    fn runtime(cfg: PostConfig, prefix: str) -> PostOutcome;
 }
 
 /// Runs nothing, and says so: for tests of the commands that are not about post-install, and for a host that cannot start programs.
 pub layer NoPostRunner: PostRunner {
-    fn run(prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome { PostOutcome.failed("post-install steps are not available here") }
-    fn runtime(prefix: str) -> PostOutcome { PostOutcome.ok(0, 0, []) }
+    fn run(cfg: PostConfig, prefix: str, name: str, version: str, steps: Vec<PostStep>) -> PostOutcome { PostOutcome.failed("post-install steps are not available here") }
+    fn runtime(cfg: PostConfig, prefix: str) -> PostOutcome { PostOutcome.ok(0, 0, []) }
 }

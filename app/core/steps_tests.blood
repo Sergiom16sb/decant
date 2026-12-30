@@ -126,3 +126,11 @@ test "steps: an environment variable name is one the C library takes, and a list
     for i in 0..300 { many.push("{\"type\":\"warn\",\"message\":\"m${i}\"}") }
     match steps_of("[${std.text.join(many, ",")}]") { .Err(e) => { assert e == StepError.TooMany }, .Ok(_) => { assert false } }
 }
+
+test "steps: a run step keeps network_access, which lets its program use the network inside the sandbox (ADR-0022), and defaults to no" {
+    let on = steps_of(r#"[{"type":"run","command":{"base":"libexec","path":"post-install"},"network_access":true}]"#)?
+    match on[0].action.clone() { .Run { network_access, .. } => { assert network_access }, _ => { assert false } }
+    let off = steps_of(r#"[{"type":"run","command":{"base":"libexec","path":"post-install"}}]"#)?
+    match off[0].action.clone() { .Run { network_access, .. } => { assert !network_access }, _ => { assert false } }
+    assert steps_of(r#"[{"type":"run","command":{"base":"libexec","path":"post-install"},"network_access":"yes"}]"#).is_err()
+}

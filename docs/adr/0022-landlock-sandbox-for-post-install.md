@@ -1,6 +1,6 @@
 # ADR-0022: Post-install programs run in a Landlock sandbox on Linux
 
-Status: proposed, 2026-12-30 ([#13](https://github.com/Sergiom16sb/decant/issues/13), roadmap item R1). Amends [ADR-0014](0014-post-install-steps.md), whose "No sandbox" deviation this removes on Linux. macOS (Seatbelt) is not part of this ADR: it needs a Mac to test.
+Status: proposed, 2026-12-30, and implemented for Linux in the same week ([#13](https://github.com/Sergiom16sb/decant/issues/13), roadmap item R1); it stays *proposed* until the owner accepts it. Amends [ADR-0014](0014-post-install-steps.md), whose "No sandbox" deviation this removes on Linux. macOS (Seatbelt) is not part of this ADR: it needs a Mac to test.
 
 ## Context
 
@@ -82,7 +82,7 @@ ABI-capped runs (the spike asks the kernel for a ruleset of an older ABI; the ke
 
 ## Decision
 
-1. **Mechanism: Landlock, from Blood, in `decant.post`, on a dedicated thread.** Each program started by a step (`run_in_prefix`, `run_system`, the tool helpers) runs through one function, `decant.post.start`, which, when the policy says sandbox, spawns a thread (`std.sys.Thread.spawn`) that applies the ruleset to itself and then starts the program with `Process.run_status` (or `spawn_stdin` for a program that gets input), and joins it. The three syscalls and `prctl` are an `extern service` of `decant.post` with `ffi: Ffi { symbols: [...] }`. **No helper binary, no re-exec of decant, no external program, no second language, no change to the capabilities: `.Process` stays in `decant.post` only, and `decant.core` gets no `.Net` and no `.Process`.** `landlock_restrict_self` is irreversible for the thread, which is why the program is never started on a thread decant uses for anything else; the thread ends when the program has, and decant's other threads are not restricted (measured, variant 2).
+1. **Mechanism: Landlock, from Blood, in `decant.post`, on a dedicated thread.** Each program started by a step (`run_in_prefix`, `run_system`, the tool helpers) runs through one function, `decant.post.start`, which asks the service `decant.post.Confined` to run it. Its live layer, when given a ruleset, spawns a thread (`std.sys.Thread.spawn`) that applies the ruleset to itself and then starts the program with `Process.run_status` (or `spawn_stdin` for a program that gets input), and joins it. The three syscalls and `prctl` are an `extern service` of `decant.post` with `ffi: Ffi { symbols: [...] }`. **No helper binary, no re-exec of decant, no external program, no second language, no change to the capabilities: `.Process` stays in `decant.post` only, and `decant.core` gets no `.Net` and no `.Process`.** `landlock_restrict_self` is irreversible for the thread, which is why the program is never started on a thread decant uses for anything else; the thread ends when the program has, and decant's other threads are not restricted (measured, variant 2).
 2. **Policy: write confinement.** Handle every write right the kernel knows (`WRITE_FILE REMOVE_DIR REMOVE_FILE MAKE_CHAR MAKE_DIR MAKE_REG MAKE_SOCK MAKE_FIFO MAKE_BLOCK MAKE_SYM`, plus `REFER` from ABI 2, `TRUNCATE` from ABI 3, `IOCTL_DEV` from ABI 5). Reads and execution are not handled. Writable, by `landlock_add_rule` on an `O_PATH` descriptor of each existing path:
    - the keg: `<prefix>/Cellar/<name>/<version>` (narrower than Homebrew's whole rack: the program writes into the keg being set up, not into another version of it);
    - the prefix's link directories `bin etc include lib sbin share var`, and `libexec` if it exists (Homebrew's list);
@@ -95,7 +95,7 @@ ABI-capped runs (the spike asks the kernel for a ruleset of an older ABI; the ke
    | Value | ABI 2 or later | Absent, or ABI 1 |
    |---|---|---|
    | `auto` (default) | sandbox; a note per missing right (ABI 2: file truncation is not confined; ABI below 4 or 10: network denial is partial or absent) | **warn and run unsandboxed**: one note line "post-install programs run without a sandbox: <reason>", the formula's steps run (Homebrew's behaviour) |
-   | `require` | as `auto`, but a note per missing right becomes a refusal | **refuse**: none of the formula's programs starts, the report says why, exit status 1 (the steps that only touch files are not run either: a half-run formula is worse than a not-run one) |
+   | `require` | as `auto`, but a note per missing right becomes a refusal | **refuse**: none of the formula's steps starts, the report says why, exit status 1 (a half-run formula is worse than a not-run one; a formula whose steps start no program is not affected) |
    | `off` | no sandbox, no note | no sandbox, no note |
 
    The minimum is ABI 2, Homebrew's: ABI 1 cannot move or link across directories, so every `mv` of a post-install would fail. `auto` is the default because the hosts that most need decant's old-host support (ADR-0015: glibc older than the bottles') are the ones with old kernels, and refusing there would turn `ca-certificates` from "installed, unsandboxed, said so" into "does not install". The owner can flip the default to `require` by editing one constant; this ADR proposes `auto`. On macOS there is no sandbox yet, and the same note is printed.
@@ -115,11 +115,12 @@ ABI-capped runs (the spike asks the kernel for a ruleset of an older ABI; the ke
 
 ## Consequences
 
-- `decant.post` gets an `extern service` and an `ffi` entry in its manifest. The FFI is declared in one file with four symbols (`syscall`, `prctl`, `open`, `close`); `bandage`'s `boundary` rule keeps `Process.run_status` in `decant.post`, and a new one will keep the Landlock service there.
-- `Ctx` gains the decision (sandbox on with an ABI, or off with a reason) and the step's network flag; `Action.Run` gains `network_access`. Existing tests that start programs run sandboxed on a Landlock machine.
+- `decant.post` gets an `extern service` (`Landlock`) and an `ffi` entry in its manifest with three symbols (`syscall`, `open`, `close`; `prctl` is called through `syscall` because it is not a symbol on macOS, and nothing of Landlock is called off Linux), the capability `.Scheduler` (threads), and `decant.cli` depends on it with `allow_ffi: true`. `bandage`'s `boundary` rule keeps `Process.run_status` in `decant.post`.
+- **Blood's compiler refuses to start a dedicated thread anywhere below an operation of a layer that has state** (`worker_violation`: the layer's state lives on the caller's `provide` frame; reproduced on a 10-line program, PROBLEMS P37). `PostLive` had the user, the environment and the macOS version as layer parameters, so they became a value, `decant.core.PostConfig`, carried by `Host` and passed to `PostRunner.run` and `runtime`; `PostLive` has no state. `blood check` does not report this, `blood build` and `blood test` do.
+- `Ctx` gains the decision (sandbox on with an ABI, or off) and `Action.Run` gains `network_access`; `Confined` is a service the post-install functions need instead of `std.sys.Process`, with `ConfinedLive` provided by the composition root (the only place that can provide an `extern service`). Existing tests that start programs run sandboxed on a Landlock machine.
 - A formula whose program writes somewhere not listed in item 2 fails with `Permission denied` where it ran before. The real bottles checked in ADR-0014 (docs/POST-INSTALL.md section 3) and the CI smoke jobs find these.
 - S10 in [SECURITY](../SECURITY.md) loses "no sandbox" and gains rows for write confinement, network denial and the fallback; the residual risks (reads, `chmod`/`chown`/timestamps outside, path sockets before ABI 9, `$HOME` readable, no resource limit but time) are listed there. `deny_read_home`, which Homebrew has, is not in this ADR: it needs the directory listing of `/` and is a separate item.
-- `docs/PROBLEMS.md` P37 records that Blood has no `fork`/pre-exec hook, so the restriction rides on a thread; a hook in `std.sys.Command` would remove the thread.
+- `docs/PROBLEMS.md` P37 records that Blood has no `fork`/pre-exec hook, so the restriction rides on a thread, and the thread-below-a-stateful-layer rule; a hook in `std.sys.Command` would remove both.
 
 ## Verification run for this ADR
 

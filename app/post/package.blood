@@ -3,8 +3,10 @@ Package {
     version: "0.0.1"
     // The one package that starts programs: the post-install steps of a formula (docs/adr/0014). It has the
     // file system and `Process`, and no network. Review every change to `caps` as a security change
-    // (docs/SECURITY.md S09, S10).
-    caps: [.Fs, .Process]
+    // (docs/SECURITY.md S09, S10). `ffi` is the three C functions that put a program in a Landlock sandbox
+    // (`syscall`, `open`, `close` in `landlock.blood`; docs/adr/0022).
+    caps: [.Fs, .Process, .Scheduler]
+    ffi: Ffi { symbols: ["syscall", "open", "close"] }
     deps: [
         Dep { name: "decant.core", source: .Path { path: "../core" } }
         Dep { name: "regex", source: .Blood }

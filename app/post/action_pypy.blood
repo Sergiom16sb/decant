@@ -4,7 +4,7 @@ namespace decant.post
 
 struct PypyPackage { name: str, pypy: str, package: str, archive: str }
 
-fn unpack_and_install(c: Ctx, p: PypyPackage, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+fn unpack_and_install(c: Ctx, p: PypyPackage, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let name = p.name
     let pypy = p.pypy
     let package = p.package
@@ -28,7 +28,7 @@ fn unpack_and_install(c: Ctx, p: PypyPackage, mut notes: Vec<str>) needs { std.s
     remove_path(c, dir, true)?
 }
 
-pub fn bootstrap_pypy(c: Ctx, name: str, abi: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn bootstrap_pypy(c: Ctx, name: str, abi: str, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let prefix = c.env.prefix.clone()
     let keg = c.env.keg()
     let bin = "${keg}/bin"

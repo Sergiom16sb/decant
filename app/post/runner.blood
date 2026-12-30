@@ -33,7 +33,7 @@ fn runs_programs(a: decant.core.Action) -> bool {
     }
 }
 
-fn run_action(c: Ctx, name: str, a: decant.core.Action, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+fn run_action(c: Ctx, name: str, a: decant.core.Action, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     match a {
         .Mkdir { path } => { do_mkdir(c, path)? },
         .MkdirP { path } => { do_mkdir_p(c, path)? },
@@ -49,8 +49,8 @@ fn run_action(c: Ctx, name: str, a: decant.core.Action, mut notes: Vec<str>) nee
         .Write { path, content, overwrite } => { do_write(c, path, content, overwrite)? },
         .InitDataDir { path, using, locale } => { do_init_data_dir(c, name, path, using, locale, mut notes)? },
         .SetPermissions { paths, mode, non_recursive } => { do_set_permissions(c, paths, mode, non_recursive)? },
-        .Run { command, args, env, chdir, stdin_path, stdout_path, allow_failure, print_stdout, suppress_stderr } => {
-            do_run(c, name, command, args, env, chdir, stdin_path, stdout_path, allow_failure, print_stdout, suppress_stderr, mut notes)?
+        .Run { command, args, env, chdir, stdin_path, stdout_path, allow_failure, print_stdout, suppress_stderr, network_access } => {
+            do_run(c, name, command, args, env, chdir, stdin_path, stdout_path, allow_failure, print_stdout, suppress_stderr, network_access, mut notes)?
         },
         .TerminateProcess { name: target, full, attempts, must_succeed, notices, failure_message } => { do_terminate(c, name, target, full, attempts, must_succeed, notices, failure_message, mut notes)? },
         .ChangeDylibId { source, id, resolve_source } => { do_change_dylib_id(c, name, source, id, resolve_source)? },
@@ -79,7 +79,7 @@ fn prepare_work(c: Ctx) needs { std.sys.Fs } fails { PostError } {
 
 /// Run `steps` of the formula `c` is for. The keg must be installed and linked. On a failure the notes so far
 /// are in the failure; on success they are in the report.
-pub fn run_steps(c: Ctx, steps: Vec<decant.core.PostStep>) -> PostReport needs { std.sys.Fs, std.sys.Process } fails { PostFailure } {
+pub fn run_steps(c: Ctx, steps: Vec<decant.core.PostStep>) -> PostReport needs { std.sys.Fs, Confined } fails { PostFailure } {
     let name = c.env.name.clone()
     try { prepare_work(c)? } catch { e => { fail PostFailure { index: 0, kind: "prepare", why: e, notes: [] } } }
     let report = PostReport { ran: 0, skipped: 0, notes: [] }

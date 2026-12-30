@@ -131,7 +131,7 @@ pub struct PostLines {
 pub fn PostLines.empty() -> PostLines { PostLines { done: [], failed: [], skipped: [], notes: [] } }
 
 /// Run the post-install steps of the formula whose keg was just made, and say what happened in `lines`.
-fn post_for(mut db: decant.db.State, prefix: str, f: decant.core.Formula, run: bool, mut lines: PostLines) needs { decant.core.PostRunner, std.sys.Fs } {
+fn post_for(mut db: decant.db.State, prefix: str, host: decant.core.Host, f: decant.core.Formula, run: bool, mut lines: PostLines) needs { decant.core.PostRunner, std.sys.Fs } {
     let name = f.name.token()
     match f.post_install {
         .Nothing => {},
@@ -139,7 +139,7 @@ fn post_for(mut db: decant.db.State, prefix: str, f: decant.core.Formula, run: b
         .Unsupported { why } => { lines.failed.push("${name}: ${why.text()}") },
         .Steps { steps } => {
             if !run { lines.skipped.push(name.clone()); return }
-            let o = decant.core.PostRunner.run(prefix, name, f.version.raw(), steps)
+            let o = decant.core.PostRunner.run(host.post, prefix, name, f.version.raw(), steps)
             for n in o.notes { lines.notes.push(n.clone()) }
             adopt_for(mut db, prefix, f, mut lines)
             match o.failure {
@@ -186,7 +186,7 @@ fn prepare_loader(prefix: str, host: decant.core.Host) needs { std.sys.Fs } fail
 fn link_runtime(prefix: str, host: decant.core.Host, mut lines: PostLines) needs { decant.core.PostRunner, std.sys.Fs } fails { UseError } {
     if host.built_for != decant.core.BUILT_FOR_LINUX { return }
     prepare_loader(prefix, host)?
-    let o = decant.core.PostRunner.runtime(prefix)
+    let o = decant.core.PostRunner.runtime(host.post, prefix)
     for n in o.notes { lines.notes.push(n.clone()) }
     match o.failure { .Some(why) => { lines.failed.push("the runtime of the prefix: ${why}") }, .None => {} }
 }
@@ -292,7 +292,7 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     own_interpreters(prefix, host, s.formula, mut report.post)
     etc_var(prefix, s.formula)?
     link_runtime(prefix, host, mut report.post)?
-    post_for(mut db, prefix, s.formula, post, mut report.post)
+    post_for(mut db, prefix, host, s.formula, post, mut report.post)
     if keg_only { report.keg_only.push(name.clone()) }
     match family {
         .Kept { because } => { report.post.notes.push("${name} is not linked because ${std.text.join(because, ", ")} ${if because.len() == 1 { "is" } else { "are" }} installed, as in Homebrew: it stays in opt/${name}") },
@@ -386,24 +386,24 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
     }
     etc_var(prefix, s.formula)?
     link_runtime(prefix, host, mut lines)?
-    post_for(mut db, prefix, s.formula, post, mut lines)
+    post_for(mut db, prefix, host, s.formula, post, mut lines)
 }
 
 /// `decant postinstall NAME...`: run the post-install steps of the linked version of each formula again, as
 /// `brew postinstall` does. The steps are the ones the formula API serves now, so the API's version must be
 /// the one installed (`upgrade` first otherwise).
-pub fn postinstall_formulae(prefix: str, names: Vec<decant.core.ValidName>) -> PostLines needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(postinstall_in(mut db, prefix, names)?) } catch { e => .Err(e) })?
+pub fn postinstall_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> PostLines needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(postinstall_in(mut db, prefix, host, names)?) } catch { e => .Err(e) })?
 }
 
-fn postinstall_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.ValidName>) -> PostLines needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs } fails { UseError } {
+fn postinstall_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> PostLines needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs } fails { UseError } {
     let lines = PostLines.empty()
     for n in names {
         let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
         let cur = match linked_of(kegs) { .Some(k) => k, .None => { fail UseError.NotInstalled { name: n.token() } } }
         let f = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
         if decant.core.PkgVersion.compare(f.version, cur.version) != decant.core.Order.Equal { fail UseError.StaleSteps { name: n.token(), installed: cur.version.raw(), served: f.version.raw() } }
-        post_for(mut db, prefix, f, true, mut lines)
+        post_for(mut db, prefix, host, f, true, mut lines)
     }
     lines
 }

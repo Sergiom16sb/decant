@@ -1,0 +1,60 @@
+namespace decant.post
+
+// Starting a program, with or without Landlock (docs/adr/0022). Every program of a post-install step is started through
+// `Confined.run`: with a `Ruleset` it runs on a thread of its own that restricts itself first, so the program and what
+// it starts inherit the restriction, and the thread, which ends with the program, takes it with it. Nothing else in
+// decant is ever restricted: Landlock applies to the thread that asks, and there is no way back.
+//
+// Why a thread: Blood has no `fork` and `posix_spawn` cannot run code in the child before the program starts, so a
+// restriction can only be put on the process that starts the child. A helper process that restricts itself and then
+// calls `exec` also works (measured, ADR-0022) but cannot be tested from `blood test`: the test binary is not decant.
+
+/// What the machine can do, and a program started under it.
+pub shareable service Confined {
+    /// The Landlock interface version of the running kernel, or why there is none.
+    fn probe() -> Probe;
+    /// Start `cmd`, with `input` on its standard input if there is some, and wait for it. With `rules` the program (and
+    /// its children) can only do what they allow; if the rules cannot be put in force the program is not started.
+    fn run(cmd: std.sys.Command, input: Option<Vec<u8>>, rules: Option<Ruleset>) -> Result<std.sys.Output, ConfineError>;
+}
+
+/// The program, waited for, as the standard library runs it; `input` is written to it and closed.
+fn launch(cmd: std.sys.Command, input: Option<Vec<u8>>) -> Result<std.sys.Output, std.sys.IoError> needs { std.sys.Process } {
+    match input {
+        .None => { try { Result.Ok(std.sys.Process.run_status(cmd)?) } catch { e => Result.Err(e) } },
+        .Some(bytes) => {
+            try {
+                let child = std.sys.spawn_stdin(cmd)?
+                child.write_all(bytes.view_of()) catch { std.sys.IoError { .. } => { let _ = dbg("the program closed its input early") } }
+                child.close_stdin()
+                Result.Ok(child.close()?)
+            } catch { e => Result.Err(e) }
+        },
+    }
+}
+
+/// What the thread of a confined program is handed: plain data, moved in.
+pub struct Job { cmd: std.sys.Command, input: Option<Vec<u8>>, rules: Ruleset }
+
+/// The body of that thread: restrict it, then start the program. A restriction that fails is an error, never a program
+/// run without it.
+fn confined(j: Job) -> Result<std.sys.Output, ConfineError> needs { Landlock, std.sys.Process } {
+    try { enforce(j.rules)? } catch { e => { return Result.Err(e) } }
+    match launch(j.cmd, j.input) { .Ok(o) => Result.Ok(o), .Err(e) => Result.Err(ConfineError.Io { e }) }
+}
+
+pub layer ConfinedLive: Confined needs { Landlock, std.sys.Process, std.sys.Threads } {
+    fn probe() -> Probe { probe_kernel() }
+    fn run(cmd: std.sys.Command, input: Option<Vec<u8>>, rules: Option<Ruleset>) -> Result<std.sys.Output, ConfineError> {
+        match rules {
+            .None => { match launch(cmd, input) { .Ok(o) => Result.Ok(o), .Err(e) => Result.Err(ConfineError.Io { e }) } },
+            .Some(rs) => {
+                let job = Job { cmd: cmd.clone(), input: input.clone(), rules: rs.clone() }
+                match std.sys.Thread.spawn(job, std.sys.Thread.Options { name: .Some("decant-confined") }, { move j => confined(j) }) {
+                    .Ok(t) => std.sys.Thread.join(t),
+                    .Err(e) => Result.Err(ConfineError.Io { e: e.error.clone() }),
+                }
+            },
+        }
+    }
+}

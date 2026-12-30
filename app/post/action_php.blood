@@ -37,7 +37,7 @@ priv fn link_pecl(c: Ctx, keg: str, pecl_path: str) needs { std.sys.Fs } fails {
     }
 }
 
-priv fn set_pear_config(c: Ctx, name: str, settings: Vec<(str, str)>, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+priv fn set_pear_config(c: Ctx, name: str, settings: Vec<(str, str)>, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let pear = "${c.env.keg()}/bin/pear"
     for s in settings {
         let key = s.0.clone()
@@ -68,7 +68,7 @@ priv fn replace_zend_extension(c: Ctx, ini: str, line: str) needs { std.sys.Fs }
     if hits == 0 { fail failed("inreplace failed\n${decant.core.printable(ini)}:\n  expected replacement of the zend_extension line") }
 }
 
-pub fn configure_php(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn configure_php(c: Ctx, name: str, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let prefix = c.env.prefix.clone()
     let keg = c.env.keg()
     let opt = c.env.opt()

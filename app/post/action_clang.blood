@@ -39,7 +39,7 @@ pub fn write_clang_configs(c: Ctx, kernel: str) needs { std.sys.Fs } fails { Pos
     for f in files { rewrite_file(c, join(dir, f.0), std.bytes.of_str(f.1).view_of(), 420)? }
 }
 
-pub fn configure_clang_system(c: Ctx) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn configure_clang_system(c: Ctx) needs { std.sys.Fs, Confined } fails { PostError } {
     if !c.macos() { return }
     let ran = run_system(c, "/usr/sbin/sysctl", ["-n", "kern.osrelease"], c.env.prefix)?
     if !ran.ok { fail ran.failure("/usr/sbin/sysctl") }

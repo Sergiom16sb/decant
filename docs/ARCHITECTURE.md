@@ -13,7 +13,7 @@ These come from reading three clients that took different roads to the same shap
 5. **A ledger of what we linked.** Every symlink we create is a row in the database; uninstall removes only those (R12). nanobrew's alternative, scanning for symlinks that point into the keg, is the fallback for `doctor`, not the primary mechanism.
 6. **Fail closed.** If the database cannot be read, refuse to write it (R26). If a path is odd, refuse the package. If a step cannot be undone, do it last.
 7. **Platform differences behind one interface.** Linux and macOS differ in four operations (section 4). Nothing else may call `cfg`-style platform checks; zerobrew's scattered `cfg!(target_os)` inside the domain crate is the example to avoid (R01 note).
-8. **Scripts are data, and run in one place.** A bottle client that runs no package code has a much smaller attack surface (R21 table, "unsandboxed install scripts"). Homebrew now publishes `post_install_steps` as data, so decant runs those steps (ADR-0014) and nothing else: decoded strictly in `decant.core`, run in `decant.post`, the only package that starts programs, reached through the `PostRunner` service. There is no sandbox (S10).
+8. **Scripts are data, and run in one place.** A bottle client that runs no package code has a much smaller attack surface (R21 table, "unsandboxed install scripts"). Homebrew now publishes `post_install_steps` as data, so decant runs those steps (ADR-0014) and nothing else: decoded strictly in `decant.core`, run in `decant.post`, the only package that starts programs, reached through the `PostRunner` service. Where the kernel has Landlock the programs run in a sandbox (ADR-0022, S10k to S10p); where it does not, `decant.post` says so.
 
 
 ## 2. Layers and packages

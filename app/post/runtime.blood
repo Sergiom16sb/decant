@@ -35,7 +35,7 @@ fn text_opt(path: str) -> Option<str> needs { std.sys.Fs } fails { PostError } {
 
 /// With the glibc formula the runtime is found through the loader cache: the conf file names gcc's directory, and a new cache
 /// is made when the file changed. `ldconfig` is the one of the glibc formula, started like any program of the prefix.
-fn write_preferred_conf(c: Ctx, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+fn write_preferred_conf(c: Ctx, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let prefix = c.env.prefix.clone()
     let confd = "${prefix}/etc/ld.so.conf.d"
     if !is_dir_follow(confd)? {
@@ -79,7 +79,7 @@ fn link_runtime_libs(c: Ctx, glibc_installed: bool) needs { std.sys.Fs } fails {
 }
 
 /// Where the preferred runtime is concerned: `opt/glibc` (Homebrew's `glibc_installed`) and `opt/gcc` (`gcc_opt_prefix.readable?`).
-pub fn setup_preferred_gcc_libs(c: Ctx, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { PostError } {
+pub fn setup_preferred_gcc_libs(c: Ctx, mut notes: Vec<str>) needs { std.sys.Fs, Confined } fails { PostError } {
     let prefix = c.env.prefix.clone()
     if !exists_follow("${prefix}/opt/gcc")? { return }
     let glibc_installed = exists_follow("${prefix}/opt/glibc/bin/ld.so")?
