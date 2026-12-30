@@ -43,7 +43,7 @@ a parity check should. Of the 8 171 differing lines (counted from the two lists)
   and no related formula is installed (`auto_link_versioned_keg_only?`; the related ones are the unversioned name and the other versions, `link_overwrite_formulae`). Here
   `postgresql@17` was asked for, so it was linked. decant honours `keg_only` always, so this is **a gap of decant**: 152 formulae of the API have that reason. Candidate **R11**.
   (The same check produces the message "was installed but not linked because ...", `link_manual_command_warning`.)
-- **F3.** One file only in decant: `etc/xml/catalog`, made by the `docbook` step. Whether Homebrew's run did not do it or did it elsewhere is unknown.
+- **F3. `etc/xml/catalog` only in decant: not a decant difference.** The parity job's `brew install` ran without `brew shellenv`, so the prefix's `bin` was not on `PATH`; docbook's post-install (`libexec/post-install`: `command -v xmlcatalog`, a tool of `libxml2`) found nothing and Homebrew printed "The post-install step did not complete successfully" (`brew-install.log` of run 52654422837). decant's run found the tool and made the catalog. The script now gives Homebrew a `PATH` like a user's ([#3](https://github.com/Sergiom16sb/decant/issues/3)). Same log: "Landlock ABI 10 or later is required to deny all network access; found ABI 8. Applying the network restrictions supported by this kernel." So Homebrew's own sandbox degrades on an older kernel, which R1 has to decide for decant too.
 - **Not differences of ours:** `bin/brew`, `Frameworks` and Homebrew's own `share/man/man1/README.md` are in the list because the script compares a prefix that
   holds Homebrew itself; they belong in `IGNORE` of the script.
 
