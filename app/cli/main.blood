@@ -87,12 +87,20 @@ priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
     for a in rep.already { out("${decant.core.printable(a)} is already installed") }
     for i in rep.installed { out("installed ${i}") }
     let post_status = report_post(rep.post)
+    report_caveats(rep.caveats)
     for n in rep.keg_only { err("${n} is keg-only: it is not linked into bin or lib, only into opt/${n}") }
     if rep.installed.len() > 0 { err(timing_line(rep.phases)) }
     post_status
 }
 
 /// What the post-install steps said and did: their notes and failures to stderr. The status is 1 when some stopped (Homebrew exits non-zero too); the kegs are installed either way.
+/// What Homebrew prints at the end of an install it was asked for: `==> Caveats`, then each formula's text under its name. On stderr, like the notes: stdout stays the list of what was installed.
+priv fn report_caveats(cs: Vec<(str, str)>) needs { std.sys.Stdio } {
+    if cs.len() == 0 { return }
+    std.sys.Stdio.eprintln("==> Caveats")
+    for c in cs { std.sys.Stdio.eprintln("==> ${c.0}"); std.sys.Stdio.eprintln(c.1) }
+}
+
 priv fn report_post(p: decant.app.PostLines) -> u8 needs { std.sys.Stdio } {
     for n in p.notes { err(n) }
     for d in p.done { err("post-install ran: ${d}") }
