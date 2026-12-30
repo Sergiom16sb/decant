@@ -35,3 +35,4 @@ jobs:
           "$D" --prefix $P install python@3.11 2>&1 | tail -4 | cut -c1-300
           ls -la $P/Cellar/python@3.11/*/Frameworks/Python.framework/Versions/3.11/lib/python3.11/ensurepip/_bundled/
           ls -la $P/Cellar/python@3.11/*/libexec/ | head
+          "$D" --prefix $P postinstall python@3.11 2>&1 | tail -3 | cut -c1-900
