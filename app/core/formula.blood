@@ -33,6 +33,8 @@ pub struct Formula {
     linux_deps: Vec<(BottleTag, Vec<ValidName>)>,
     /// Keg-only on Linux: `keg_only` is true and the reason is not one that only holds on macOS.
     keg_only: bool,
+    /// `keg_only` and the reason is `:versioned_formula`: Homebrew links such a formula when it is asked for and alone in its family (family.blood).
+    versioned_keg_only: bool,
     /// What Homebrew says to do after the keg is linked (`post_install_steps`, or a Ruby `post_install`).
     post_install: PostInstall,
     image: str,
@@ -166,11 +168,12 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let deps: Vec<ValidName> = match opt_field(root, "dependencies") { .Some(l) => names_of(l, "dependencies")?, .None => [] }
     let build_deps: Vec<ValidName> = match opt_field(root, "build_dependencies") { .Some(l) => names_of(l, "build_dependencies")?, .None => [] }
     let keg_only = opt_bool(root, "keg_only")? && !macos_only_reason(keg_only_reason(root))
+    let versioned_keg_only = keg_only && keg_only_reason(root) == ":versioned_formula"
     let post_install = decode_post_install(root)?
     let system_deps = decode_system_deps(root)?
     let linux_deps = linux_variations(root)?
     let got = decode_files(root)?
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, post_install, image: got.0, files: got.1 })
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, post_install, image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),

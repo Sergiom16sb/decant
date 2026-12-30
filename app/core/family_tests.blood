@@ -1,0 +1,47 @@
+namespace decant.core
+
+fn present(names: Vec<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for n in names { out.insert(n.clone()) }
+    out
+}
+
+priv fn versioned(name: str, keg_only: bool, versioned_keg_only: bool) -> Formula fails { NameError, VersionError, TagError, DigestError } {
+    let f = fm(name, [], skip())?
+    Formula { keg_only, versioned_keg_only, ..f }
+}
+
+test "family_base: the version and the -full suffix are dropped, a name with no version is itself, an @ that is not a version stays" {
+    assert family_base("postgresql@17") == "postgresql"
+    assert family_base("postgresql") == "postgresql"
+    assert family_base("python@3.13") == "python"
+    assert family_base("llvm@18-full") == "llvm"
+    assert family_base("llvm-full") == "llvm"
+    assert family_base("openssl@3") == "openssl"
+    assert family_base("foo@bar") == "foo@bar"
+    assert family_base("foo@") == "foo@"
+    assert family_base("postgresql-client@17") == "postgresql-client"
+}
+
+test "same_family: other versions, the unversioned name and the -full variant are one family; a longer name and the name itself are not" {
+    assert same_family("postgresql@17", "postgresql@16")
+    assert same_family("postgresql@17", "postgresql")
+    assert same_family("llvm@18", "llvm-full")
+    assert !same_family("postgresql@17", "postgresql@17")
+    assert !same_family("postgresql@17", "postgresql-client")
+    assert !same_family("python@3.13", "python-argcomplete")
+}
+
+test "versioned_link: asked for and alone in its family it is linked; any other member installed keeps it keg-only and names the members" {
+    let f = versioned("pg@17", true, true)?
+    assert versioned_link(f, Reason.Direct, present([])) == VersionedLink.Link
+    assert versioned_link(f, Reason.Direct, present(["zlib", "pgbouncer", "pg-client@16"])) == VersionedLink.Link
+    assert versioned_link(f, Reason.Direct, present(["pg@16"])) == VersionedLink.Kept { because: ["pg@16"] }
+    assert versioned_link(f, Reason.Direct, present(["pg@18", "pg", "pg@16"])) == VersionedLink.Kept { because: ["pg", "pg@16", "pg@18"] }
+}
+
+test "versioned_link: a dependency, a formula that is not keg-only or not versioned, are left to their own keg_only" {
+    assert versioned_link(versioned("pg@17", true, true)?, Reason.Dependency, present([])) == VersionedLink.NotApplicable
+    assert versioned_link(versioned("pg@17", false, false)?, Reason.Direct, present([])) == VersionedLink.NotApplicable
+    assert versioned_link(versioned("zlib", true, false)?, Reason.Direct, present([])) == VersionedLink.NotApplicable
+}
