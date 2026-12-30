@@ -47,7 +47,13 @@ a parity check should. Of the 8 171 differing lines (counted from the two lists)
 - **Not differences of ours:** `bin/brew`, `Frameworks` and Homebrew's own `share/man/man1/README.md` are in the list because the script compares a prefix that
   holds Homebrew itself; they belong in `IGNORE` of the script.
 
-The same run, for the record: both `gate` jobs (x86_64 and arm64: 366 tests, lint, bandage), both `oldhost` jobs (Ubuntu 22.04, x86_64 and arm64), both `smoke` jobs and `stress (x86_64)` passed.
+The macOS jobs of the same commit (`macos-15`, 15.8.3, Apple silicon), 2026-12-29: `mac` passes the 366 tests; `sample (macOS arm64)` installs 98 of 100 random formulae with
+valid signatures, and the 2 it counts as failures (`klavaro`, `libayatana-appindicator`) failed in the script, not in decant: it took the last line of output, which was
+`gtk3-update-icon-cache: Cache file created successfully.`, for an error (the script now ignores a program's output lines; not re-run). `bench (macOS arm64)`: decant installed
+`jq`, `wget` and `git` cold in 0.8, 8.9 and 3.9 s (malt 0.7, 7.1 and 3.5 s; nanobrew 0.8, 10.3 and 14.5 s); `brew` and zerobrew failed on `wget` and `git` in that run, so there is no
+comparison for them. Jobs that wait for a macOS runner for 15 minutes are cancelled by GitHub; each of the three had to be re-run once to three times.
+
+The Linux jobs of the same commit: both `gate` jobs (x86_64 and arm64: 366 tests, lint, bandage), both `oldhost` jobs (Ubuntu 22.04, x86_64 and arm64), both `smoke` jobs and `stress (x86_64)` passed.
 The first run failed on arm64 because the stress tests served their test bottles only under the x86_64 tag; fixed by serving both.
 
 ## First pass: functionality

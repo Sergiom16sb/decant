@@ -16,11 +16,11 @@ A Homebrew-compatible **bottle client** written in [Blood](https://github.com/an
 | Platform | What was observed | Not observed |
 |---|---|---|
 | Linux x86_64 | 366 tests, 46 golden dependency trees, 4 install benchmarks. A batch of **247 real formulae into one prefix** in a clean `ubuntu:22.04` container: **245 installed**, 0 unresolved libraries, 0 programs on the system's libc, `doctor` clean ([COVERAGE](docs/COVERAGE.md)). | Every one of the 247 started: 210 programs were run with `--version`, the rest have no such flag or are libraries. |
-| Linux arm64 | CI on 2026-12-28: 99 of 100 random formulae installed. | Nothing since. The later work (old-host support, post-install steps, `uses_from_macos`) has not run on arm64. |
-| macOS (Apple silicon) | CI on 2026-12-28: 100 of 100 random formulae installed with valid code signatures, 11 formulae with their dependencies ran. | Nothing since, and never on a real Mac. |
+| Linux arm64 | GitHub Actions, 2026-12-29 (`ubuntu-24.04-arm`): the 366 tests, the smoke test (11 programs), the Ubuntu 22.04 old-host job and a sample of random formulae pass. | The 247-formula batch (x86_64 only). |
+| macOS (Apple silicon) | GitHub Actions, 2026-12-29 (`macos-15`, 15.8.3): the 366 tests pass; a sample of 100 random formulae installs with valid code signatures (98 counted by the script; the other 2 were counted wrong because it read a program's output line as a failure, fixed, not re-run). | The `uses_from_macos` rule on an older macOS than the runner's; the batch of 247; the post-install steps that need a real Mac beyond what the sample reached. |
 | Other | | Intel macOS, Windows, other architectures: not supported. |
 
-GitHub Actions is blocked on the author's account (spending limit), so the CI jobs written since the dates above have not run. Everything here is measured by the author unless marked otherwise; each claim cites the page that holds the numbers.
+The CI jobs run on GitHub Actions since the repository became public ([ROADMAP](docs/ROADMAP.md) lists what the first parity run found). Everything here is measured by the author unless marked otherwise; each claim cites the page that holds the numbers.
 
 On a Linux machine older than Homebrew's bottles (glibc below 2.39 or libstdc++ below 6.0.33: Ubuntu 22.04, for one) decant installs Homebrew's `glibc` and `gcc` as dependencies of everything, as `brew` does, and the programs run on them ([ADR-0015](docs/adr/0015-old-hosts-glibc-and-gcc.md): read what it costs).
 
