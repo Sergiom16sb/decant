@@ -57,8 +57,9 @@ run_programs() {
       sandbox "$p" $a >"$out/tmp/run.txt" 2>&1 </dev/null; rc=$?
       text=$(head -c 4000 "$out/tmp/run.txt")
       if grep -Eq "$loaderr" <<<"$text"; then printf 'LOADFAIL\t%s %s: %s\n' "$(basename "$p")" "$a" "$(grep -Em1 "$loaderr" <<<"$text" | cut -c1-300)"; return; fi
-      # 143 is the program ended by our time limit (SIGTERM), 142 the same with `perl alarm` where there is no `timeout`
-      if [ "$rc" -ge 129 ] && [ "$rc" -le 159 ] && [ "$rc" -ne 143 ] && [ "$rc" -ne 142 ]; then printf 'CRASH\t%s %s: signal %s\n' "$(basename "$p")" "$a" "$((rc - 128))"; return; fi
+      # 143 is the program ended by our time limit (SIGTERM), 142 the same with `perl alarm` where there is no `timeout`,
+      # 129 is git's exit code for a usage error (`git-receive-pack --version`), not a SIGHUP
+      if [ "$rc" -ge 130 ] && [ "$rc" -le 159 ] && [ "$rc" -ne 143 ] && [ "$rc" -ne 142 ]; then printf 'CRASH\t%s %s: signal %s\n' "$(basename "$p")" "$a" "$((rc - 128))"; return; fi
       if [ "$rc" -eq 0 ]; then seen=1; break; fi
     done
   done < <(programs "$keg")
