@@ -249,9 +249,12 @@ pub fn Formula.deps_for(f: Formula, host: Host) -> Vec<ValidName> {
     out
 }
 
+/// Only the host's own tag picks a variation: the tags after it are older releases whose bottles may be used, but their
+/// variations describe those releases (`llvm` drops `z3` for `arm64_ventura` and older: a Sequoia host must not take that).
 fn base_deps(f: Formula, host: Host) -> Vec<ValidName> {
-    for t in host.tags {
-        for v in f.linux_deps { if v.0 == t { return v.1.clone() } }
+    if host.tags.len() > 0 {
+        let own = host.tags[0].clone()
+        for v in f.linux_deps { if v.0 == own { return v.1.clone() } }
     }
     f.deps.clone()
 }
