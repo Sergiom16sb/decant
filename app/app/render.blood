@@ -100,11 +100,11 @@ pub fn render_index_error(e: IndexError) -> str {
 /// What a formula's own fields say against installing it: Homebrew's sentence for a disabled one, and for a conflict the formulae in the way.
 fn refusal_text(name: str, why: decant.core.Refusal) -> str {
     match why {
-        .Disabled { text } => "${p(text)}\nHomebrew installs it only with --force; decant has no --force yet (#18)",
+        .Disabled { text } => "${p(text)}\nrun the install again with --force to go on anyway, as `brew install --force` does",
         .Conflicts { with } => {
             let lines: Vec<str> = []
             for w in with { lines.push("  ${p(w.0)}${if w.1.len() > 0 { ": ${p(w.1)}" } else { "" }}") }
-            "cannot install ${p(name)} because conflicting formulae are installed:\n${std.text.join(lines, "\n")}\nuninstall ${if with.len() == 1 { "it" } else { "them" }} first (decant has no unlink yet, #18)"
+            "cannot install ${p(name)} because conflicting formulae are installed:\n${std.text.join(lines, "\n")}\nuninstall ${if with.len() == 1 { "it" } else { "them" }} first, or run the install again with --force to go on without the check"
         },
     }
 }

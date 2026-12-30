@@ -3,8 +3,8 @@ namespace decant.cli
 fn parsed(a: Vec<str>) -> Result<Parsed, UsageError> { parse_args(a) }
 
 test "args: each command and its flags" {
-    assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, post: true }, verify_index: false })
-    assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true }, verify_index: false })
+    assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, post: true, force: false }, verify_index: false })
+    assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true, force: false }, verify_index: false })
     assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true }, verify_index: false })
     assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true }, verify_index: false })
     assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" }, verify_index: false })
@@ -26,7 +26,7 @@ test "args: misuse is named" {
     assert parsed([]) == .Err(UsageError.NoCommand)
     assert parsed(["frobnicate"]) == .Err(UsageError.UnknownCommand { word: "frobnicate" })
     assert parsed(["install"]) == .Err(UsageError.MissingName { cmd: "install" })
-    assert parsed(["install", "--force", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
+    assert parsed(["install", "--frobnicate", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--frobnicate" })
     assert parsed(["rollback", "a", "b"]) == .Err(UsageError.TooManyNames { cmd: "rollback" })
     assert parsed(["list", "x"]) == .Err(UsageError.TooManyNames { cmd: "list" })
     assert parsed(["doctor", "--dry-run"]) == .Err(UsageError.UnknownFlag { flag: "--dry-run" })
@@ -38,7 +38,7 @@ test "args: a name that looks like a flag is never taken as a name" {
 }
 
 test "args: --no-post-install turns the steps off for install and upgrade, and postinstall takes names" {
-    assert parsed(["install", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: false }, verify_index: false })
+    assert parsed(["install", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: false, force: false }, verify_index: false })
     assert parsed(["upgrade", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: ["jq"], post: false }, verify_index: false })
     assert parsed(["postinstall", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq", "wget"] }, verify_index: false })
     assert parsed(["postinstall"]) == .Err(UsageError.MissingName { cmd: "postinstall" })
@@ -67,9 +67,9 @@ test "args: info needs names; leaves takes the two filters, in long or short for
 }
 
 test "args: --verify-index works before or after the command and only on commands that read formulae" {
-    assert parsed(["--verify-index", "install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: true }, verify_index: true })
-    assert parsed(["install", "jq", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: true }, verify_index: true })
-    assert parsed(["install", "--dry-run", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true }, verify_index: true })
+    assert parsed(["--verify-index", "install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: true, force: false }, verify_index: true })
+    assert parsed(["install", "jq", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: true, force: false }, verify_index: true })
+    assert parsed(["install", "--dry-run", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true, force: false }, verify_index: true })
     assert parsed(["upgrade", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true }, verify_index: true })
     assert parsed(["postinstall", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq"] }, verify_index: true })
     assert parsed(["doctor", "--deps", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: false, deps: true }, verify_index: true })
@@ -105,4 +105,11 @@ test "args: outdated takes names and one output flag; deps needs a name unless i
     assert parsed(["deps", "--installed"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Deps { names: [], opts: decant.app.DepsOpts { installed: true, direct: false, union: false } }, verify_index: false })
     assert parsed(["deps"]) == .Err(UsageError.MissingName { cmd: "deps" })
     assert parsed(["deps", "--tree", "a"]) == .Err(UsageError.UnknownFlag { flag: "--tree" })
+}
+
+test "args: install takes --force or -f, anywhere among its flags and names, and no other command takes it as an install flag" {
+    assert parsed(["install", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, post: true, force: true }, verify_index: false })
+    assert parsed(["install", "jq", "-f", "--dry-run"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true, force: true }, verify_index: false })
+    assert !(parsed(["install", "jq"])? ).verify_index
+    assert parsed(["upgrade", "--force"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }

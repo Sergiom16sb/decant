@@ -184,23 +184,32 @@ fn etc_var(prefix: str, f: decant.core.Formula) needs { std.sys.Fs } fails { Use
 
 /// The plan only: what `install` would do, with no lock and no write.
 pub fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    plan_install_with(prefix, host, names, false)?
+}
+
+/// `plan_install`; `force` is `install --force`: what the formulae say against installing them is not a refusal (`gate_steps`).
+pub fn plan_install_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, force: bool) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let db = open_state_at(prefix)?
     defer decant.db.State.close(move db)
     let installed = names_installed(mut db)?
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
-    let _ = gate_steps(steps, names, decant.core.Reason.Direct, installed, names_present(mut db)?)?
+    let _ = gate_steps(steps, names, decant.core.Reason.Direct, installed, names_present(mut db)?, force)?
     steps
 }
 
-/// Ask each formula of the plan whether it may be installed now (before any download), and return the warnings of the deprecated ones.
-fn gate_steps(steps: Vec<decant.core.Step>, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, linked: Set<str>, present: Set<str>) -> Vec<str> fails { UseError } {
+/// Ask each formula of the plan whether it may be installed now (before any download), and return the warnings of the deprecated ones. With `force`
+/// (Homebrew's `--force`, `formula_installer.rb:331` and `:659`) a disabled formula is installed with its sentence as a warning, and a conflict is not checked.
+fn gate_steps(steps: Vec<decant.core.Step>, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, linked: Set<str>, present: Set<str>, force: bool) -> Vec<str> fails { UseError } {
     let notes: Vec<str> = []
     for s in steps {
         let reason = if contains_name(names, s.formula.name) { asked_as } else { decant.core.Reason.Dependency }
         let links = match decant.core.versioned_link(s.formula, reason, present) { .Link => true, _ => !s.formula.keg_only }
         match s.formula.gate(linked, links) {
-            .Err(why) => { fail UseError.Refused { name: s.formula.name.token(), why } },
+            .Err(why) => {
+                if !force { fail UseError.Refused { name: s.formula.name.token(), why } }
+                match why { decant.core.Refusal.Disabled { text } => { notes.push(text.clone()) }, decant.core.Refusal.Conflicts { .. } => {} }
+            },
             .Ok(warning) => { match warning { .Some(t) => { notes.push(t) }, .None => {} } },
         }
     }
@@ -258,7 +267,16 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
 }
 
 pub fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names, post, decant.core.Reason.Direct)?) } catch { e => .Err(e) })?
+    install_formulae_with(prefix, host, names, InstallOpts { post, force: false })?
+}
+
+/// What an install is asked to do beyond the names: run the post-install steps, and `force` is `install --force` (`gate_steps`).
+@derive(Copy)
+pub struct InstallOpts { post: bool, force: bool }
+
+/// `install_formulae` with `InstallOpts`.
+pub fn install_formulae_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names, opts, decant.core.Reason.Direct)?) } catch { e => .Err(e) })?
 }
 
 /// Stop the command, between two steps, if the user asked to. `done` is what it finished, `left` the steps it has not started.
@@ -266,13 +284,13 @@ fn stop_if_asked(done: Vec<str>, left: u64) needs { decant.core.Interrupt } fail
     if decant.core.Interrupt.requested() { fail UseError.Interrupted { installed: done.clone(), left } }
 }
 
-fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool, asked_as: decant.core.Reason) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts, asked_as: decant.core.Reason) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix)?
     let installed = names_installed(mut db)?
     let t0 = std.sys.Clock.now()
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
-    let warnings = gate_steps(steps, names, asked_as, installed, names_present(mut db)?)?
+    let warnings = gate_steps(steps, names, asked_as, installed, names_present(mut db)?, opts.force)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
     let report = InstallReport { installed: [], already: already_of(names, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero() }
     for w in warnings { report.post.notes.push(w.clone()) }
@@ -302,7 +320,7 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
         stop_if_asked(report.installed, total - at)?
         let got = ready[at].clone()
         at = at + 1
-        keg_step(mut db, prefix, host, names, asked_as, s, got, post, mut report)?
+        keg_step(mut db, prefix, host, names, asked_as, s, got, opts.post, mut report)?
     }
     report
 }
@@ -528,7 +546,7 @@ fn audit_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, fix: b
     let gaps = decant.core.dep_gaps(recorded, cat, host)
     if !fix { return gaps }
     for g in gaps {
-        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, true, decant.core.Reason.Dependency)? }
+        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false }, decant.core.Reason.Dependency)? }
         for k in linked {
             if k.name != g.name { continue }
             decant.db.add_deps(mut db, k.id, g.absent) catch { e => { fail UseError.Db { why: e } } }
