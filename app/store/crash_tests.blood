@@ -8,14 +8,20 @@ fn expected_entries() -> Vec<str> {
     ["/p/store/D/hello", "/p/store/D/hello/2.12.3", "/p/store/D/hello/2.12.3/README", "/p/store/D/hello/2.12.3/bin-hello"]
 }
 
-/// The digest of the blob built by `hello()`. Built the same way in setup and run.
-fn blob_digest() -> decant.core.Digest64 fails { decant.core.DigestError, tar.Error } {
-    digest_of(gz(hello())?)?
-}
+/// The archive the sweep publishes, as constants, and the two entries it holds (the directories come from the extractor, not from
+/// entries). The sweep runs `setup()`, `run()` and `verify()` on the VM once per filesystem edge: on Blood 0.0.28 compressing the
+/// archive each time went over the VM's step budget, and the four-entry archive of `hello()` (two directory entries more) went over
+/// its byte cap. The last test of this file keeps the constants honest.
+fn crash_entries() -> Vec<Ent> { [exe("hello/2.12.3/bin-hello", "#!/bin/sh\n"), file("hello/2.12.3/README", "readme")] }
+
+const BLOB_GZ_HEX: str = "1f8b0800000000000003cb48cdc9c9d737d23334d233d64fcaccd3050b305015180081b9a929830104a0d1406068846083c40d0d8dcd8c19140c18e8004a8b4b128b1880b68e4ca0ac088a75fde20c2e86513002014afe0f727574f175656060a07efe3733316180e56f341a248b96ff0d4c4ccc47f33f3d40516a624a6e2ac3281805a360148c82110600c3e5db16000c0000"
+const BLOB_HEX: str = "7bffd140f0f1216d25e501665bcbf4678e98f2178aa631db11f47d1af349b877"
+
+fn blob_digest() -> decant.core.Digest64 fails { decant.core.DigestError } { decant.core.Digest64.parse(BLOB_HEX)? }
 
 layer PublishTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.tasks.Tasks } {
     fn setup() fails { std.sys.IoError } {
-        let bytes = gz(hello()) catch { e => { let _ = dbg("archive build failed"); fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "gz" } } }
+        let bytes = std.text.from_hex(BLOB_GZ_HEX) catch { e => { let _ = dbg("archive build failed"); fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "gz" } } }
         std.sys.Fs.make_dir_all("/p/cache")?
         std.sys.Fs.write_durable(CACHED, bytes, std.os.SyncMode.Stable)?
     }
@@ -52,6 +58,44 @@ test "crash sweep: at every cut the entry is absent or complete" {
         let _ = dbg(s.checks())
         let _ = dbg(s.first_bad())
         assert s.baseline()
+        assert s.passed()
+    }
+}
+
+test "crash sweep: the archive and digest constants are those of crash_entries()" {
+    let bytes = std.text.from_hex(BLOB_GZ_HEX)?
+    assert digest_of(bytes)?.hex() == BLOB_HEX
+    assert std.compress.gzip.decompress(bytes.view_of(), 1_000_000)? == tarball(crash_entries())?
+}
+
+// The part of the publish sequence that makes a tree durable before the rename (store/durable.blood), on its own. The sweep above
+// cannot say whether a missing fsync matters: it holds an archive of two files, the most that fits the VM's byte cap on Blood 0.0.28.
+
+layer SyncTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.tasks.Tasks } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/p/tmp")?
+    }
+
+    fn run() fails { std.sys.IoError } {
+        std.sys.Fs.write("/p/tmp/a", std.bytes.of_str("data"))?
+        std.sys.Fs.write("/p/tmp/b", std.bytes.of_str("more"))?
+        sync_tree("/p/tmp")?
+        std.sys.Fs.rename("/p/tmp", "/p/final")?
+    }
+
+    fn verify() -> bool fails { std.sys.IoError } {
+        if !std.sys.Fs.exists("/p/final")? { return true }
+        let a = std.sys.Fs.read_text("/p/final/a") catch { std.Malformed { .. } => { return false }, _ => ? }
+        let b = std.sys.Fs.read_text("/p/final/b") catch { std.Malformed { .. } => { return false }, _ => ? }
+        a == "data" && b == "more"
+    }
+}
+
+test "crash sweep: a tree made durable with sync_tree is complete wherever it is renamed into place" {
+    provide { std.tasks.Tasks.Deterministic, std.sim.SimDisk, std.sys.SimFs, SyncTarget } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.baseline()
+        assert s.edges() > 4
         assert s.passed()
     }
 }
