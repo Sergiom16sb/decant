@@ -5,7 +5,7 @@ fn parsed(a: Vec<str>) -> Result<Parsed, UsageError> { parse_args(a) }
 test "args: each command and its flags" {
     assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, post: true, force: false }, verify_index: false })
     assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, post: true, force: false }, verify_index: false })
-    assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true }, verify_index: false })
+    assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true, autoremove: true }, verify_index: false })
     assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true }, verify_index: false })
     assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" }, verify_index: false })
     assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.List, verify_index: false })
@@ -123,4 +123,13 @@ test "args: unlink takes names, link takes names and --force or -f" {
     assert parsed(["link", "--force"]) == .Err(UsageError.MissingName { cmd: "link" })
     assert parsed(["unlink", "--force", "a"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
     assert parsed(["link", "--verify-index", "a"]) == .Err(UsageError.IndexNotRead { cmd: "link" })
+}
+
+test "args: autoremove takes -n or --dry-run and no names, uninstall takes --no-autoremove" {
+    assert parsed(["autoremove"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Autoremove { dry_run: false }, verify_index: false })
+    assert parsed(["autoremove", "-n"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Autoremove { dry_run: true }, verify_index: false })
+    assert parsed(["autoremove", "--dry-run"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Autoremove { dry_run: true }, verify_index: false })
+    assert parsed(["autoremove", "jq"]) == .Err(UsageError.TooManyNames { cmd: "autoremove" })
+    assert parsed(["uninstall", "--no-autoremove", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: false, autoremove: false }, verify_index: false })
+    assert parsed(["uninstall", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: false, autoremove: true }, verify_index: false })
 }

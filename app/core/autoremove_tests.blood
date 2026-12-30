@@ -1,0 +1,30 @@
+namespace decant.core
+
+fn inst(name: str, on_request: bool, deps: Vec<str>) -> Installed { Installed { name: name.clone(), on_request, deps: deps.clone() } }
+
+test "autoremove: a dependency nothing needs is removable, one something still needs is not, and what was asked for never is" {
+    let got = removable([inst("app", true, ["lib"]), inst("lib", false, []), inst("orphan", false, []), inst("tool", true, [])])
+    assert got == ["orphan"]
+}
+
+test "autoremove: removing a formula frees its dependencies, dependents first" {
+    // app (asked) was uninstalled: top, mid and base are left, each only needed by the one above
+    let got = removable([inst("base", false, []), inst("mid", false, ["base"]), inst("top", false, ["mid"])])
+    assert got == ["top", "mid", "base"]
+}
+
+test "autoremove: a dependency that a kept formula needs stays, even when a removable one needs it too" {
+    let got = removable([inst("kept", true, ["shared"]), inst("gone", false, ["shared", "own"]), inst("shared", false, []), inst("own", false, [])])
+    assert got == ["gone", "own"]
+}
+
+test "autoremove: a cycle among formulae nobody asked for is not removed (each is needed by another), as Homebrew's does not" {
+    let got = removable([inst("a", false, ["b"]), inst("b", false, ["a"])])
+    assert got.len() == 0
+}
+
+test "autoremove: a formula that lists itself, or a dependency that is not installed, does not matter" {
+    let got = removable([inst("self", false, ["self", "ghost"]), inst("app", true, [])])
+    assert got == ["self"]
+    assert removable([]).len() == 0
+}

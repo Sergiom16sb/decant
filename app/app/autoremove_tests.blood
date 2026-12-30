@@ -1,0 +1,57 @@
+namespace decant.app
+
+// `autoremove_formulae` and the reason of a keg (docs/adr/0028).
+
+test "autoremove: the dependencies of an uninstalled formula go with it, dependents first, and a dry run changes nothing" {
+    let w = registry_of([published("base", "1.0", [], "BASE")?, published("mid", "1.0", ["base"], "MID")?, published("top", "1.0", ["mid"], "TOP")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["top"])?
+        assert autoremove_formulae(PREFIX, host()?, false)? == []
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, false)?
+        assert autoremove_formulae(PREFIX, host()?, true)? == ["mid 1.0", "base 1.0"]
+        assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency"
+        assert autoremove_formulae(PREFIX, host()?, false)? == ["mid 1.0", "base 1.0"]
+        assert kegs_line()? == ""
+        assert !exists("bin/mid")? && !exists("bin/base")?
+        assert autoremove_formulae(PREFIX, host()?, false)? == []
+    }
+}
+
+test "autoremove: a dependency that was installed again by name is asked for from then on, and stays" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        let again = try_install(["lib"])?
+        assert match again { .Ok(rep) => rep.already == ["lib"], .Err(_) => false }
+        assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked direct"
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        assert autoremove_formulae(PREFIX, host()?, false)? == []
+        assert kegs_line()? == "lib 1.0 linked direct"
+    }
+}
+
+test "autoremove: a dependency that another formula which was asked for still needs stays" {
+    let w = registry_of([published("shared", "1.0", [], "S")?, published("one", "1.0", ["shared"], "ONE")?, published("two", "1.0", ["shared"], "TWO")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["one", "two"])?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, false)?
+        assert autoremove_formulae(PREFIX, host()?, false)? == []
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["two"])?, false)?
+        assert autoremove_formulae(PREFIX, host()?, false)? == ["shared 1.0"]
+    }
+}
+
+test "autoremove: every version of a removable formula goes, and a formula only unlinked still counts as installed" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        let _ = unlink_formulae(PREFIX, roots(["tool"])?)?
+        // tool is asked for and only unlinked: lib is still needed by it
+        assert autoremove_formulae(PREFIX, host()?, false)? == []
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        assert autoremove_formulae(PREFIX, host()?, false)? == ["lib 1.0"]
+    }
+}
