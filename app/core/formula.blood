@@ -35,6 +35,9 @@ pub struct Formula {
     keg_only: bool,
     /// `keg_only` and the reason is `:versioned_formula`: Homebrew links such a formula when it is asked for and alone in its family (family.blood).
     versioned_keg_only: bool,
+    /// The other names of the formula (`aliases` of the API: `python`, `python3` for `python@3.15`). Homebrew links `opt/<alias>` to the keg; a name
+    /// that is not a plain name, or is the formula's own, is dropped (it is not an error: an alias is only a convenience).
+    aliases: Vec<str>,
     /// What Homebrew says to do after the keg is linked (`post_install_steps`, or a Ruby `post_install`).
     post_install: PostInstall,
     image: str,
@@ -156,6 +159,24 @@ fn keg_only_reason(root: std.json.Value) -> str {
 }
 
 /// Reasons that only hold on macOS: Homebrew ignores them on Linux, so the formula is linked there.
+/// The aliases of a record that can be a name under `opt/`: plain names (no tap, no slash), not the formula's own, once each, at most `MAX_ALIASES`.
+fn decode_aliases(root: std.json.Value, own: ValidName) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = match opt_field(root, "aliases") { .Some(l) => l, .None => { return out } }
+    if !list.is_array() { return out }
+    let seen: Set<str> = Set.new()
+    for i in 0..list.len() {
+        if out.len() >= MAX_ALIASES { break }
+        let item = list.at(i) catch { std.NotFound { .. } => { continue } }
+        let s = match item.as_str() { .Some(s) => s, .None => { continue } }
+        if std.text.contains(s, "/") { continue }
+        match ValidName.parse(s) { .Ok(n) => { if n != own && !seen.contains(n.token()) { seen.insert(n.token()); out.push(n.token()) } }, .Err(_) => {} }
+    }
+    out
+}
+
+pub const MAX_ALIASES: u64 = 32
+
 fn macos_only_reason(reason: str) -> bool {
     reason == ":provided_by_macos" || reason == ":shadowed_by_macos" || reason.starts_with(":provided_pre_")
 }
@@ -173,7 +194,8 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let system_deps = decode_system_deps(root)?
     let linux_deps = linux_variations(root)?
     let got = decode_files(root)?
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, post_install, image: got.0, files: got.1 })
+    let aliases = decode_aliases(root, name)
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, post_install, image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),

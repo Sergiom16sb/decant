@@ -687,3 +687,105 @@ test "install: a formula that is not keg-only leaves a linked versioned formula 
         assert exists("bin/pg@17")?
     }
 }
+
+/// A formula the API gives these aliases.
+fn aliased_pub(name: str, version: str, aliases: Vec<str>) -> Pub fails { tar.Error } {
+    let p = published(name, version, [], "BIN-${name}-${version}")?
+    let quoted: Vec<str> = []
+    for a in aliases { quoted.push("\"${a}\"") }
+    Pub { json: (p.json.0.clone(), p.json.1.replace("\"keg_only\":false", "\"keg_only\":false,\"aliases\":[${std.text.join(quoted, ",")}]")), blob: p.blob.clone() }
+}
+
+/// The `opt/` rows of the first keg named `name` in the ledger.
+fn opt_rows(name: str) -> Vec<str> needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    let out: Vec<str> = []
+    for r in decant.db.links_of(mut db, decant.db.kegs_named(mut db, decant.core.ValidName.parse(name)?)?[0].id)? { if r.path.starts_with("opt/") { out.push(r.path.clone()) } }
+    out
+}
+
+test "install: opt/<alias> is linked for each alias of the formula, recorded in the ledger, checked by doctor and removed with the keg" {
+    let w = registry_of([aliased_pub("py@3.15", "1.0", ["py", "py3", "py@3"])?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["py@3.15"])?
+        assert match r { .Ok(rep) => rep.post.notes.len() == 0, .Err(_) => false }
+        for a in ["py", "py3", "py@3", "py@3.15"] { assert target_of("opt/${a}")? == "../Cellar/py@3.15/1.0" }
+        assert read("opt/py3/bin/py@3.15")? == "BIN-py@3.15-1.0"
+        let paths = opt_rows("py@3.15")?
+        assert paths.len() == 4
+        assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
+        std.sys.Fs.remove("${PREFIX}/opt/py3")?
+        assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 1
+        let _ = run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, true)?
+        assert target_of("opt/py3")? == "../Cellar/py@3.15/1.0"
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["py@3.15"])?, false)?
+        assert !exists("opt/py")? && !exists("opt/py3")? && !exists("opt/py@3")?
+    }
+}
+
+test "install: a keg-only formula gets its aliases too" {
+    let p = aliased_pub("ssl@3", "1.0", ["ssl"])?
+    let k = Pub { json: (p.json.0.clone(), p.json.1.replace("\"keg_only\":false", "\"keg_only\":true")), blob: p.blob.clone() }
+    let w = registry_of([k])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["ssl@3"])?
+        assert target_of("opt/ssl")? == "../Cellar/ssl@3/1.0"
+        assert !exists("bin")?
+    }
+}
+
+test "install: an alias another keg has goes to the keg linked last; one that is a file or a link of the user's is left alone and reported" {
+    let w = registry_of([aliased_pub("one", "1.0", ["shared"])?, aliased_pub("two", "1.0", ["shared", "mine", "pre", "afile"])?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["one"])?
+        assert target_of("opt/shared")? == "../Cellar/one/1.0"
+        std.sys.Fs.make_dir_all("${PREFIX}/opt")?
+        std.sys.Fs.symlink("/somewhere/else", "${PREFIX}/opt/mine")?
+        std.sys.Fs.write("${PREFIX}/opt/afile", std.bytes.of_str("not a link"))?
+        // what a crash left: the right link, no row. It is adopted, not reported
+        std.sys.Fs.symlink("../Cellar/two/1.0", "${PREFIX}/opt/pre")?
+        let r = try_install(["two"])?
+        assert match r { .Ok(rep) => rep.post.notes == ["two: opt/mine is not a link decant made, so that alias is not linked", "two: opt/afile is not a link decant made, so that alias is not linked"], .Err(_) => false }
+        assert target_of("opt/shared")? == "../Cellar/two/1.0"
+        assert target_of("opt/mine")? == "/somewhere/else"
+        assert read("opt/afile")? == "not a link"
+        assert opt_rows("two")?.contains("opt/pre")
+        assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
+        // uninstalling the one that lost the alias does not touch it
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, false)?
+        assert target_of("opt/shared")? == "../Cellar/two/1.0"
+    }
+}
+
+test "upgrade and rollback: the aliases follow the version that is linked" {
+    let w = registry_of([aliased_pub("tool2", "1.0", ["tl"])?])
+    let n = registry_of([aliased_pub("tool2", "1.1", ["tl", "tl2"])?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool2"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        assert target_of("opt/tl")? == "../Cellar/tool2/1.1"
+        assert target_of("opt/tl2")? == "../Cellar/tool2/1.1"
+        assert target_of("opt/tool2")? == "../Cellar/tool2/1.1"
+        provide { FakeRegistry([], []) } {
+            let _ = rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool2"])?[0].clone())?
+        }
+        assert target_of("opt/tl")? == "../Cellar/tool2/1.0"
+        assert target_of("opt/tool2")? == "../Cellar/tool2/1.0"
+        assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
+    }
+}
+
+test "install: aliases survive the keg being unlinked for a family member" {
+    let a = aliased_pub("zz@17", "1.0", ["zz17"])?
+    let k = Pub { json: (a.json.0.clone(), a.json.1.replace("\"keg_only\":false", "\"keg_only\":true,\"keg_only_reason\":{\"reason\":\":versioned_formula\",\"explanation\":\"\"}")), blob: a.blob.clone() }
+    let w = registry_of([k, published("zz@18", "1.0", [], "BIN-zz@18")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["zz@17"])?
+        assert exists("bin/zz@17")?
+        let _ = try_install(["zz@18"])?
+        assert !exists("bin/zz@17")?
+        assert target_of("opt/zz17")? == "../Cellar/zz@17/1.0"
+        assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
+    }
+}

@@ -136,7 +136,19 @@ fn drop_leftovers(prefix: str, rows: Vec<decant.core.LinkRow>, plans: Vec<Plan>)
 /// Link `keg` into the prefix; if `old` is given, in the same transaction `old` is unlinked. Idempotent
 /// for a keg that is already linked.
 pub fn relink(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, old: Option<decant.core.Keg>) -> Linked needs { std.sys.Fs } fails { LinkError } {
-    let plans = precheck(mut db, prefix, keg.clone(), old.clone(), specs_for(prefix, keg)?)?
+    let specs = specs_for(prefix, keg)?
+    // the aliases the old version had under opt/ move to the new one (an upgrade, a rollback)
+    match old.clone() {
+        .Some(o) => {
+            let own = decant.core.opt_spec(keg.name.token(), keg.version.raw())
+            let was_own = "opt/${o.name.token()}"
+            for r in decant.db.links_of(mut db, o.id) catch { e => { fail db_err(e) } } {
+                if r.path.starts_with("opt/") && r.path != was_own { specs.push(decant.core.LinkSpec { path: r.path.clone(), target: own.target.clone() }) }
+            }
+        },
+        .None => {},
+    }
+    let plans = precheck(mut db, prefix, keg, old, specs)?
     let bad = conflicts_of(plans)
     if bad.len() > 0 { fail LinkError.Conflicts { paths: bad, held: held_by_others(mut db, plans)? } }
     let old_rows: Vec<decant.core.LinkRow> = match old.clone() { .Some(o) => decant.db.links_of(mut db, o.id) catch { e => { fail db_err(e) } }, .None => [] }
@@ -162,19 +174,87 @@ pub fn link_keg(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> L
 /// Returns how many links were removed.
 pub fn demote_to_keg_only(mut db: decant.db.State, prefix: str, keg: decant.core.Keg) -> u64 needs { std.sys.Fs } fails { LinkError } {
     let rows = decant.db.links_of(mut db, keg.id) catch { e => { fail db_err(e) } }
-    let opt = decant.core.opt_spec(keg.name.token(), keg.version.raw())
     let stale: Vec<decant.core.LinkRow> = []
-    for r in rows { if r.path != opt.path { stale.push(r.clone()) } }
+    let kept: Vec<decant.core.LinkRow> = []
+    for r in rows { if r.path.starts_with("opt/") { kept.push(r.clone()) } else { stale.push(r.clone()) } }
     let done: Result<(), LinkError> = decant.db.atomically(mut db, lift_db, |mut d| {
         try {
             decant.db.delete_links(mut d, keg.id) catch { e => { fail db_err(e) } }
-            decant.db.add_links(mut d, keg.id, [decant.core.LinkRow { path: opt.path.clone(), target: opt.target.clone() }]) catch { e => { fail db_err(e) } }
+            decant.db.add_links(mut d, keg.id, kept.clone()) catch { e => { fail db_err(e) } }
             decant.db.make_keg_only(mut d, keg.id) catch { e => { fail db_err(e) } }
             .Ok(())
         } catch { e => .Err(e) }
     })
     match done { .Ok(_) => {}, .Err(e) => { fail e } }
     remove_rows(prefix, stale)?
+}
+
+/// What to do with one alias under `opt/`.
+@derive(Eq, Show, Copy)
+enum AliasAction { Create, Adopt, TakeOver }
+
+/// What each alias needs, and the aliases that cannot be linked (a note each). An alias the keg has already is left.
+fn plan_aliases(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, aliases: Vec<str>, mut skipped: Vec<str>) -> Vec<(decant.core.LinkSpec, AliasAction)> needs { std.sys.Fs } fails { LinkError } {
+    let target = decant.core.opt_spec(keg.name.token(), keg.version.raw()).target
+    let mine: Set<str> = Set.new()
+    for r in decant.db.links_of(mut db, keg.id) catch { e => { fail db_err(e) } } { mine.insert(r.path.clone()) }
+    let paths: Vec<str> = []
+    for a in aliases { paths.push("opt/${a}") }
+    let owners = decant.db.link_owners(mut db, paths) catch { e => { fail db_err(e) } }
+    let todo: Vec<(decant.core.LinkSpec, AliasAction)> = []
+    for p in paths {
+        if mine.contains(p.clone()) { continue }
+        let spec = decant.core.LinkSpec { path: p.clone(), target: target.clone() }
+        let seen = try { decant.store.existing_at("${prefix}/${p}")? } catch { e => { fail io_err(e) } }
+        match alias_action(owners.lookup(p.clone()), seen, target) {
+            .Some(act) => { todo.push((spec, act)) },
+            .None => { skipped.push("${p} is not a link decant made") },
+        }
+    }
+    todo
+}
+
+/// `None` when the path holds something decant did not make.
+fn alias_action(owner: Option<i64>, seen: decant.core.Existing, target: str) -> Option<AliasAction> {
+    match owner {
+        .Some(_) => { return .Some(AliasAction.TakeOver) },
+        .None => {},
+    }
+    match seen {
+        decant.core.Existing.Missing => .Some(AliasAction.Create),
+        decant.core.Existing.Symlink { target: have } => { if have == target { .Some(AliasAction.Adopt) } else { .None } },
+        decant.core.Existing.Other => .None,
+    }
+}
+
+/// Link `opt/<alias>` to `keg` for each alias (Homebrew's `Keg#optlink`, issue #10, docs/adr/0020). An alias another keg has is taken over (Homebrew:
+/// the last one wins) in the same transaction; a file or a symlink that decant did not make is not touched and is reported; the right link with
+/// no row is adopted. Returns what was not linked and why.
+pub fn link_aliases(mut db: decant.db.State, prefix: str, keg: decant.core.Keg, aliases: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { LinkError } {
+    let skipped: Vec<str> = []
+    let todo = plan_aliases(mut db, prefix, keg, aliases, mut skipped)?
+    if todo.len() == 0 { return skipped }
+    let done: Result<(), LinkError> = decant.db.atomically(mut db, lift_db, |mut d| {
+        try { apply_aliases(mut d, prefix, keg.id, todo.clone())?; .Ok(()) } catch { e => .Err(e) }
+    })
+    match done { .Ok(_) => skipped, .Err(e) => { fail e } }
+}
+
+fn apply_aliases(mut d: decant.db.State, prefix: str, keg_id: i64, todo: Vec<(decant.core.LinkSpec, AliasAction)>) needs { std.sys.Fs } fails { LinkError } {
+    let made: Set<str> = Set.new()
+    let rows: Vec<decant.core.LinkRow> = []
+    for t in todo {
+        match t.1 {
+            AliasAction.Create => { try { decant.store.make_symlink_in(prefix, t.0, mut made)? } catch { e => { fail io_err(e) } } },
+            AliasAction.TakeOver => {
+                decant.db.delete_link_path(mut d, t.0.path) catch { e => { fail db_err(e) } }
+                try { decant.store.replace_symlink(prefix, t.0)? } catch { e => { fail io_err(e) } }
+            },
+            AliasAction.Adopt => {},
+        }
+        rows.push(decant.core.LinkRow { path: t.0.path.clone(), target: t.0.target.clone() })
+    }
+    decant.db.add_links(mut d, keg_id, rows) catch { e => { fail db_err(e) } }
 }
 
 /// Remove the symlinks of ledger rows that are no longer in the ledger.

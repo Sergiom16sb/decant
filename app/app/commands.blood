@@ -75,6 +75,15 @@ fn names_present(mut db: decant.db.State) -> Set<str> needs { std.sys.Fs } fails
     out
 }
 
+/// `opt/<alias>` for the keg `id` (docs/adr/0020). What cannot be linked is a note, not a failure: an alias is a convenience.
+fn link_aliases_of(mut db: decant.db.State, prefix: str, id: i64, f: decant.core.Formula, mut lines: PostLines) needs { std.sys.Fs } fails { UseError } {
+    if f.aliases.len() == 0 { return }
+    let keg = match decant.db.keg_by_id(mut db, id) catch { e => { fail UseError.Db { why: e } } } { .Some(k) => k, .None => { return } }
+    let name = f.name.token()
+    let skipped = link_aliases(mut db, prefix, keg, f.aliases) catch { e => { lines.notes.push("${name}: the aliases under opt/ were not linked (${std.text.show(e)})"); return } }
+    for x in skipped { lines.notes.push("${name}: ${x}, so that alias is not linked") }
+}
+
 /// Before a formula that is not keg-only is linked: the linked members of its family that Homebrew linked by the versioned rule go back to
 /// keg-only, as `Homebrew::Unlink.unlink_link_overwrite_formulae` does (`openssl@3` when `openssl@4` comes in).
 fn unlink_family(mut db: decant.db.State, prefix: str, name: decant.core.ValidName, mut lines: PostLines) needs { std.sys.Fs } fails { UseError } {
@@ -277,6 +286,7 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     if !keg_only { unlink_family(mut db, prefix, s.formula.name, mut report.post)? }
     let staged = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
     match family { .Link => { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }, _ => {} }
+    link_aliases_of(mut db, prefix, staged.id, s.formula, mut report.post)?
     if staged.kept.len() > 0 { report.post.notes.push("${name}: ${decant.core.printable(std.text.join(staged.kept, ", "))} holds Homebrew placeholders that only text files get; they stay as they are, as in Homebrew") }
     report.installed.push("${name} ${s.formula.version.raw()}")
     own_interpreters(prefix, host, s.formula, mut report.post)
@@ -368,8 +378,10 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
         if cur.auto_linked { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }
         own_interpreters(prefix, host, s.formula, mut lines)
         switch_to(mut db, prefix, host.built_for, s.formula.name, s.formula.version) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        link_aliases_of(mut db, prefix, staged.id, s.formula, mut lines)?
     } else {
-        let _ = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let dep = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        link_aliases_of(mut db, prefix, dep.id, s.formula, mut lines)?
         own_interpreters(prefix, host, s.formula, mut lines)
     }
     etc_var(prefix, s.formula)?

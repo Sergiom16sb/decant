@@ -146,6 +146,11 @@ pub fn link_owners(mut db: State, paths: Vec<str>) -> Map<str, i64> needs { std.
 /// is about a tenth of the cost of 100 single-path queries.
 const OWNERS_PER_QUERY: u64 = 100
 
+/// Forget the ledger row for one link path, whoever owns it.
+pub fn delete_link_path(mut db: State, path: str) needs { std.sys.Fs } fails { DbError } {
+    let _ = run(mut db.db, "DELETE FROM links WHERE link_path = ?", [text(path)])?
+}
+
 pub fn delete_links(mut db: State, keg_id: i64) needs { std.sys.Fs } fails { DbError } {
     let _ = run(mut db.db, "DELETE FROM links WHERE keg_id = ?", [int(keg_id)])?
 }

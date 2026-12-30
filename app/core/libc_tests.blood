@@ -12,7 +12,7 @@ fn toolchain() -> Vec<Formula> fails { NameError, VersionError, TagError, Digest
     [
         fm("glibc", ["linux-headers@6.8"], Cellar.AnySkipRelocation)?,
         fm("linux-headers@6.8", [], Cellar.AnySkipRelocation)?,
-        Formula { name: gcc.name.clone(), version: gcc.version.clone(), deps: gcc.deps.clone(), build_deps: [nm("make")?], system_deps: [SystemDep { name: nm("flex")?, since: .None, build: true }], linux_deps: [], keg_only: false, versioned_keg_only: false, post_install: PostInstall.Nothing, image: gcc.image.clone(), files: gcc.files.clone() },
+        Formula { name: gcc.name.clone(), version: gcc.version.clone(), deps: gcc.deps.clone(), build_deps: [nm("make")?], system_deps: [SystemDep { name: nm("flex")?, since: .None, build: true }], linux_deps: [], keg_only: false, versioned_keg_only: false, aliases: [], post_install: PostInstall.Nothing, image: gcc.image.clone(), files: gcc.files.clone() },
         fm("gmp", [], Cellar.AnySkipRelocation)?,
         fm("zstd", [], Cellar.AnySkipRelocation)?,
         fm("make", [], Cellar.AnySkipRelocation)?,
