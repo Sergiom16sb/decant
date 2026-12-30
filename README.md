@@ -26,7 +26,7 @@ On a Linux machine older than Homebrew's bottles (glibc below 2.39 or libstdc++ 
 
 ## Quick start
 
-You need the Blood toolchain **0.0.26** ([blood-lang.org](https://blood-lang.org)) and `git` (Blood fetches its packages with it).
+You need the Blood toolchain **0.0.28** ([blood-lang.org](https://blood-lang.org)) and `git` (Blood fetches its packages with it).
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
