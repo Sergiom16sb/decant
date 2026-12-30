@@ -156,3 +156,19 @@ test "aliases: at most MAX_ALIASES are read" {
     for i in 0..(MAX_ALIASES + 10) { many.push("\"a${i}\"") }
     assert decode(with_aliases("\"aliases\":[${std.text.join(many, ",")}],"))?.aliases.len() == MAX_ALIASES
 }
+
+fn with_about(fields: str) -> str {
+    "{\"name\":\"jq\",\"versions\":{\"stable\":\"1.8.2\"},\"revision\":0,\"dependencies\":[],\"keg_only\":false,${fields}\"post_install_defined\":false,\"bottle\":{\"stable\":{\"files\":{}}}}"
+}
+
+test "about: desc, homepage, license and the source path are read; absent, null or not text is empty" {
+    let a = decode(with_about("\"desc\":\"Lightweight JSON processor\",\"homepage\":\"https://jqlang.github.io/jq/\",\"license\":\"MIT\",\"ruby_source_path\":\"Formula/j/jq.rb\","))?.about
+    assert a == About { desc: "Lightweight JSON processor", homepage: "https://jqlang.github.io/jq/", license: "MIT", source_path: "Formula/j/jq.rb", stable: "1.8.2" }
+    assert decode(with_about(""))?.about == About { stable: "1.8.2", ..About.empty() }
+    assert decode(with_about("\"desc\":null,\"license\":null,"))?.about == About { stable: "1.8.2", ..About.empty() }
+    assert decode(with_about("\"license\":{\"any_of\":[\"MIT\"]},\"homepage\":7,"))?.about == About { stable: "1.8.2", ..About.empty() }
+    // the version of the formula has the revision, the stable version of the record has not
+    let f = decode(WGET)?
+    assert f.version.raw() == "1.25.0_1"
+    assert f.about.stable == "1.25.0"
+}

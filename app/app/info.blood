@@ -1,0 +1,91 @@
+namespace decant.app
+
+// The read-only commands that look at one formula or at the ledger: `info NAME...` and `leaves`. They never take the lock and
+// never write: `info` reads the formula API for what the formula is and the ledger for what is installed; `leaves` reads the ledger
+// alone, so it works without a network.
+
+fn joined_names(ns: Vec<decant.core.ValidName>) -> str {
+    let parts: Vec<str> = []
+    for n in ns { parts.push(n.token()) }
+    std.text.join(parts, ", ")
+}
+
+/// Homebrew's "Installed (on request)" and "Installed (as dependency)", from the reason of the keg that is linked (else the last one).
+fn installed_line(kegs: Vec<decant.core.Keg>) -> str {
+    let shown = match linked_of(kegs) { .Some(k) => k, .None => kegs[kegs.len() - 1].clone() }
+    match shown.reason { .Direct => "Installed (on request)", .Dependency => "Installed (as dependency)" }
+}
+
+/// The version in the header: the stable one of the record, or with its revision when the linked keg is older (Homebrew's `stable_version`).
+fn shown_version(f: decant.core.Formula, kegs: Vec<decant.core.Keg>) -> str {
+    match linked_of(kegs) {
+        .Some(k) => { if decant.core.PkgVersion.compare(f.version, k.version) == decant.core.Order.Greater { f.version.raw() } else { f.about.stable.clone() } },
+        .None => f.about.stable.clone(),
+    }
+}
+
+/// What `brew info NAME` prints, from the formula (`about` is untrusted text and goes through `printable`), the dependencies the formula has on this
+/// host and the kegs of it in the ledger. Homebrew's other lines (sizes and file counts, caveats, options, analytics) are not
+/// printed: decant does not walk the Cellar for them, and has no HEAD builds or options. A bottle client has no build dependencies to show
+/// (Homebrew hides them for a bottled formula too).
+pub fn info_lines(f: decant.core.Formula, deps: Vec<decant.core.ValidName>, kegs: Vec<decant.core.Keg>) -> Vec<str> {
+    let out: Vec<str> = []
+    let name = f.name.token()
+    out.push("==> ${name}: stable ${shown_version(f, kegs)}${if f.files.len() > 0 { " (bottled)" } else { "" }}${if f.keg_only { " [keg-only]" } else { "" }}")
+    if f.about.desc.len() > 0 { out.push(p(f.about.desc)) }
+    if f.about.homepage.len() > 0 { out.push(p(f.about.homepage)) }
+    if f.aliases.len() > 0 { out.push("Aliases: ${std.text.join(f.aliases, ", ")}") }
+    out.push(if kegs.len() > 0 { installed_line(kegs) } else { "Not installed" })
+    if f.about.source_path.len() > 0 { out.push("From: https://github.com/Homebrew/homebrew-core/blob/HEAD/${p(f.about.source_path)}") }
+    if f.about.license.len() > 0 { out.push("License: ${p(f.about.license)}") }
+    if kegs.len() > 0 {
+        out.push("==> Installed Versions")
+        for k in kegs { out.push("${name} ${k.version.raw()}${if k.state == decant.core.KegState.Linked && !k.keg_only { " [Linked]" } else { "" }}") }
+    }
+    if deps.len() > 0 {
+        out.push("==> Dependencies")
+        out.push("Required (${deps.len()}): ${joined_names(deps)}")
+    }
+    out
+}
+
+/// `decant info NAME...`: one block per formula, a blank line between blocks. An unknown formula is the 404 refusal of `install`.
+pub fn info_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let out: Vec<str> = []
+    for n in names {
+        let f = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if out.len() > 0 { out.push("") }
+        for l in info_lines(f, f.deps_for(host), kegs) { out.push(l.clone()) }
+    }
+    out
+}
+
+/// Which leaves `leaves` lists: all of them, the ones that were asked for, or the ones that only came in as a dependency.
+@derive(Eq, Show, Copy)
+pub enum LeafFilter { All, OnRequest, AsDependency }
+
+/// `decant leaves [--installed-on-request | --installed-as-dependency]`: the formulae with a linked keg that no other linked keg lists as a
+/// runtime dependency, by name, sorted (`brew leaves`). A keg that `rollback` left unlinked is not looked at.
+pub fn leaves_of(prefix: str, filter: LeafFilter) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let needed: Set<str> = Set.new()
+    for k in kegs {
+        if k.state != decant.core.KegState.Linked { continue }
+        let ds = decant.db.deps_of(mut db, k.id) catch { e => { fail UseError.Db { why: e } } }
+        for d in ds { needed.insert(d.clone()) }
+    }
+    let out: Vec<str> = []
+    for k in kegs {
+        if k.state != decant.core.KegState.Linked || needed.contains(k.name.token()) { continue }
+        let asked = k.reason == decant.core.Reason.Direct
+        if (filter == LeafFilter.OnRequest && !asked) || (filter == LeafFilter.AsDependency && asked) { continue }
+        out.push(k.name.token())
+    }
+    out.sort()
+    out
+}

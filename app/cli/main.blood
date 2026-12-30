@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | version | help
+//        | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [-r | -p] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | version")
+    err("usage: decant [--prefix DIR] install [--dry-run] [--no-post-install] NAME... | uninstall [--force] NAME... | upgrade [--no-post-install] [NAME...] | postinstall NAME... | rollback NAME | list | doctor [--fix] [--deps] | cleanup | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | version")
     2
 }
 
@@ -28,6 +28,7 @@ priv fn usage_text(e: UsageError) -> str {
         .MissingValue { flag } => "${flag} needs a value",
         .MissingName { cmd } => "${cmd} needs at least one formula name",
         .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
+        .Conflict { a, b } => "${a} and ${b} cannot be given together",
     }
 }
 
@@ -129,6 +130,19 @@ priv fn do_cleanup(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 
 priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let ls = try { decant.app.list_kegs(prefix)? } catch { e => { return code_of(e) } }
+    lines(ls)
+    0
+}
+
+priv fn do_info(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry } {
+    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let ls = try { decant.app.info_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
+    lines(ls)
+    0
+}
+
+priv fn do_leaves(prefix: str, filter: decant.app.LeafFilter) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let ls = try { decant.app.leaves_of(prefix, filter)? } catch { e => { return code_of(e) } }
     lines(ls)
     0
 }
@@ -243,6 +257,8 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host) -> u8 needs { std.
         .List => do_list(root),
         .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
         .Cleanup => do_cleanup(root),
+        .Info { names } => do_info(root, host, names),
+        .Leaves { filter } => do_leaves(root, filter),
         _ => usage(),
     }
 }

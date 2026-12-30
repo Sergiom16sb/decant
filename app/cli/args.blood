@@ -15,6 +15,9 @@ pub enum Cmd {
     Cleanup,
     /// `shellenv [SHELL]`: the shell is named here, or read from `$SHELL` by the caller.
     Shellenv { shell: Option<str> },
+    Info { names: Vec<str> },
+    /// `leaves [--installed-on-request] [--installed-as-dependency]`.
+    Leaves { filter: decant.app.LeafFilter },
     Help,
     Version,
 }
@@ -30,6 +33,8 @@ pub enum UsageError {
     MissingValue { flag: str },
     MissingName { cmd: str },
     TooManyNames { cmd: str },
+    /// Two flags that cannot be given together.
+    Conflict { a: str, b: str },
 }
 
 fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
@@ -107,13 +112,34 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         "list" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "list" }) }; .Ok(Cmd.List) },
         "doctor" => { let names = split_flags(tail, ["--fix", "--deps"], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
         "cleanup" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cleanup" }) }; .Ok(Cmd.Cleanup) },
+        "help" | "--help" | "-h" => .Ok(Cmd.Help),
+        "version" | "--version" | "-V" => .Ok(Cmd.Version),
+        _ => parse_query(word, tail),
+    }
+}
+
+/// The read-only commands.
+fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    match word {
+        "info" => {
+            let names = split_flags(tail, [], mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "info" }) }
+            .Ok(Cmd.Info { names })
+        },
+        "leaves" => {
+            let names = split_flags(tail, ["--installed-on-request", "-r", "--installed-as-dependency", "-p"], mut found)?
+            if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "leaves" }) }
+            let on_request = has(found, "--installed-on-request") || has(found, "-r")
+            let as_dependency = has(found, "--installed-as-dependency") || has(found, "-p")
+            if on_request && as_dependency { return .Err(UsageError.Conflict { a: "--installed-on-request", b: "--installed-as-dependency" }) }
+            .Ok(Cmd.Leaves { filter: if on_request { decant.app.LeafFilter.OnRequest } else if as_dependency { decant.app.LeafFilter.AsDependency } else { decant.app.LeafFilter.All } })
+        },
         "shellenv" => {
             let names = split_flags(tail, [], mut found)?
             if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "shellenv" }) }
             .Ok(Cmd.Shellenv { shell: if names.len() == 1 { .Some(names[0].clone()) } else { .None } })
         },
-        "help" | "--help" | "-h" => .Ok(Cmd.Help),
-        "version" | "--version" | "-V" => .Ok(Cmd.Version),
         _ => .Err(UsageError.UnknownCommand { word: word.clone() }),
     }
 }

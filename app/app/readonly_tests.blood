@@ -1,0 +1,153 @@
+namespace decant.app
+
+// The read-only commands (`info`, `leaves`) against the in-memory registry and disk of the other command tests.
+
+/// `p` with the descriptive fields of the API record added.
+fn described(p: Pub, extra: str) -> Pub {
+    Pub { json: (p.json.0.clone(), p.json.1.replace("\"keg_only\":false", "\"keg_only\":false,${extra}")), blob: p.blob.clone() }
+}
+
+fn about_json(desc: str) -> str {
+    "\"desc\":\"${desc}\",\"homepage\":\"https://example.org/x\",\"license\":\"MIT\",\"ruby_source_path\":\"Formula/t/tool.rb\""
+}
+
+fn shop_about() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.0", [], "LIB1")?, described(published("tool", "1.0", ["lib"], "TOOL1")?, about_json("A tool"))])
+}
+
+fn info_text(names: Vec<str>) -> str needs { decant.core.Registry, std.sys.Fs } fails { decant.core.NameError, decant.core.PrefixError, UseError } {
+    std.text.join(info_formulae(PREFIX, host()?, roots(names)?)?, "\n")
+}
+
+test "info: an installed formula shows what the API says, how it was installed, its kegs and its dependencies" {
+    let w = shop_about()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let want = std.text.join([
+            "==> tool: stable 1.0 (bottled)",
+            "A tool",
+            "https://example.org/x",
+            "Installed (on request)",
+            "From: https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/t/tool.rb",
+            "License: MIT",
+            "==> Installed Versions",
+            "tool 1.0 [Linked]",
+            "==> Dependencies",
+            "Required (1): lib",
+        ], "\n")
+        assert info_text(["tool"])? == want
+        // the dependency came in because tool needs it, and a record without description fields prints none of them
+        assert info_text(["lib"])? == "==> lib: stable 1.0 (bottled)\nInstalled (as dependency)\n==> Installed Versions\nlib 1.0 [Linked]"
+    }
+}
+
+test "info: a formula that is not installed says so, needs no ledger row, and several formulae are separated by a blank line" {
+    let w = shop_about()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let got = info_formulae(PREFIX, host()?, roots(["lib", "tool"])?)?
+        assert got.len() == 2 + 1 + 8
+        assert got[0] == "==> lib: stable 1.0 (bottled)"
+        assert got[1] == "Not installed"
+        assert got[2] == ""
+        assert got[3] == "==> tool: stable 1.0 (bottled)"
+        assert !std.text.join(got, "\n").contains("Installed Versions")
+        assert got[got.len() - 1] == "Required (1): lib"
+    }
+}
+
+test "info: an unknown formula is the refusal install gives, and text from the API cannot carry terminal control bytes" {
+    let evil = described(published("tool", "1.0", [], "T")?, "\"desc\":\"x\\u001b]0;owned\\u0007y\",\"license\":\"MIT\\u001b[31m\"")
+    let w = registry_of([evil])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let h = host()?
+        let missing = roots(["nosuch"])?
+        let r: Result<Vec<str>, UseError> = try { .Ok(info_formulae(PREFIX, h, missing)?) } catch { e => .Err(e) }
+        assert match r { .Err(e) => e.is_refusal() && render_error(e) == "no formula named nosuch", _ => false }
+        let got = info_text(["tool"])?
+        assert !got.contains("\u{1b}")
+        assert got.contains("x\\x1b]0;owned\\x07y")
+        assert got.contains("License: MIT\\x1b[31m")
+    }
+}
+
+test "info: keg-only is in the header, an unlinked version is listed without the Linked mark, a build dependency is its own line" {
+    let k = published("tool", "1.0", ["lib"], "TOOL1")?
+    let keg = Pub { json: (k.json.0.clone(), k.json.1.replace("\"keg_only\":false", "\"keg_only\":true")), blob: k.blob.clone() }
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, keg])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let got = info_text(["tool"])?
+        assert got.starts_with("==> tool: stable 1.0 (bottled) [keg-only]\n")
+        assert got.contains("\n==> Installed Versions\ntool 1.0\n")
+    }
+}
+
+test "info: a version that rollback left unlinked is still listed, build dependencies are not shown, and the header carries the revision only when the keg is older" {
+    let lib = published("lib", "1.0", [], "LIB1")?
+    let tool = published("tool", "1.0", ["lib"], "TOOL1")?
+    let tool2 = Pub { json: (tool.json.0.clone(), tool.json.1.replace("\"dependencies\":[\"lib\"],", "\"dependencies\":[\"lib\"],\"build_dependencies\":[\"cmake\"],")), blob: tool.blob.clone() }
+    let w = registry_of([lib, tool2])
+    let n = newer()?
+    let revised = Pub { json: (tool.json.0.clone(), tool.json.1.replace("\"revision\":0", "\"revision\":2")), blob: tool.blob.clone() }
+    let extra = published("extra", "1.0", [], "E")?
+    let extra2 = Pub { json: (extra.json.0.clone(), extra.json.1.replace("\"revision\":0", "\"revision\":2")), blob: extra.blob.clone() }
+    let r = registry_of([published("lib", "1.0", [], "LIB1")?, revised, extra2])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } {
+            assert info_text(["tool"])?.starts_with("==> tool: stable 1.0 (bottled)\nNot installed\n")
+            let _ = try_install(["tool"])?
+            assert !info_text(["tool"])?.contains("cmake")
+        }
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } {
+            // the keg is older than the served 1.0_2: Homebrew's header says so; not installed, it says the stable version
+            assert info_text(["tool"])?.starts_with("==> tool: stable 1.0_2 (bottled)\n")
+            assert info_text(["lib"])?.starts_with("==> lib: stable 1.0 (bottled)\n")
+            assert info_text(["extra"])? == "==> extra: stable 1.0 (bottled)\nNot installed"
+        }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let _ = upgrade_formulae(PREFIX, host()?, [], true)?
+            let got = info_text(["tool"])?
+            assert got.starts_with("==> tool: stable 1.1 (bottled)\n")
+            assert got.contains("==> Installed Versions\ntool 1.0\ntool 1.1 [Linked]\n")
+            assert got.ends_with("==> Dependencies\nRequired (1): lib")
+        }
+    }
+}
+
+test "leaves: kegs nothing else needs, by name and sorted, from the ledger alone" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.0", ["lib"], "TOOL1")?, published("zed", "1.0", [], "Z")?, published("alpha", "1.0", ["lib"], "A")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["zed", "tool", "alpha"])? }
+        // no registry at all: the ledger is enough
+        provide { FakeRegistry([], []) } {
+            assert leaves_of(PREFIX, LeafFilter.All)? == ["alpha", "tool", "zed"]
+            assert RegProbe.asked().len() == 0
+        }
+    }
+}
+
+test "leaves: the on-request and as-dependency filters follow the reason in the ledger" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.0", ["lib"], "TOOL1")?, published("orphan", "1.0", [], "O")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool", "orphan"])?
+        assert leaves_of(PREFIX, LeafFilter.OnRequest)? == ["orphan", "tool"]
+        assert leaves_of(PREFIX, LeafFilter.AsDependency)?.len() == 0
+        // removing what depended on lib makes lib a leaf that came in as a dependency
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        assert leaves_of(PREFIX, LeafFilter.AsDependency)? == ["lib"]
+        assert leaves_of(PREFIX, LeafFilter.OnRequest)? == ["orphan"]
+        assert leaves_of(PREFIX, LeafFilter.All)? == ["lib", "orphan"]
+    }
+}
+
+test "leaves: a keg that rollback left unlinked does not keep its old dependencies alive" {
+    let old = registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.0", ["lib"], "TOOL1")?])
+    let next = registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.1", [], "TOOL11")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(old.0.clone(), old.1.clone()) } { let _ = try_install(["tool"])? }
+        assert leaves_of(PREFIX, LeafFilter.All)? == ["tool"]
+        provide { FakeRegistry(next.0.clone(), next.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        // tool 1.0 (unlinked) still lists lib; tool 1.1 (linked) does not
+        assert leaves_of(PREFIX, LeafFilter.All)? == ["lib", "tool"]
+    }
+}
