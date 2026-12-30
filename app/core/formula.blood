@@ -40,6 +40,10 @@ pub struct Formula {
     aliases: Vec<str>,
     /// What Homebrew says to do after the keg is linked (`post_install_steps`, or a Ruby `post_install`).
     post_install: PostInstall,
+    /// `disabled` and `deprecated` (gate.blood).
+    standing: Standing,
+    /// `conflicts_with`: formulae that must not be linked while this one is (gate.blood).
+    conflicts: Vec<Conflict>,
     /// What `info` shows; untrusted text, printed only through `printable`.
     about: About,
     image: str,
@@ -197,6 +201,50 @@ fn decode_aliases(root: std.json.Value, own: ValidName) -> Vec<str> {
 }
 
 pub const MAX_ALIASES: u64 = 32
+pub const MAX_CONFLICTS: u64 = 64
+
+/// A flag that may be missing, null or of another type: false then (a wrong type must not make a formula unusable).
+fn flag_or_false(v: std.json.Value, key: str) -> bool {
+    match opt_field(v, key) { .Some(x) => x.as_bool() ?? false, .None => false }
+}
+
+/// `disabled` wins over `deprecated`, as `DeprecateDisable.type` has it. The reason, the date it is disabled on and the replacement are
+/// free text of the record: shown to the user through `printable`, never used in a path.
+fn decode_standing(root: std.json.Value) -> Standing {
+    if flag_or_false(root, "disabled") {
+        return .Disabled { why: Retired { reason: text_or_empty(root, "disable_reason"), until: text_or_empty(root, "disable_date"), replacement: text_or_empty(root, "disable_replacement_formula") } }
+    }
+    if flag_or_false(root, "deprecated") {
+        return .Deprecated { why: Retired { reason: text_or_empty(root, "deprecation_reason"), until: text_or_empty(root, "disable_date"), replacement: text_or_empty(root, "deprecation_replacement_formula") } }
+    }
+    .Current
+}
+
+/// The `i`th string of the `conflicts_with_reasons` list, or "" when the list is short, missing or not a list of strings.
+fn reason_at(list: Option<std.json.Value>, i: u64) -> str {
+    let l = match list { .Some(l) => l, .None => { return "" } }
+    if !l.is_array() { return "" }
+    let x = l.at(i) catch { std.NotFound { .. } => { return "" } }
+    x.as_str() ?? ""
+}
+
+/// `conflicts_with` and `conflicts_with_reasons` (parallel lists). A name that is not a plain formula name (a tap's, a cask's) is skipped, as
+/// Homebrew skips a conflict it cannot load.
+fn decode_conflicts(root: std.json.Value) -> Vec<Conflict> {
+    let out: Vec<Conflict> = []
+    let list = match opt_field(root, "conflicts_with") { .Some(l) => l, .None => { return out } }
+    if !list.is_array() { return out }
+    let reasons = opt_field(root, "conflicts_with_reasons")
+    for i in 0..list.len() {
+        if out.len() >= MAX_CONFLICTS { break }
+        let item = list.at(i) catch { std.NotFound { .. } => { continue } }
+        let s = match item.as_str() { .Some(s) => s, .None => { continue } }
+        if std.text.contains(s, "/") { continue }
+        let why = reason_at(reasons, i)
+        match ValidName.parse(s) { .Ok(n) => { out.push(Conflict { name: n, reason: why }) }, .Err(_) => {} }
+    }
+    out
+}
 
 fn macos_only_reason(reason: str) -> bool {
     reason == ":provided_by_macos" || reason == ":shadowed_by_macos" || reason.starts_with(":provided_pre_")
@@ -216,7 +264,7 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let linux_deps = linux_variations(root)?
     let got = decode_files(root)?
     let aliases = decode_aliases(root, name)
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, post_install, about: decode_about(root), image: got.0, files: got.1 })
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, post_install, standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),

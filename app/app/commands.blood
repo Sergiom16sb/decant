@@ -17,6 +17,8 @@ pub enum UseError {
     /// Another decant process holds the lock.
     Locked,
     NotInstalled { name: str },
+    /// The formula says it must not be installed now: it is disabled, or it conflicts with a linked formula (`decant.core.Formula.gate`).
+    Refused { name: str, why: decant.core.Refusal },
     /// No older version of this formula is installed.
     NoPrevious { name: str },
     /// `postinstall` found that the formula API serves another version than the installed one: its steps are not that keg's.
@@ -30,7 +32,7 @@ pub enum UseError {
 /// A refusal is something the user can fix; everything else is the environment failing (exit 2 and 1).
 pub fn UseError.is_refusal(e: UseError) -> bool {
     match e {
-        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } | .StaleSteps { .. } => true,
+        .Plan { .. } | .Locked | .NotInstalled { .. } | .NoPrevious { .. } | .StaleSteps { .. } | .Refused { .. } => true,
 
         .Install { why, .. } => match why {
             InstallError.HasDependents { .. } | InstallError.AnotherVersionLinked { .. } | InstallError.Link { .. } => true,
@@ -179,7 +181,23 @@ pub fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.
     defer decant.db.State.close(move db)
     let installed = names_installed(mut db)?
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
-    decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+    let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+    let _ = gate_steps(steps, names, decant.core.Reason.Direct, installed, names_present(mut db)?)?
+    steps
+}
+
+/// Ask each formula of the plan whether it may be installed now (before any download), and return the warnings of the deprecated ones.
+fn gate_steps(steps: Vec<decant.core.Step>, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, linked: Set<str>, present: Set<str>) -> Vec<str> fails { UseError } {
+    let notes: Vec<str> = []
+    for s in steps {
+        let reason = if contains_name(names, s.formula.name) { asked_as } else { decant.core.Reason.Dependency }
+        let links = match decant.core.versioned_link(s.formula, reason, present) { .Link => true, _ => !s.formula.keg_only }
+        match s.formula.gate(linked, links) {
+            .Err(why) => { fail UseError.Refused { name: s.formula.name.token(), why } },
+            .Ok(warning) => { match warning { .Some(t) => { notes.push(t) }, .None => {} } },
+        }
+    }
+    notes
 }
 
 /// Make `<prefix>/lib/ld.so` point at the machine's loader, which relocated programs name as their interpreter.
@@ -247,8 +265,10 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     let t0 = std.sys.Clock.now()
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+    let warnings = gate_steps(steps, names, asked_as, installed, names_present(mut db)?)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
     let report = InstallReport { installed: [], already: already_of(names, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero() }
+    for w in warnings { report.post.notes.push(w.clone()) }
     report.phases.plan = std.sys.Clock.now() - t0
     // Every bottle first, several at a time; then the kegs, one at a time and in plan order (dependencies
     // first), which is the only part that writes the state file and the links.

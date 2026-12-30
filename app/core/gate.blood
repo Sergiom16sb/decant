@@ -1,0 +1,78 @@
+namespace decant.core
+
+// What a formula says about whether it should be installed at all (docs/adr/0024): `disabled` and `deprecated`, and `conflicts_with`.
+// Homebrew refuses a disabled formula and warns about a deprecated one before any download (`formula_installer.rb:331`), and refuses to
+// install a formula that links while a formula it conflicts with is linked (`check_conflicts`, `formula_installer.rb:659`). The text of
+// the messages is Homebrew's (`deprecate_disable.rb:77`). Pure: no field here is read from anywhere but the formula.
+
+/// Why and when a formula was retired, as the API says it; "" for what it does not say.
+@derive(Eq, Show)
+pub struct Retired { reason: str, until: str, replacement: str }
+
+@derive(Eq, Show)
+pub enum Standing {
+    Current,
+    Deprecated { why: Retired },
+    Disabled { why: Retired },
+}
+
+/// `conflicts_with`: a formula that cannot be linked next to this one, and the reason Homebrew gives.
+@derive(Eq, Show)
+pub struct Conflict { name: ValidName, reason: str }
+
+@derive(Eq, Show)
+pub enum Refusal {
+    /// The whole sentence of Homebrew's message.
+    Disabled { text: str },
+    /// The linked formulae in the way, each with its reason.
+    Conflicts { with: Vec<(str, str)> },
+}
+
+/// Homebrew's phrase for a reason symbol (`FORMULA_DEPRECATE_DISABLE_REASONS`); any other text is used as it is.
+fn reason_phrase(reason: str) -> str {
+    match reason {
+        "does_not_build" => "does not build",
+        "no_license" => "has no license",
+        "repo_archived" => "has an archived upstream repository",
+        "repo_removed" => "has a removed upstream repository",
+        "unmaintained" => "is not maintained upstream",
+        "unreachable" => "is no longer reliably reachable upstream",
+        "unsupported" => "is not supported upstream",
+        "deprecated_upstream" => "is deprecated upstream",
+        "versioned_formula" => "is a versioned formula",
+        "checksum_mismatch" => "was built with an initially released source file that had a different checksum than the current one. Upstream's repository might have been compromised. We can re-package this once upstream has confirmed that they retagged their release",
+        _ => reason.clone(),
+    }
+}
+
+/// `foo has been disabled because it is not maintained upstream! It was disabled on 2026-12-08.`, as `brew` words it.
+fn standing_sentence(name: str, word: str, why: Retired, disabled: bool) -> str {
+    let out = if why.reason.len() > 0 { "${name} has been ${word} because it ${printable(reason_phrase(why.reason))}!" } else { "${name} has been ${word}!" }
+    if why.until.len() > 0 { out = "${out} ${if disabled { "It was disabled on" } else { "It will be disabled on" }} ${printable(why.until)}." }
+    if why.replacement.len() > 0 { out = "${out}\nReplacement:\n  decant install ${printable(why.replacement)}" }
+    out
+}
+
+/// The sentence for a disabled or deprecated formula, `None` for a current one.
+pub fn Formula.standing_text(f: Formula) -> Option<str> {
+    match f.standing {
+        .Current => .None,
+        .Deprecated { why } => .Some(standing_sentence(f.name.token(), "deprecated", why, false)),
+        .Disabled { why } => .Some(standing_sentence(f.name.token(), "disabled", why, true)),
+    }
+}
+
+/// Whether `f` may be installed now: `Err` when it is disabled, or when it will be linked while a formula it conflicts with is
+/// (`linked` holds the formulae with a linked keg); `Ok` with the warning for a deprecated one. `links` is whether the keg will be linked.
+pub fn Formula.gate(f: Formula, linked: Set<str>, links: bool) -> Result<Option<str>, Refusal> {
+    match f.standing {
+        .Disabled { .. } => { return .Err(Refusal.Disabled { text: f.standing_text() ?? "" }) },
+        _ => {},
+    }
+    if links {
+        let with: Vec<(str, str)> = []
+        for c in f.conflicts { if c.name != f.name && linked.contains(c.name.token()) { with.push((c.name.token(), c.reason.clone())) } }
+        if with.len() > 0 { return .Err(Refusal.Conflicts { with }) }
+    }
+    .Ok(f.standing_text())
+}
