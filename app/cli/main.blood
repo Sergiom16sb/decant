@@ -51,8 +51,33 @@ priv fn code_of(e: decant.app.UseError) -> u8 needs { std.sys.Stdio } {
 
 priv fn lines(ls: Vec<str>) needs { std.sys.Stdio } { for l in ls { out(l) } }
 
+/// What a user typed, as the formulae it stands for: an alias or an old name that the formula API does not know is looked up in the
+/// signed formula index (ADR-0023). A line on stderr says what a name turned into.
+priv fn formula_names(prefix: str, names: Vec<decant.core.ValidName>) -> Vec<decant.core.ValidName> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+    let keys = decant.sig.homebrew_keys()
+    let out: Vec<decant.core.ValidName> = []
+    for n in names {
+        let r = decant.app.formula_name(prefix, CACHE_SECONDS, keys, n)
+        match r.note { .Some(s) => { err(s) }, .None => {} }
+        out.push(r.name.clone())
+    }
+    out
+}
+
+/// The same for names of installed formulae: from the ledger, with no network (ADR-0023).
+priv fn installed_names(prefix: str, names: Vec<decant.core.ValidName>) -> Result<Vec<decant.core.ValidName>, u8> needs { std.sys.Stdio, std.sys.Fs } {
+    let got = try { decant.app.installed_name(prefix, names)? } catch { e => { return .Err(code_of(e)) } }
+    let out: Vec<decant.core.ValidName> = []
+    for r in got {
+        match r.note { .Some(s) => { err(s) }, .None => {} }
+        out.push(r.name.clone())
+    }
+    .Ok(out)
+}
+
 priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, post: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
-    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = formula_names(prefix, typed)
     if dry_run {
         let steps = try { decant.app.plan_install(prefix, host, names)? } catch { e => { return code_of(e) } }
         for s in steps { out("would install ${s.formula.name.token()} ${s.formula.version.raw()}") }
@@ -82,14 +107,16 @@ priv fn timing_line(p: decant.app.Phases) -> str {
 }
 
 priv fn do_uninstall(prefix: str, host: decant.core.Host, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let gone = try { decant.app.uninstall_formulae(prefix, host, names, force)? } catch { e => { return code_of(e) } }
     for g in gone { out("removed ${g}") }
     0
 }
 
 priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
-    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let got = try { decant.app.upgrade_formulae(prefix, host, names, post)? } catch { e => { return code_of(e) } }
     if got.0.len() == 0 { out("nothing to upgrade") }
     for d in got.0 { out("upgraded ${d}") }
@@ -97,7 +124,8 @@ priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: boo
 }
 
 priv fn do_postinstall(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry, decant.core.PostRunner } {
-    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let got = try { decant.app.postinstall_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
     if got.done.len() == 0 && got.failed.len() == 0 { out("nothing to run") }
     report_post(got)
@@ -135,8 +163,9 @@ priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     0
 }
 
-priv fn do_info(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry } {
-    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+priv fn do_info(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = formula_names(prefix, typed)
     let ls = try { decant.app.info_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
     lines(ls)
     0
@@ -149,14 +178,16 @@ priv fn do_leaves(prefix: str, filter: decant.app.LeafFilter) -> u8 needs { std.
 }
 
 priv fn do_outdated(prefix: str, raw: Vec<str>, show: decant.app.OutdatedShow) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry } {
-    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let found = try { decant.app.outdated_kegs(prefix, names)? } catch { e => { return code_of(e) } }
     lines(decant.app.render_outdated(found, show))
     0
 }
 
-priv fn do_deps(prefix: str, host: decant.core.Host, raw: Vec<str>, opts: decant.app.DepsOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Registry, std.tasks.Tasks } {
-    let names = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+priv fn do_deps(prefix: str, host: decant.core.Host, raw: Vec<str>, opts: decant.app.DepsOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, std.tasks.Tasks } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = if opts.installed { match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } } } else { formula_names(prefix, typed) }
     let ls = try { decant.app.deps_lines(prefix, host, names, opts)? } catch { e => { return code_of(e) } }
     lines(ls)
     0

@@ -1,0 +1,52 @@
+namespace decant.app
+
+// The name the user typed, and the formula it stands for (ADR-0023): `python` and `python3` are aliases of `python@3.15`, and
+// `alloy` is an old name of `alloy-analyzer`. The per-formula endpoint knows only real names (404 for the others), so an alias is
+// looked up in the signed formula index, and only when the endpoint has just said that the name is not a formula. A name that
+// is installed is looked up in the ledger instead, without the network.
+
+/// A name to use, and a sentence for the user when it is not the one they typed.
+pub struct Named { name: decant.core.ValidName, note: Option<str> }
+
+fn is_not_found(e: decant.core.NetError) -> bool { e == decant.core.NetError.Status { code: 404u16 } }
+
+/// `typed` itself when the registry has a formula by that name (or cannot say: the command then fails as it always has); the
+/// formula it is an alias or an old name of when the registry has none and the signed index names one. The index is read and
+/// verified as `--verify-index` does (cached, revalidated); if it cannot be, the name stays and the note says why.
+pub fn formula_name(root: str, ttl: i64, keys: [decant.sig.TrustedKey], typed: decant.core.ValidName) -> Named needs { decant.core.Registry, std.sys.Fs, std.sys.Clock } {
+    let same = Named { name: typed.clone(), note: .None }
+    let asked: Result<str, decant.core.NetError> = try { .Ok(decant.core.Registry.formula_json(typed)?) } catch { e => .Err(e) }
+    match asked {
+        .Ok(_) => { return same },
+        .Err(e) => { if !is_not_found(e) { return same } },
+    }
+    let opened = try { open_index(root, ttl, keys)? } catch { e => {
+        let why = match e { .Net { why } => "could not get the formula index: ${net_text(why)}", .Rejected { .. } => render_index_error(e.clone()) }
+        return Named { name: typed.clone(), note: .Some("could not look ${decant.core.printable(typed.token())} up as an alias: ${why}") }
+    } }
+    let target = match opened.index.resolve(typed.token()) { .Some(t) => t, .None => { return same } }
+    match decant.core.ValidName.parse(target) {
+        .Ok(n) => Named { name: n, note: .Some("${typed.token()} is ${n.token()}") },
+        .Err(_) => same,
+    }
+}
+
+/// The installed formula that `typed` names: itself when some version of it is installed, the formula whose keg has `opt/<typed>` (an
+/// alias it was installed with) otherwise, and `typed` again when neither. Reads the ledger only.
+pub fn installed_name(prefix: str, typed: Vec<decant.core.ValidName>) -> Vec<Named> needs { std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let out: Vec<Named> = []
+    for n in typed {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if kegs.len() > 0 { out.push(Named { name: n.clone(), note: .None }); continue }
+        let owners = decant.db.link_owners(mut db, ["opt/${n.token()}"]) catch { e => { fail UseError.Db { why: e } } }
+        let owner = match owners.lookup_str("opt/${n.token()}") { .Some(id) => id, .None => { out.push(Named { name: n.clone(), note: .None }); continue } }
+        let keg = decant.db.keg_by_id(mut db, owner) catch { e => { fail UseError.Db { why: e } } }
+        match keg {
+            .Some(k) => { out.push(Named { name: k.name.clone(), note: .Some("${n.token()} is ${k.name.token()}") }) },
+            .None => { out.push(Named { name: n.clone(), note: .None }) },
+        }
+    }
+    out
+}

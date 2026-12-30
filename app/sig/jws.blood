@@ -93,8 +93,9 @@ pub fn homebrew_keys() -> Vec<TrustedKey> {
 @derive(Eq, Show, Copy)
 struct Slot { from: u64, to: u64 }
 
-/// A verified index: the signed payload as it was published, and where each formula sits in it.
-pub struct SignedIndex { priv payload: str, priv slots: Map<str, Slot> }
+/// A verified index: the signed payload as it was published, where each formula sits in it, and the other names that
+/// lead to a formula (its `aliases` and `oldnames`, each to the formula's name).
+pub struct SignedIndex { priv payload: str, priv slots: Map<str, Slot>, priv others: Map<str, str> }
 
 /// How many formulae the index holds.
 pub fn SignedIndex.len(i: SignedIndex) -> u64 { i.slots.len() }
@@ -104,6 +105,15 @@ pub fn SignedIndex.len(i: SignedIndex) -> u64 { i.slots.len() }
 pub fn SignedIndex.formula_json(i: SignedIndex, name: str) -> Option<str> {
     let at = match i.slots.lookup_str(name) { .Some(a) => a, .None => { return .None } }
     .Some(i.payload[at.from..at.to].clone())
+}
+
+/// The formula that `name` is an alias or an old name of, or `None` when `name` is itself a formula (it names what it names) or
+/// is not known. Homebrew looks an alias up before a formula of the same name (`Formulary.tap_formula_name_type`); the two never
+/// meet in homebrew-core (checked 2026-12-30 over 8 818 formulae: 0 names are also an alias or an old name, 0 alias or old name
+/// is claimed twice), so answering "the formula" first is the same answer. If one name were claimed twice, the first formula wins.
+pub fn SignedIndex.resolve(i: SignedIndex, name: str) -> Option<str> {
+    if i.slots.contains_str(name) { return .None }
+    match i.others.lookup_str(name) { .Some(n) => .Some(n.clone()), .None => .None }
 }
 
 fn b64url(s: str) -> Result<Vec<u8>, Refusal> {
@@ -154,11 +164,12 @@ fn pick_signature(sigs: std.json.Value, keys: [TrustedKey]) -> Result<Picked, Re
 /// twice. An element's text is `raw_bytes` of the JSON reader's node; its place in the payload is found by walking a cursor
 /// past the separators (only whitespace and commas lie between two elements), so a formula is handed out as the exact bytes
 /// that were signed. `jws_tests.blood` pins that against whitespace, braces and quotes inside strings, and non-ASCII text.
-fn scan_payload(payload: str) -> Result<Map<str, Slot>, Refusal> {
+fn scan_payload(payload: str) -> Result<(Map<str, Slot>, Map<str, str>), Refusal> {
     let doc = std.json.Doc.parse_bytes_with(payload, std.json.ParseOptions { max_depth: MAX_DEPTH, ..std.json.ParseOptions {} }) catch { std.json.Bad { .. } => { return .Err(Refusal.BadPayload) } }
     let root = doc.root()
     if !root.is_array() || root.len() == 0 { return .Err(Refusal.BadPayload) }
     let slots: Map<str, Slot> = Map.with_capacity(root.len())
+    let others: Map<str, str> = Map.new()
     let elems = root.elems()
     let cursor = 0u64
     loop {
@@ -168,15 +179,28 @@ fn scan_payload(payload: str) -> Result<Map<str, Slot>, Refusal> {
         if slots.contains_str(key) { return .Err(Refusal.BadPayload) }
         while cursor < payload.len() && payload.byte(cursor) != 123u8 { cursor = cursor + 1u64 }
         let to = cursor + el.raw_bytes().len()
-        slots.insert(key, Slot { from: cursor, to: to })
+        slots.insert(key.clone(), Slot { from: cursor, to: to })
         cursor = to
+        for list in ["aliases", "oldnames"] { other_names(el, list, key, mut others) }
     }
-    .Ok(slots)
+    .Ok((slots, others))
+}
+
+/// The strings of the array `list` of the formula `el` (when it has one), each kept as a way to `name`; the first claim stays.
+fn other_names(el: std.json.DocNode, list: str, name: str, mut others: Map<str, str>) {
+    let arr = match el.get(list) { .Some(a) => a, .None => { return } }
+    if !arr.is_array() { return }
+    let it = arr.elems()
+    loop {
+        let one = match it.next(arr) { .Some(x) => x, .None => { break } }
+        let text = match one.as_str() { .Some(t) => t, .None => { continue } }
+        if !others.contains_str(text) { others.insert(text, name.clone()) }
+    }
 }
 
 fn index_payload(move payload: str) -> Result<SignedIndex, Refusal> {
-    let slots = scan_payload(payload)?
-    .Ok(SignedIndex { payload: payload, slots: slots })
+    let scanned = scan_payload(payload)?
+    .Ok(SignedIndex { payload: payload, slots: scanned.0, others: scanned.1 })
 }
 
 /// Verify `envelope` (the bytes of `formula.jws.json`) against `keys`, and read the payload only if it verifies.

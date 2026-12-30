@@ -58,6 +58,8 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | `deps [--installed] [-1\|--direct] [--union] [NAME...]` | what the formulae depend on, one name per line, sorted: the resolver's closure for this host (the same code `install` runs; several names give the dependencies they share, `--union` all of them), or with `--installed` what the ledger recorded for the linked kegs, without the network (no names: `name: dep dep` for each) |
 | `shellenv [SHELL]` | print the lines that put the prefix `bin`/`sbin` on `PATH`, `MANPATH` and `INFOPATH`, byte for byte as `brew shellenv` does (bash, sh, zsh, fish, csh, tcsh, pwsh; no `HOMEBREW_REPOSITORY`); use it as `eval "$(decant shellenv)"`. No network |
 
+A name can be an alias or an old name (`python`, `python3`, `alloy`): when the formula API does not know it, decant looks it up in Homebrew's signed formula index; `uninstall` and `upgrade` take the aliases an installed formula was linked with, with no network ([ADR-0023](docs/adr/0023-names-typed-by-the-user.md)).
+
 `--prefix DIR` and `--verify-index` go before or after the command word. `--verify-index` (for `install`, `upgrade`, `postinstall`, `doctor --deps`, `info`, `outdated` and `deps`) checks Homebrew's signature on the formula index and installs only from the signed formulae; a signature that does not verify ends the command with status 2 and nothing falls back to the unsigned metadata. It is off by default because it costs a 5.6 MB download, 105 MB of memory and 0.25 s per command, and what it relies on is as unaudited as the TLS it backs up ([ADR-0021](docs/adr/0021-signed-formula-index.md), [SECURITY](docs/SECURITY.md) S20).
 
 ## What it does differently
