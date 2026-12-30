@@ -10,7 +10,7 @@ Public endpoints: `https://formulae.brew.sh/api/formula/<name>.json` and the bul
 
 1. Read `.../api/formula/<name>.json` for each formula in the plan (breadth-first through dependencies) and cache the file with its `ETag` and fetch time under `cache/api/`. Default TTL 10 minutes, configurable. A corrupt or oversized cache entry is a miss (R20).
 2. `search` and `info` for names not yet fetched use the bulk `formula.json`, fetched at most once per TTL, size-capped (malt caps metadata at 50 MB, R08).
-3. Signature verification of `formula.jws.json` is **not** in v1 (the format and the key distribution have not been read by us). It is the first hardening candidate: when done, the unsigned per-formula path becomes a fallback with a warning.
+3. Signature verification of `formula.jws.json` is **not** in v1. The format, the key and the design are in [ADR-0021](0021-signed-formula-index.md): an opt-in check of the signed bulk index, whose elements replace the per-formula fetch while it is on. It is never a fallback: a failed signature is a refusal, not a retreat to the unsigned path.
 4. The digest in the JSON is the only integrity anchor for a bottle (S06). Document that this is only as strong as the transport.
 
 ## Consequences

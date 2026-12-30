@@ -98,7 +98,7 @@ Why these three: malt is the most complete and has the best written architecture
 - GHCR redirect and cross-host `Authorization` behaviour (R07, R08): capture one real request in K0.
 - Whether every `post_install_defined: true` formula is expressible as `post_install_steps`: answered on 2026-12-29, the API has `post_install_defined: false` for all 8 811 formulae and 166 with steps (ADR-0014).
 - The `requirements` field has no documented shape (Z keeps it opaque, `types.rs:149`): find a required formula before deciding what to refuse.
-- Homebrew signs `formula.jws.json`; we read the unsigned per-formula JSON. Verifying the signature is a candidate hardening step (ADR-0004).
+- Homebrew signs `formula.jws.json` (RSASSA-PSS SHA-512, key `homebrew-1` shipped in the `brew` repository) and no longer installs from the unsigned per-formula JSON; we read the unsigned one by default. The format, the key and the opt-in check are in ADR-0021.
 
 ## 6. Licence duties
 
