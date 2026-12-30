@@ -138,3 +138,21 @@ test "build dependencies are read for the tree that keeps gcc and glibc from dep
     assert names(f.deps).len() == 0
     assert match refusal(HELLO.replace("\"build_dependencies\":[\"x\"]", "\"build_dependencies\":3")) { FormulaError.WrongType { .. } => true, _ => false }
 }
+
+fn with_aliases(aliases: str) -> str {
+    "{\"name\":\"python@3.15\",\"versions\":{\"stable\":\"3.15.3\"},\"revision\":0,\"dependencies\":[],\"keg_only\":false,${aliases}\"post_install_defined\":false,\"bottle\":{\"stable\":{\"files\":{}}}}"
+}
+
+test "aliases: plain names are kept in order; a slash, a tap name, the formula's own name, a repeat, a bad character and a non-string are dropped; none is not an error" {
+    assert decode(with_aliases("\"aliases\":[\"python\",\"python3\",\"python@3\"],"))?.aliases == ["python", "python3", "python@3"]
+    assert decode(with_aliases("\"aliases\":[\"a/b\",\"homebrew/core/zzz\",\"python@3.15\",\"x\",\"x\",\"Bad Name\",7,\"..\",\"ok.js\"],"))?.aliases == ["x", "ok.js"]
+    assert decode(with_aliases(""))?.aliases == []
+    assert decode(with_aliases("\"aliases\":\"python\","))?.aliases == []
+    assert decode(with_aliases("\"aliases\":null,"))?.aliases == []
+}
+
+test "aliases: at most MAX_ALIASES are read" {
+    let many: Vec<str> = []
+    for i in 0..(MAX_ALIASES + 10) { many.push("\"a${i}\"") }
+    assert decode(with_aliases("\"aliases\":[${std.text.join(many, ",")}],"))?.aliases.len() == MAX_ALIASES
+}
