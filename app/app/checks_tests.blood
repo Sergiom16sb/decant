@@ -94,3 +94,24 @@ test "checks: a keg-only formula that was unlinked is not reported as an unlinke
         assert run_advice(PREFIX, facts(good_path(), ""), ["check_for_unlinked_but_not_keg_only"])? == []
     }
 }
+
+test "checks: regular library, pkg-config and header files that no keg linked are named; links and other kinds of file are not" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        assert run_advice(PREFIX, facts(good_path(), ""), ["check_for_stray_files"])? == []
+        std.sys.Fs.make_dir_all("/dt/lib/pkgconfig")?
+        std.sys.Fs.make_dir_all("/dt/share/pkgconfig")?
+        std.sys.Fs.make_dir_all("/dt/include/deep/er")?
+        std.sys.Fs.make_dir_all("/dt/lib/python3.12/site-packages")?
+        for p in ["/dt/lib/libx.so", "/dt/lib/liby.so.1.2", "/dt/lib/libz.dylib", "/dt/lib/libq.a", "/dt/lib/libq.la", "/dt/lib/pkgconfig/q.pc", "/dt/share/pkgconfig/s.pc", "/dt/include/deep/er/q.h", "/dt/include/top.h"] { std.sys.Fs.write(p, std.bytes.of_str("x"))? }
+        // what is not looked at: a link, a file of another kind, a file deeper than lib, a header-less include file
+        std.sys.Fs.symlink("../Cellar/tool/1.0/lib/libok.so", "/dt/lib/libok.so")?
+        std.sys.Fs.write("/dt/lib/README", std.bytes.of_str("x"))?
+        std.sys.Fs.write("/dt/lib/python3.12/site-packages/m.so", std.bytes.of_str("x"))?
+        std.sys.Fs.write("/dt/include/notes.txt", std.bytes.of_str("x"))?
+        let a = run_advice(PREFIX, facts(good_path(), ""), ["check_for_stray_files"])?
+        assert a.len() == 1
+        assert a[0].ends_with("Unexpected files:\n  lib/libx.so\n  lib/liby.so.1.2\n  lib/libz.dylib\n  lib/libq.a\n  lib/libq.la\n  lib/pkgconfig/q.pc\n  share/pkgconfig/s.pc\n  include/deep/er/q.h\n  include/top.h")
+    }
+}
