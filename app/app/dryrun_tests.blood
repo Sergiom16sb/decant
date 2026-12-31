@@ -1,0 +1,83 @@
+namespace decant.app
+
+// `-n` and `--ignore-dependencies` (docs/adr/0048): the preview says what the real command would do and changes nothing.
+
+test "uninstall -n: names each keg and its links, refuses what the real one refuses, previews the autoremove, and changes nothing" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let before = kegs_line()?
+        let lib = roots(["lib"])?
+        let lib_alone: Result<Vec<str>, UseError> = try { .Ok(uninstall_preview(PREFIX, lib, UninstallOpts { autoremove: true, ..UninstallOpts.none() })?) } catch { e => .Err(e) }
+        assert match lib_alone { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
+        let ignored = uninstall_preview(PREFIX, roots(["lib"])?, UninstallOpts { ignore_dependencies: true, ..UninstallOpts.none() })?
+        assert ignored == ["would uninstall lib 1.0 (2 links)"]
+        let both = uninstall_preview(PREFIX, roots(["tool"])?, UninstallOpts { autoremove: true, ..UninstallOpts.none() })?
+        assert both == ["would uninstall tool 1.0 (2 links)", "would autoremove lib 1.0"]
+        let no_auto = uninstall_preview(PREFIX, roots(["tool"])?, UninstallOpts.none())?
+        assert no_auto == ["would uninstall tool 1.0 (2 links)"]
+        // naming both: the dependent goes first in the list, so the dependency is no longer held
+        let pair = uninstall_preview(PREFIX, roots(["tool", "lib"])?, UninstallOpts.none())?
+        assert pair.len() == 2
+        assert kegs_line()? == before
+    }
+}
+
+test "uninstall --ignore-dependencies: removes a formula that others need and nothing else; --force stays what it was" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let lib = roots(["lib"])?
+        let h = host()?
+        let refused: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, h, lib, UninstallOpts.none())?) } catch { e => .Err(e) }
+        assert match refused { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
+        pin_at("lib", "1.0")?
+        let pinned: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, h, lib, UninstallOpts { force: false, ignore_dependencies: true, ..UninstallOpts.none() })?) } catch { e => .Err(e) }
+        assert match pinned { .Err(UseError.Pinned { .. }) => true, _ => false }
+        let gone = uninstall_formulae(PREFIX, host()?, roots(["lib"])?, UninstallOpts { force: true, ignore_dependencies: false, ..UninstallOpts.none() })?
+        assert gone == ["lib 1.0"] && kegs_line()? == "tool 1.0 linked direct"
+    }
+}
+
+test "uninstall --ignore-dependencies on an unpinned dependency removes it" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let gone = uninstall_formulae(PREFIX, host()?, roots(["lib"])?, UninstallOpts { force: false, ignore_dependencies: true, ..UninstallOpts.none() })?
+        assert gone == ["lib 1.0"] && kegs_line()? == "tool 1.0 linked direct"
+    }
+}
+
+test "unlink -n and link -n: say what would happen and leave the links as they are" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let would = unlink_formulae(PREFIX, roots(["tool"])?, true)?
+        assert would == ["tool 1.0: would remove 2 links"]
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        assert std.sys.Fs.exists("/dt/bin/tool")?
+        let _ = unlink_formulae(PREFIX, roots(["tool"])?, false)?
+        let link = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?, LinkOpts { force: false, dry_run: true })?
+        assert link == ["tool 1.0: would link"]
+        assert !std.sys.Fs.exists("/dt/bin/tool")? && kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct"
+        let real = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?, LinkOpts.none())?
+        assert real == ["tool 1.0: linked"] && std.sys.Fs.exists("/dt/bin/tool")?
+    }
+}
+
+test "upgrade -n: names what would move, asks the same questions, fetches and changes nothing; a pinned formula is held back as ever" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        let before = kegs_line()?
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let got = upgrade_preview(PREFIX, host()?, [])?
+            assert got.0 == ["tool 1.0 -> 1.1"] && got.2 == []
+            assert kegs_line()? == before && !std.sys.Fs.exists("/dt/Cellar/tool/1.1")?
+            pin_at("tool", "1.0")?
+            let held = upgrade_preview(PREFIX, host()?, [])?
+            assert held.0 == [] && held.2 == ["tool 1.0 -> 1.1"]
+        }
+    }
+}

@@ -6,13 +6,13 @@ namespace decant.cli
 @derive(Eq, Show)
 pub enum Cmd {
     Install { names: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts },
-    Uninstall { names: Vec<str>, force: bool, autoremove: bool },
+    Uninstall { names: Vec<str>, force: bool, autoremove: bool, ignore_dependencies: bool, dry_run: bool },
     Autoremove { dry_run: bool },
-    Upgrade { names: Vec<str>, post: bool },
+    Upgrade { names: Vec<str>, post: bool, dry_run: bool },
     Reinstall { names: Vec<str>, post: bool },
     Postinstall { names: Vec<str> },
     Rollback { name: str },
-    Unlink { names: Vec<str> },
+    Unlink { names: Vec<str>, dry_run: bool },
     Pin { names: Vec<str> },
     Vulns { names: Vec<str>, min: Option<decant.core.Severity>, with_deps: bool, json: bool, list_skipped: bool, max_summary: u64 },
     /// `search TEXT [--desc]`: the words are joined with a space, as Homebrew does.
@@ -21,7 +21,7 @@ pub enum Cmd {
     Unpin { names: Vec<str> },
     /// `migrate [-n] NAME...`: formulae installed under a name they were renamed from, put in place under the new one (docs/adr/0038).
     Migrate { names: Vec<str>, dry_run: bool },
-    Link { names: Vec<str>, force: bool },
+    Link { names: Vec<str>, force: bool, dry_run: bool },
     /// `list [FLAGS] [NAME...]`.
     List { names: Vec<str>, opts: decant.app.ListOpts },
     Doctor { fix: bool, deps: bool },
@@ -156,14 +156,14 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         "install" => {
             let names = split_flags(tail, flags_of("install"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "install" }) }
-            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run"), opts: decant.app.InstallOpts { post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f"), only_deps: has(found, "--only-dependencies") } })
+            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run") || has(found, "-n"), opts: decant.app.InstallOpts { post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f"), only_deps: has(found, "--only-dependencies") } })
         },
         "uninstall" => {
             let names = split_flags(tail, flags_of("uninstall"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "uninstall" }) }
-            .Ok(Cmd.Uninstall { names, force: has(found, "--force"), autoremove: !has(found, "--no-autoremove") })
+            .Ok(Cmd.Uninstall { names, force: has(found, "--force"), autoremove: !has(found, "--no-autoremove"), ignore_dependencies: has(found, "--ignore-dependencies"), dry_run: has(found, "--dry-run") || has(found, "-n") })
         },
-        "upgrade" => { let names = split_flags(tail, flags_of("upgrade"), mut found)?; .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install") }) },
+        "upgrade" => { let names = split_flags(tail, flags_of("upgrade"), mut found)?; .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install"), dry_run: has(found, "--dry-run") || has(found, "-n") }) },
         "reinstall" => {
             let names = split_flags(tail, flags_of("reinstall"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "reinstall" }) }
@@ -202,7 +202,7 @@ fn parse_keg_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         "unlink" => {
             let names = split_flags(tail, flags_of("unlink"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "unlink" }) }
-            .Ok(Cmd.Unlink { names })
+            .Ok(Cmd.Unlink { names, dry_run: has(found, "--dry-run") || has(found, "-n") })
         },
         "search" => {
             let words = split_flags(tail, flags_of("search"), mut found)?
@@ -230,11 +230,7 @@ fn parse_keg_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "migrate" }) }
             .Ok(Cmd.Migrate { names, dry_run: has(found, "--dry-run") || has(found, "-n") })
         },
-        "link" => {
-            let names = split_flags(tail, flags_of("link"), mut found)?
-            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "link" }) }
-            .Ok(Cmd.Link { names, force: has(found, "--force") || has(found, "-f") })
-        },
+        "link" => parse_link(tail),
         _ => parse_query(word, tail),
     }
 }
@@ -419,6 +415,14 @@ fn parse_missing(tail: Vec<str>) -> Result<Cmd, UsageError> {
     let names = split_flags(rest, flags_of("missing"), mut found)?
     .Ok(Cmd.Missing { names, hide })
 
+}
+
+/// `link [-f|--force] [-n|--dry-run] NAME...`.
+fn parse_link(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let names = split_flags(tail, flags_of("link"), mut found)?
+    if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "link" }) }
+    .Ok(Cmd.Link { names, force: has(found, "--force") || has(found, "-f"), dry_run: has(found, "--dry-run") || has(found, "-n") })
 }
 
 fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {

@@ -45,11 +45,11 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | Command | What it does |
 |---|---|
 | `install [--dry-run] [--no-post-install] [-f\|--force] NAME...` | resolve, download, verify, extract, relocate and link the formulae and their dependencies; the caveats of what was asked for (its own text, why it is keg-only and what to set to use it, where completions went) are printed at the end (stderr), after `upgrade` too, with a warning for executables that a command earlier in `PATH` hides (`DECANT_NO_PATH_SHADOW_CHECK=1` turns it off) ([ADR-0043](docs/adr/0043-keg-only-and-completion-hints.md), [0044](docs/adr/0044-path-shadow-warning.md)); a disabled formula, or a conflict with a linked formula, is refused unless `--force` ([ADR-0024](docs/adr/0024-disabled-deprecated-conflicts.md)) |
-| `uninstall [--force] [--no-autoremove] NAME...` | remove a formula (every version); refused while another one needs it; then autoremove, unless `--no-autoremove` or `DECANT_NO_AUTOREMOVE` ([ADR-0028](docs/adr/0028-autoremove.md)) |
+| `uninstall [-n] [--force] [--ignore-dependencies] [--no-autoremove] NAME...` | remove a formula (every version); refused while another one needs it; then autoremove, unless `--no-autoremove` or `DECANT_NO_AUTOREMOVE` ([ADR-0028](docs/adr/0028-autoremove.md)) |
 | `autoremove [-n]` | uninstall the formulae that were only installed as dependencies and that nothing needs any more |
-| `upgrade [--no-post-install] [NAME...]` | move to the version the formula API serves now; the new keg is complete before the old one is touched, and the old version stays in the store for `rollback` |
+| `upgrade [-n] [--no-post-install] [NAME...]` | move to the version the formula API serves now; the new keg is complete before the old one is touched, and the old version stays in the store for `rollback` |
 | `rollback NAME` | go back to the previous version, without the network |
-| `unlink NAME...` | take the links of the linked keg away and keep the keg and `opt/NAME` ([ADR-0026](docs/adr/0026-link-and-unlink.md)) |
+| `unlink [-n] NAME...` | take the links of the linked keg away and keep the keg and `opt/NAME` ([ADR-0026](docs/adr/0026-link-and-unlink.md)) |
 | `vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...]` | the installed formulae against OSV.dev, by the repository and tag of their source ([ADR-0035](docs/adr/0035-vulns.md)); status 1 when something is open; advisories closed by commits that are in the release are dropped (GitHub; `DECANT_GITHUB_TOKEN` raises its limit, `DECANT_NO_GITHUB_API=1` turns it off) |
 | `search [--desc] TEXT\|/REGEX/` | names (and aliases) that contain the text, or descriptions with `--desc`; a `/regex/` is matched as written; reads the signed index ([ADR-0033](docs/adr/0033-search-and-uses.md)) |
 | `desc [-s\|-n\|-d] TEXT...`, `desc NAME...`, `formulae`, `home NAME...` | descriptions, the names of all formulae, homepages (printed, no browser); from the signed index ([ADR-0047](docs/adr/0047-desc-home-missing-formulae-regex.md)) |
@@ -58,7 +58,7 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | `reinstall [--no-post-install] NAME...` | put a formula back from its bottle: an out-of-date one is upgraded, a current one is made again from the store, keeping why it was installed ([ADR-0032](docs/adr/0032-reinstall.md)) |
 | `migrate [-n] NAME...` | a formula installed under a name it has been renamed from is put in place under the new one: its current bottle is installed, what needed the old name needs the new one, and `opt/OLD` leads to it ([ADR-0038](docs/adr/0038-migrate.md)) |
 | `pin NAME...`, `unpin NAME...` | hold a formula back: `upgrade` leaves it (and says so), `uninstall` refuses it unless `--force`, `autoremove` and `cleanup` keep it ([ADR-0031](docs/adr/0031-pin.md)) |
-| `link [-f\|--force] NAME...` | link the newest installed keg (a keg-only formula only with `--force`, a versioned one without) |
+| `link [-n] [-f\|--force] NAME...` | link the newest installed keg (a keg-only formula only with `--force`, a versioned one without) |
 | `list [FLAGS] [NAME...]` | the installed kegs; `--versions`, `--multiple`, `--pinned`, `--json`, the `--installed-on-request` family, or the files of a keg |
 | `postinstall NAME...` | run the post-install steps again |
 | `doctor [--fix] [--deps]` | compare the disk with the state database and with what the machine needs; `--deps` asks the formula API whether each keg has the dependencies its formula lists |

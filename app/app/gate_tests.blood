@@ -59,7 +59,7 @@ test "gate: a formula is refused while a formula it conflicts with is linked, be
         assert match r { .Err(e) => decant.app.render_error(e).contains("cannot install two because conflicting formulae are installed:\n  one: both install bin/tool"), .Ok(_) => false }
         assert list_kegs(PREFIX)? == ["one 1.0 linked direct"]
         // once the conflicting formula is gone the install goes through
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, UninstallOpts.none())?
         assert match try_install(["two"])? { .Ok(_) => true, .Err(_) => false }
     }
 }

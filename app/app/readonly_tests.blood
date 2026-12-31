@@ -133,7 +133,7 @@ test "leaves: the on-request and as-dependency filters follow the reason in the 
         assert leaves_of(PREFIX, LeafFilter.OnRequest)? == ["orphan", "tool"]
         assert leaves_of(PREFIX, LeafFilter.AsDependency)?.len() == 0
         // removing what depended on lib makes lib a leaf that came in as a dependency
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts.none())?
         assert leaves_of(PREFIX, LeafFilter.AsDependency)? == ["lib"]
         assert leaves_of(PREFIX, LeafFilter.OnRequest)? == ["orphan"]
         assert leaves_of(PREFIX, LeafFilter.All)? == ["lib", "orphan"]
@@ -330,10 +330,10 @@ test "deps --installed: what the ledger recorded, linked ones only, with no netw
             assert ok_lines(deps_in(["nosuch"], DepsOpts { installed: true, direct: false, union: false })?) == "error: nosuch is not installed"
             assert RegProbe.asked().len() == 0
             // a dependency that is gone from the prefix is not listed, though the ledger still names it
-            let _ = uninstall_formulae(PREFIX, host()?, roots(["lib2"])?, true)?
+            let _ = uninstall_formulae(PREFIX, host()?, roots(["lib2"])?, UninstallOpts { force: true, ignore_dependencies: false, ..UninstallOpts.none() })?
             assert ok_lines(deps_in(["top"], DepsOpts { installed: true, direct: false, union: false })?) == "lib,mid"
             assert ok_lines(deps_in(["top"], DepsOpts { installed: true, direct: true, union: false })?) == "mid"
-            let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, false)?
+            let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, UninstallOpts.none())?
             assert ok_lines(deps_in([], DepsOpts { installed: true, direct: false, union: false })?) == "lib: ,mid: lib"
         }
     }

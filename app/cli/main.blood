@@ -137,12 +137,17 @@ priv fn timing_line(p: decant.app.Phases) -> str {
     "time: plan ${p.plan / 1_000_000} ms, fetch ${p.fetch / 1_000_000} ms (download ${p.download / 1_000_000}, verify ${p.verify / 1_000_000}, extract ${p.extract / 1_000_000} added up), keg ${p.keg / 1_000_000} ms"
 }
 
-priv fn do_uninstall(prefix: str, host: decant.core.Host, raw: Vec<str>, force: bool, autoremove: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn do_uninstall(prefix: str, host: decant.core.Host, raw: Vec<str>, o: decant.app.UninstallOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
-    let gone = try { decant.app.uninstall_formulae(prefix, host, names, force)? } catch { e => { return code_of(e) } }
+    if o.dry_run {
+        let would = try { decant.app.uninstall_preview(prefix, names, o)? } catch { e => { return code_of(e) } }
+        lines(would)
+        return 0
+    }
+    let gone = try { decant.app.uninstall_formulae(prefix, host, names, o)? } catch { e => { return code_of(e) } }
     for g in gone { out("removed ${g}") }
-    if !autoremove { return 0 }
+    if !o.autoremove { return 0 }
     let more = try { decant.app.autoremove_formulae(prefix, host, false)? } catch { e => { return code_of(e) } }
     for g in more { out("autoremoved ${g}") }
     0
@@ -154,19 +159,19 @@ priv fn do_autoremove(prefix: str, host: decant.core.Host, dry_run: bool) -> u8 
     0
 }
 
-priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: bool, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, post: bool, dry_run: bool, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
-    let got = try { decant.app.upgrade_formulae(prefix, host, names, post)? } catch { e => { return code_of(e) } }
+    let got = try { if dry_run { decant.app.upgrade_preview(prefix, host, names)? } else { decant.app.upgrade_formulae(prefix, host, names, post)? } } catch { e => { return code_of(e) } }
     if got.0.len() == 0 && got.2.len() == 0 { out("nothing to upgrade") }
-    for d in got.0 { out("upgraded ${d}") }
+    for d in got.0 { out("${if dry_run { "would upgrade" } else { "upgraded" }} ${d}") }
     // what Homebrew says of the pinned ones that are out of date; it fails only when they were named
     if got.2.len() > 0 {
         err("Not upgrading ${got.2.len()} pinned ${if got.2.len() == 1 { "package" } else { "packages" }}:")
         for h in got.2 { err(h) }
     }
     let status = report_post(got.1)
-    auto_clean(prefix, host, got.0, auto)
+    if !dry_run { auto_clean(prefix, host, got.0, auto) }
     if status == 0 && got.2.len() > 0 && names.len() > 0 { return 1 }
     status
 }
@@ -203,10 +208,10 @@ priv fn do_postinstall(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8
     report_post(got)
 }
 
-priv fn do_unlink(prefix: str, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn do_unlink(prefix: str, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
-    let ls = try { decant.app.unlink_formulae(prefix, names)? } catch { e => { return code_of(e) } }
+    let ls = try { decant.app.unlink_formulae(prefix, names, dry_run)? } catch { e => { return code_of(e) } }
     lines(ls)
     0
 }
@@ -220,10 +225,10 @@ priv fn do_pin(prefix: str, raw: Vec<str>, pin: bool) -> u8 needs { std.sys.Stdi
     0
 }
 
-priv fn do_link(prefix: str, built_for: str, raw: Vec<str>, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+priv fn do_link(prefix: str, built_for: str, raw: Vec<str>, o: decant.app.LinkOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
-    let ls = try { decant.app.link_formulae(prefix, built_for, names, force)? } catch { e => { return code_of(e) } }
+    let ls = try { decant.app.link_formulae(prefix, built_for, names, o)? } catch { e => { return code_of(e) } }
     lines(ls)
     0
 }
@@ -404,7 +409,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let force_compiler = std.sys.Env.var("DECANT_FORCE_COMPILER_FORMULA").is_some()
     // `DECANT_NO_AUTOREMOVE` is Homebrew's `HOMEBREW_NO_AUTOREMOVE`: uninstall does not autoremove (the `autoremove` command still does)
     let cmd = match p.cmd.clone() {
-        .Uninstall { names, force, autoremove } => Cmd.Uninstall { names, force, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none() },
+        .Uninstall { names, force, autoremove, ignore_dependencies, dry_run } => Cmd.Uninstall { names, force, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none(), ignore_dependencies, dry_run },
         .Cleanup { dry_run, prune_days, names, autoremove } => Cmd.Cleanup { dry_run, prune_days, names, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none() },
         c => c,
     }
@@ -638,20 +643,20 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
 priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     match cmd {
         .Install { names, dry_run, opts } => do_install(root, host, names, dry_run, opts, auto),
-        .Uninstall { names, force, autoremove } => do_uninstall(root, host, names, force, autoremove),
+        .Uninstall { names, force, autoremove, ignore_dependencies, dry_run } => do_uninstall(root, host, names, decant.app.UninstallOpts { force, autoremove, ignore_dependencies, dry_run }),
         .Autoremove { dry_run } => do_autoremove(root, host, dry_run),
-        .Upgrade { names, post } => do_upgrade(root, host, names, post, auto),
+        .Upgrade { names, post, dry_run } => do_upgrade(root, host, names, post, dry_run, auto),
         .Reinstall { names, post } => do_reinstall(root, host, names, post, auto),
         .Migrate { names, dry_run } => do_migrate(root, host, names, dry_run),
         .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
-        .Unlink { names } => do_unlink(root, names),
+        .Unlink { names, dry_run } => do_unlink(root, names, dry_run),
         .Uses { names, recursive, .. } => do_uses_installed(root, names, recursive),
         .Search { .. } => 1,
         .Vulns { .. } => 1,
         .Pin { names } => do_pin(root, names, true),
         .Unpin { names } => do_pin(root, names, false),
-        .Link { names, force } => do_link(root, host.built_for, names, force),
+        .Link { names, force, dry_run } => do_link(root, host.built_for, names, decant.app.LinkOpts { force, dry_run }),
         .List { names, opts } => do_list(root, names, opts),
         .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
         .Cleanup { dry_run, prune_days, names, autoremove } => do_cleanup(root, host, names, dry_run, prune_days, autoremove),

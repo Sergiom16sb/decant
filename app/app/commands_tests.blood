@@ -194,18 +194,18 @@ test "uninstall: a dependency is refused while its dependent is installed, then 
         let _ = try_install(["tool"])?
         let lib = roots(["lib"])?
         let hh = host()?
-        let r: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, hh, lib, false)?) } catch { e => .Err(e) }
+        let r: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, hh, lib, UninstallOpts.none())?) } catch { e => .Err(e) }
         assert match r { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
-        let gone = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let gone = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts.none())?
         assert gone == ["tool 1.0"]
-        let gone2 = uninstall_formulae(PREFIX, host()?, lib, false)?
+        let gone2 = uninstall_formulae(PREFIX, host()?, lib, UninstallOpts.none())?
         assert gone2 == ["lib 1.0"]
         assert kegs_line()? == ""
         assert !std.sys.Fs.exists("${PREFIX}/bin/tool")?
         assert store_entries()? == 2
         let tool = roots(["tool"])?
-        let none: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, hh, tool, false)?) } catch { e => .Err(e) }
+        let none: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, hh, tool, UninstallOpts.none())?) } catch { e => .Err(e) }
         assert match none { .Err(UseError.NotInstalled { .. }) => true, _ => false }
     }
 }
@@ -217,7 +217,7 @@ test "cleanup: store entries nothing refers to, work directories and unknown keg
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts.none())?
         std.sys.Fs.make_dir_all("${PREFIX}/tmp/9999-1/tree")?
         std.sys.Fs.make_dir_all("${PREFIX}/Cellar/ghost/1.0/bin")?
         std.sys.Fs.make_dir_all("${PREFIX}/store/not-a-digest")?
@@ -324,7 +324,7 @@ test "doctor --deps: a keg whose ledger row lacks an installed dependency is rep
         assert recorded_deps("tool")? == ["lib"]
         assert audit_deps(PREFIX, h, false)?.len() == 0
         let lib = roots(["lib"])?
-        let refused: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, h, lib, false)?) } catch { e => .Err(e) }
+        let refused: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, h, lib, UninstallOpts.none())?) } catch { e => .Err(e) }
         assert match refused { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
     }
 }
@@ -344,7 +344,7 @@ test "doctor --deps: a dependency that is not installed is reported, and --fix i
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
         let h = host()?
-        let _ = uninstall_formulae(PREFIX, h, roots(["lib"])?, true)?
+        let _ = uninstall_formulae(PREFIX, h, roots(["lib"])?, UninstallOpts { force: true, ignore_dependencies: false, ..UninstallOpts.none() })?
         assert kegs_line()? == "tool 1.0 linked direct"
         let found = audit_deps(PREFIX, h, false)?
         assert gap_lines(found) == ["keg tool 1.0 lacks dependencies its formula asks for (not installed: lib)"]
@@ -531,7 +531,7 @@ test "install: what a bottle keeps in etc and var is copied into the prefix; a c
         assert !std.sys.Fs.exists("${PREFIX}/etc/tool.conf.default")?
         // The user edits it; the next time the keg is made (a reinstall) the edit stays.
         std.sys.Fs.write("${PREFIX}/etc/tool.conf", std.bytes.of_str("mine=1\n"))?
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts.none())?
         let _ = try_install(["tool"])?
         assert read("etc/tool.conf")? == "mine=1\n"
         assert read("etc/tool.conf.default")? == "default=1\n"
@@ -655,7 +655,7 @@ test "install: a family member that is not keg-only unlinks the one that was lin
         assert target_of("opt/pg@17")? == "../Cellar/pg@17/1.0"
         assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
         // once it is an ordinary keg-only keg it is not touched again, and uninstalling pg@18 does not link it back
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["pg@18"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["pg@18"])?, UninstallOpts.none())?
         assert !exists("bin/pg@17")?
         let later = try_install(["pg@19"])?
         assert match later { .Ok(rep) => rep.post.notes.len() == 0, .Err(_) => false }
@@ -738,7 +738,7 @@ test "install: opt/<alias> is linked for each alias of the formula, recorded in 
         assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 1
         let _ = run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, true)?
         assert target_of("opt/py3")? == "../Cellar/py@3.15/1.0"
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["py@3.15"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["py@3.15"])?, UninstallOpts.none())?
         assert !exists("opt/py")? && !exists("opt/py3")? && !exists("opt/py@3")?
     }
 }
@@ -772,7 +772,7 @@ test "install: an alias another keg has goes to the keg linked last; one that is
         assert opt_rows("two")?.contains("opt/pre")
         assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
         // uninstalling the one that lost the alias does not touch it
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, UninstallOpts.none())?
         assert target_of("opt/shared")? == "../Cellar/two/1.0"
     }
 }
@@ -828,7 +828,7 @@ test "install: the empty directories of a keg are made in the prefix, are not ma
         provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["pl"])? }
         assert exists("lib/perl5/site_perl/5.44")? && exists("share/empty")?
         assert run_doctor(PREFIX, decant.core.BUILT_FOR_LINUX, false)?.0.len() == 0
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["pl"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["pl"])?, UninstallOpts.none())?
         assert lister("lib")? == ["ld.so"] && lister("share")? == []
         provide { FakeRegistry(ko.0.clone(), ko.1.clone()) } { let r = try_install(["pk"])?; assert match r { .Ok(rep) => rep.keg_only == ["pk"], .Err(_) => false } }
         assert lister("lib")? == ["ld.so"] && lister("share")? == []
@@ -846,7 +846,7 @@ test "install: an empty directory of a keg is left alone where the prefix has a 
         assert read("share/empty")? == "mine"
         assert exists("lib/perl5/site_perl/5.44")?
         std.sys.Fs.write("${PREFIX}/lib/perl5/site_perl/5.44/theirs", std.bytes.of_str("x"))?
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["pl"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["pl"])?, UninstallOpts.none())?
         assert read("lib/perl5/site_perl/5.44/theirs")? == "x"
         assert read("share/empty")? == "mine"
     }

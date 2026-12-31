@@ -71,7 +71,7 @@ test "migrate: a dependency stays a dependency, so autoremove still takes it whe
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
         provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["user"])? }
         provide { FakeRegistry(r.0.clone(), r.1.clone()) } { let _ = migrate("tool", false)? }
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["user"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["user"])?, UninstallOpts.none())?
         assert autoremove_formulae(PREFIX, host()?, false)? == ["tool 1.0", "lib 1.0"]
     }
 }

@@ -7,7 +7,7 @@ test "autoremove: the dependencies of an uninstalled formula go with it, depende
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["top"])?
         assert autoremove_formulae(PREFIX, host()?, false)? == []
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, UninstallOpts.none())?
         assert autoremove_formulae(PREFIX, host()?, true)? == ["mid 1.0", "base 1.0"]
         assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency"
         assert autoremove_formulae(PREFIX, host()?, false)? == ["mid 1.0", "base 1.0"]
@@ -25,7 +25,7 @@ test "autoremove: a dependency that was installed again by name is asked for fro
         let again = try_install(["lib"])?
         assert match again { .Ok(rep) => rep.already == ["lib"], .Err(_) => false }
         assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked direct"
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts.none())?
         assert autoremove_formulae(PREFIX, host()?, false)? == []
         assert kegs_line()? == "lib 1.0 linked direct"
     }
@@ -35,9 +35,9 @@ test "autoremove: a dependency that another formula which was asked for still ne
     let w = registry_of([published("shared", "1.0", [], "S")?, published("one", "1.0", ["shared"], "ONE")?, published("two", "1.0", ["shared"], "TWO")?])
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["one", "two"])?
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["one"])?, UninstallOpts.none())?
         assert autoremove_formulae(PREFIX, host()?, false)? == []
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["two"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["two"])?, UninstallOpts.none())?
         assert autoremove_formulae(PREFIX, host()?, false)? == ["shared 1.0"]
     }
 }
@@ -48,10 +48,10 @@ test "autoremove: every version of a removable formula goes, and a formula only 
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
         provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
         provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
-        let _ = unlink_formulae(PREFIX, roots(["tool"])?)?
+        let _ = unlink_formulae(PREFIX, roots(["tool"])?, false)?
         // tool is asked for and only unlinked: lib is still needed by it
         assert autoremove_formulae(PREFIX, host()?, false)? == []
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts.none())?
         assert autoremove_formulae(PREFIX, host()?, false)? == ["lib 1.0"]
     }
 }

@@ -67,7 +67,7 @@ test "libc: on an old machine glibc and gcc come first and the loader link follo
         assert link_of("lib/ld.so")? == "${PREFIX}/opt/glibc/bin/ld.so"
         // tool needs glibc now, whatever its own list says
         let gl = roots(["glibc"])?
-        let refused: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, oh, gl, false)?) } catch { e => .Err(e) }
+        let refused: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, oh, gl, UninstallOpts.none())?) } catch { e => .Err(e) }
         assert match refused { .Err(UseError.Install { why: InstallError.HasDependents { .. }, .. }) => true, _ => false }
         assert link_of("lib/ld.so")? == "${PREFIX}/opt/glibc/bin/ld.so"
     }
@@ -90,10 +90,10 @@ test "libc: when glibc goes the link goes back to the machine's loader, and a li
         fake_loader()?
         let oh = old_host()?
         let _ = install_formulae(PREFIX, oh.clone(), roots(["tool"])?, true)?
-        let gone = uninstall_formulae(PREFIX, oh.clone(), roots(["tool"])?, false)?
+        let gone = uninstall_formulae(PREFIX, oh.clone(), roots(["tool"])?, UninstallOpts.none())?
         assert gone == ["tool 1.0"]
-        let _ = uninstall_formulae(PREFIX, oh.clone(), roots(["gcc"])?, false)?
-        let g = uninstall_formulae(PREFIX, oh.clone(), roots(["glibc"])?, false)?
+        let _ = uninstall_formulae(PREFIX, oh.clone(), roots(["gcc"])?, UninstallOpts.none())?
+        let g = uninstall_formulae(PREFIX, oh.clone(), roots(["glibc"])?, UninstallOpts.none())?
         assert g == ["glibc 2.39"]
         assert link_of("lib/ld.so")? == HOST_LOADER
         // someone else's link is a refusal, not something to overwrite

@@ -144,7 +144,7 @@ test "auto cleanup: when a full cleanup is due it is the full one, with autoremo
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts.none())?
         let h = host()?
         assert full_cleanup_due(PREFIX, 30)
         // no autoremove: lib stays, the cleanup runs and is recorded

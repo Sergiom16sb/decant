@@ -393,23 +393,76 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
 }
 
 /// Remove every installed version of each name.
-pub fn uninstall_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(uninstall_in(mut db, prefix, host, names, force)?) } catch { e => .Err(e) })?
+pub fn uninstall_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, o: UninstallOpts) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(uninstall_in(mut db, prefix, host, names, o)?) } catch { e => .Err(e) })?
 }
 
-fn uninstall_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
-    let removed: Vec<str> = []
-    // a pin is a refusal before anything is removed (Homebrew says it per formula and goes on; `--force` takes the pin with it)
-    if !force {
-        for n in names.clone() {
-            if is_pinned(mut db, n)? { fail UseError.Pinned { name: n.token(), forceable: true } }
+/// The flags of `uninstall`: `force` (also takes the pin and skips the dependents check, as ever), `ignore_dependencies` (only the dependents check), `autoremove` (after the uninstall) and `dry_run`.
+@derive(Eq, Show, Copy)
+pub struct UninstallOpts { force: bool, autoremove: bool, ignore_dependencies: bool, dry_run: bool }
+
+/// No flag.
+pub fn UninstallOpts.none() -> UninstallOpts { UninstallOpts { force: false, autoremove: false, ignore_dependencies: false, dry_run: false } }
+
+/// `decant uninstall -n` (docs/adr/0048): what `uninstall` would remove, one `would uninstall NAME VERSION (N links)` per keg, after the refusals it would make (a pin, a dependent), and with `autoremove`
+/// the `would autoremove NAME VERSION` of the formulae that nothing would need then. Nothing changes.
+pub fn uninstall_preview(prefix: str, names: Vec<decant.core.ValidName>, o: UninstallOpts) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(preview_in(mut db, names, o)?) } catch { e => .Err(e) })?
+}
+
+fn preview_in(mut db: decant.db.State, names: Vec<decant.core.ValidName>, o: UninstallOpts) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    check_pins(mut db, names, o.force)?
+    let out: Vec<str> = []
+    let going: Set<str> = Set.new()
+    for n in names {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
+        going.insert(n.token())
+        for k in kegs {
+            if !(o.force || o.ignore_dependencies) { check_unneeded(mut db, n, k, going)? }
+            let rows = decant.db.links_of(mut db, k.id) catch { e => { fail UseError.Db { why: e } } }
+            out.push("would uninstall ${n.token()} ${k.version.raw()} (${rows.len()} links)")
         }
     }
+    if o.autoremove { for l in autoremove_after(mut db, going)? { out.push(l.clone()) } }
+    out
+}
+
+/// The refusal `uninstall_keg` would make: another installed formula that is not going too needs `keg`.
+fn check_unneeded(mut db: decant.db.State, n: decant.core.ValidName, keg: decant.core.Keg, going: Set<str>) needs { std.sys.Fs } fails { UseError } {
+    let others: Vec<str> = []
+    for u in decant.db.dependents_of(mut db, keg.name) catch { e => { fail UseError.Db { why: e } } } {
+        if u.name.token() != n.token() && !going.contains(u.name.token()) { others.push(u.name.token()) }
+    }
+    if others.len() > 0 { fail UseError.Install { name: n.token(), why: InstallError.HasDependents { names: others } } }
+}
+
+/// The `would autoremove NAME VERSION` lines of what nothing would need once the formulae of `going` are gone.
+fn autoremove_after(mut db: decant.db.State, going: Set<str>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let out: Vec<str> = []
+    let left: Vec<decant.core.Installed> = []
+    for i in installed_view(mut db)? { if !going.contains(i.name.clone()) { left.push(i.clone()) } }
+    for r in decant.core.removable(left) {
+        let v = decant.core.ValidName.parse(r) catch { e => { fail UseError.Io { what: "a keg is named ${decant.core.printable(r)}" } } }
+        for k in decant.db.kegs_named(mut db, v) catch { e => { fail UseError.Db { why: e } } } { out.push("would autoremove ${r} ${k.version.raw()}") }
+    }
+    out
+}
+
+/// A pin is a refusal before anything is removed (Homebrew says it per formula and goes on; `--force` takes the pin with it).
+fn check_pins(mut db: decant.db.State, names: Vec<decant.core.ValidName>, force: bool) needs { std.sys.Fs } fails { UseError } {
+    if force { return }
+    for n in names { if is_pinned(mut db, n)? { fail UseError.Pinned { name: n.token(), forceable: true } } }
+}
+
+fn uninstall_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, o: UninstallOpts) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let removed: Vec<str> = []
+    check_pins(mut db, names, o.force)?
     for n in names {
         let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
         if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
         for k in kegs {
-            uninstall_keg(mut db, prefix, k, force) catch { e => { fail UseError.Install { name: n.token(), why: e } } }
+            uninstall_keg(mut db, prefix, k, o.force || o.ignore_dependencies) catch { e => { fail UseError.Install { name: n.token(), why: e } } }
             removed.push("${n.token()} ${k.version.raw()}")
         }
         let _ = decant.db.unpin(mut db, n) catch { e => { fail UseError.Db { why: e } } }
@@ -453,7 +506,7 @@ fn autoremove_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, d
         if dry_run {
             for k in decant.db.kegs_named(mut db, v) catch { e => { fail UseError.Db { why: e } } } { out.push("${n} ${k.version.raw()}") }
         } else {
-            for l in uninstall_in(mut db, prefix, host, [v], false)? { out.push(l.clone()) }
+            for l in uninstall_in(mut db, prefix, host, [v], UninstallOpts.none())? { out.push(l.clone()) }
         }
     }
     out
@@ -461,16 +514,21 @@ fn autoremove_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, d
 
 /// `decant unlink NAME...` (Homebrew's `brew unlink`, ADR-0026): the links of the linked keg go and the keg stays, with `opt/`. A formula that is installed
 /// and not linked is not an error. One line each: `name version: N links removed`, or `name version: not linked`.
-pub fn unlink_formulae(prefix: str, names: Vec<decant.core.ValidName>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(unlink_in(mut db, prefix, names)?) } catch { e => .Err(e) })?
+pub fn unlink_formulae(prefix: str, names: Vec<decant.core.ValidName>, dry_run: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(unlink_in(mut db, prefix, names, dry_run)?) } catch { e => .Err(e) })?
 }
 
-fn unlink_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.ValidName>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+fn unlink_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.ValidName>, dry_run: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
     let lines: Vec<str> = []
     for n in names {
         let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
         if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
         let cur = match linked_of(kegs) { .Some(k) => k, .None => { lines.push("${n.token()}: not linked"); continue } }
+        if dry_run {
+            let rows = decant.db.links_of(mut db, cur.id) catch { e => { fail UseError.Db { why: e } } }
+            lines.push("${n.token()} ${cur.version.raw()}: would remove ${rows.len()} links")
+            continue
+        }
         let dirs = empty_dirs_of(prefix, cur) catch { e => { fail UseError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
         let removed = unlink_keg(mut db, prefix, cur) catch { e => { fail UseError.Install { name: n.token(), why: InstallError.Link { why: e } } } }
         remove_empty_dirs(prefix, dirs) catch { e => { fail UseError.Install { name: n.token(), why: InstallError.Link { why: e } } } }
@@ -479,11 +537,15 @@ fn unlink_in(mut db: decant.db.State, prefix: str, names: Vec<decant.core.ValidN
     lines
 }
 
+/// The flags of `link`: `force` (a keg-only formula too) and `dry_run`.
+@derive(Eq, Show, Copy)
+pub struct LinkOpts { force: bool, dry_run: bool }
+
 /// `decant link [--force] NAME...` (Homebrew's `brew link`, ADR-0026): link the newest installed keg of each formula, unlinking the one that is linked now. A formula that is
 /// keg-only is linked only with `force`, except a versioned one (`python@3.14`), as Homebrew does; the keg then becomes an ordinary linked keg that `upgrade` keeps linked.
 /// One line each: what was done, or why nothing was.
-pub fn link_formulae(prefix: str, built_for: str, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(link_in(mut db, prefix, built_for, names, force)?) } catch { e => .Err(e) })?
+pub fn link_formulae(prefix: str, built_for: str, names: Vec<decant.core.ValidName>, o: LinkOpts) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(link_in(mut db, prefix, built_for, names, o)?) } catch { e => .Err(e) })?
 }
 
 fn newest_of(kegs: Vec<decant.core.Keg>) -> decant.core.Keg {
@@ -492,7 +554,7 @@ fn newest_of(kegs: Vec<decant.core.Keg>) -> decant.core.Keg {
     best
 }
 
-fn link_in(mut db: decant.db.State, prefix: str, built_for: str, names: Vec<decant.core.ValidName>, force: bool) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+fn link_in(mut db: decant.db.State, prefix: str, built_for: str, names: Vec<decant.core.ValidName>, o: LinkOpts) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let lines: Vec<str> = []
     for n in names {
         let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
@@ -501,7 +563,8 @@ fn link_in(mut db: decant.db.State, prefix: str, built_for: str, names: Vec<deca
         let label = "${n.token()} ${target.version.raw()}"
         if target.state == decant.core.KegState.Linked && !target.keg_only { lines.push("${label}: already linked"); continue }
         let versioned = std.text.contains(n.token(), "@")
-        if target.keg_only && !force && !versioned { lines.push("${label}: keg-only, so it is linked into opt/ only; `decant link --force ${n.token()}` links it into the prefix"); continue }
+        if target.keg_only && !o.force && !versioned { lines.push("${label}: keg-only, so it is linked into opt/ only; `decant link --force ${n.token()}` links it into the prefix"); continue }
+        if o.dry_run { lines.push("${label}: would link"); continue }
         if target.keg_only {
             // linked by the user's choice: an ordinary linked keg from now on, marked as linked by a rule so that an upgrade keeps it linked
             decant.db.release_keg_only(mut db, target.id) catch { e => { fail UseError.Db { why: e } } }
@@ -557,11 +620,21 @@ fn unpin_in(mut db: decant.db.State, names: Vec<decant.core.ValidName>) -> Vec<s
 /// The new keg is built and staged first; the switch is one transaction; the old version stays
 /// (unlinked) for `rollback` until `cleanup` is told otherwise. A pinned formula is not moved: the third part is `name pinned -> new` for each pinned one the API has a newer version of.
 pub fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(upgrade_in(mut db, prefix, host, only, post)?) } catch { e => .Err(e) })?
+    locked(prefix, |mut db| try { .Ok(upgrade_in(mut db, prefix, host, only, UpgradeRun { post, dry_run: false })?) } catch { e => .Err(e) })?
 }
 
-fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    sweep_tmp(prefix, false)?
+/// How an upgrade runs: whether the post-install steps run, and whether it only says what it would do.
+@derive(Eq, Show, Copy)
+pub struct UpgradeRun { post: bool, dry_run: bool }
+
+/// `decant upgrade -n` (docs/adr/0048): what `upgrade` would do, as `name old -> new` for each formula it would move, and the refusals and held-back pins it would report. It asks the formula API and the gate
+/// exactly as the upgrade does, and then stops: no bottle is fetched, nothing is changed.
+pub fn upgrade_preview(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(upgrade_in(mut db, prefix, host, only, UpgradeRun { post: false, dry_run: true })?) } catch { e => .Err(e) })?
+}
+
+fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, run: UpgradeRun) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    if !run.dry_run { sweep_tmp(prefix, false)? }
     let all = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
     let names: Vec<decant.core.ValidName> = []
     for k in all {
@@ -581,7 +654,7 @@ fn upgrade_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, only
                 let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
                 match newer_than_linked(kegs, n)? { .Some(x) => { held.push("${n.token()} ${v} -> ${x.1.version.raw()}") }, .None => {} }
             },
-            .None => { match upgrade_one(mut db, prefix, host, n, post, mut lines)? { .Some(line) => { done.push(line) }, .None => {} } },
+            .None => { match upgrade_one(mut db, prefix, host, n, run, mut lines)? { .Some(line) => { done.push(line) }, .None => {} } },
         }
     }
     (done, lines, held)
@@ -619,15 +692,16 @@ fn upgrade_allowed(mut db: decant.db.State, host: decant.core.Host, n: decant.co
 }
 
 /// One formula: `Some("name old -> new")` when a newer version was installed and linked.
-fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, post: bool, mut lines: PostLines) -> Option<str> needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, run: UpgradeRun, mut lines: PostLines) -> Option<str> needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
     let found = match newer_than_linked(kegs, n)? { .Some(x) => x, .None => { return .None } }
     let cur = found.0
     let latest = found.1
     let steps = plan_for(mut db, host, n)?
     if !upgrade_allowed(mut db, host, n, cur, steps, mut lines)? { return .None }
+    if run.dry_run { return .Some("${n.token()} ${cur.version.raw()} -> ${latest.version.raw()}") }
     if steps.len() > 0 { prepare_loader(prefix, host)? }
-    for s in steps { upgrade_step(mut db, prefix, host, n, cur, s, post, mut lines)? }
+    for s in steps { upgrade_step(mut db, prefix, host, n, cur, s, run.post, mut lines)? }
     .Some("${n.token()} ${cur.version.raw()} -> ${latest.version.raw()}")
 }
 
@@ -686,7 +760,7 @@ fn reinstall_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n
     let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
     let cur = match linked_of(kegs) { .Some(k) => k, .None => newest_of(kegs) }
     // out of date: Homebrew reinstalls the latest formula, which is what an upgrade does
-    match newer_than_linked(kegs, n)? { .Some(_) => { match upgrade_one(mut db, prefix, host, n, post, mut lines)? { .Some(line) => { return line }, .None => {} } }, .None => {} }
+    match newer_than_linked(kegs, n)? { .Some(_) => { match upgrade_one(mut db, prefix, host, n, UpgradeRun { post, dry_run: false }, mut lines)? { .Some(line) => { return line }, .None => {} } }, .None => {} }
     let latest = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
     if latest.version != cur.version {
         fail UseError.StaleSteps { name: n.token(), installed: cur.version.raw(), served: latest.version.raw() }

@@ -11,8 +11,8 @@ fn listed(a: Vec<str>) -> Result<Cmd, UsageError> {
 test "args: each command and its flags" {
     assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false } }, verify_index: false, attest: false })
     assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false } }, verify_index: false, attest: false })
-    assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true, autoremove: true }, verify_index: false, attest: false })
-    assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true }, verify_index: false, attest: false })
+    assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true, autoremove: true, ignore_dependencies: false, dry_run: false }, verify_index: false, attest: false })
+    assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true, dry_run: false }, verify_index: false, attest: false })
     assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" }, verify_index: false, attest: false })
     assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: bare_list(), verify_index: false, attest: false })
     assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false }, verify_index: false, attest: false })
@@ -44,7 +44,7 @@ test "args: a name that looks like a flag is never taken as a name" {
 
 test "args: --no-post-install turns the steps off for install and upgrade, and postinstall takes names" {
     assert parsed(["install", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts { post: false, force: false, only_deps: false } }, verify_index: false, attest: false })
-    assert parsed(["upgrade", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: ["jq"], post: false }, verify_index: false, attest: false })
+    assert parsed(["upgrade", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: ["jq"], post: false, dry_run: false }, verify_index: false, attest: false })
     assert parsed(["postinstall", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq", "wget"] }, verify_index: false, attest: false })
     assert parsed(["postinstall"]) == .Err(UsageError.MissingName { cmd: "postinstall" })
     assert parsed(["postinstall", "--force", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
@@ -75,7 +75,7 @@ test "args: --verify-index works before or after the command and only on command
     assert parsed(["--verify-index", "install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false } }, verify_index: true, attest: false })
     assert parsed(["install", "jq", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false } }, verify_index: true, attest: false })
     assert parsed(["install", "--dry-run", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false } }, verify_index: true, attest: false })
-    assert parsed(["upgrade", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true }, verify_index: true, attest: false })
+    assert parsed(["upgrade", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true, dry_run: false }, verify_index: true, attest: false })
     assert parsed(["postinstall", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq"] }, verify_index: true, attest: false })
     assert parsed(["doctor", "--deps", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: false, deps: true }, verify_index: true, attest: false })
     assert parsed(["info", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq"] }, verify_index: true, attest: false })
@@ -160,10 +160,10 @@ test "args: pin and unpin take names and no flags" {
 }
 
 test "args: unlink takes names, link takes names and --force or -f" {
-    assert parsed(["unlink", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Unlink { names: ["a", "b"] }, verify_index: false, attest: false })
-    assert parsed(["link", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: false }, verify_index: false, attest: false })
-    assert parsed(["link", "--force", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: true }, verify_index: false, attest: false })
-    assert parsed(["link", "a", "-f"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: true }, verify_index: false, attest: false })
+    assert parsed(["unlink", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Unlink { names: ["a", "b"], dry_run: false }, verify_index: false, attest: false })
+    assert parsed(["link", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: false, dry_run: false }, verify_index: false, attest: false })
+    assert parsed(["link", "--force", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: true, dry_run: false }, verify_index: false, attest: false })
+    assert parsed(["link", "a", "-f"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Link { names: ["a"], force: true, dry_run: false }, verify_index: false, attest: false })
     assert parsed(["unlink"]) == .Err(UsageError.MissingName { cmd: "unlink" })
     assert parsed(["link", "--force"]) == .Err(UsageError.MissingName { cmd: "link" })
     assert parsed(["unlink", "--force", "a"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
@@ -175,8 +175,8 @@ test "args: autoremove takes -n or --dry-run and no names, uninstall takes --no-
     assert parsed(["autoremove", "-n"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Autoremove { dry_run: true }, verify_index: false, attest: false })
     assert parsed(["autoremove", "--dry-run"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Autoremove { dry_run: true }, verify_index: false, attest: false })
     assert parsed(["autoremove", "jq"]) == .Err(UsageError.TooManyNames { cmd: "autoremove" })
-    assert parsed(["uninstall", "--no-autoremove", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: false, autoremove: false }, verify_index: false, attest: false })
-    assert parsed(["uninstall", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: false, autoremove: true }, verify_index: false, attest: false })
+    assert parsed(["uninstall", "--no-autoremove", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: false, autoremove: false, ignore_dependencies: false, dry_run: false }, verify_index: false, attest: false })
+    assert parsed(["uninstall", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: false, autoremove: true, ignore_dependencies: false, dry_run: false }, verify_index: false, attest: false })
 }
 
 test "args: cleanup takes -n or --dry-run, --prune=DAYS or --prune=all, and formula names" {
@@ -251,4 +251,14 @@ test "args: desc, formulae, home and missing" {
     assert listed(["home"]) == .Err(UsageError.MissingName { cmd: "home" })
     assert listed(["missing"]) == .Ok(Cmd.Missing { names: [], hide: [] })
     assert listed(["missing", "--hide=a,b", "jq"]) == .Ok(Cmd.Missing { names: ["jq"], hide: ["a", "b"] })
+}
+
+test "args: -n and --dry-run on install, uninstall, upgrade, link and unlink; --ignore-dependencies; --formula is accepted" {
+    assert listed(["uninstall", "-n", "--ignore-dependencies", "jq"]) == .Ok(Cmd.Uninstall { names: ["jq"], force: false, autoremove: true, ignore_dependencies: true, dry_run: true })
+    assert listed(["uninstall", "--dry-run", "--formula", "jq"]) == .Ok(Cmd.Uninstall { names: ["jq"], force: false, autoremove: true, ignore_dependencies: false, dry_run: true })
+    assert listed(["upgrade", "-n"]) == .Ok(Cmd.Upgrade { names: [], post: true, dry_run: true })
+    assert listed(["unlink", "--dry-run", "jq"]) == .Ok(Cmd.Unlink { names: ["jq"], dry_run: true })
+    assert listed(["link", "-n", "-f", "jq"]) == .Ok(Cmd.Link { names: ["jq"], force: true, dry_run: true })
+    assert match listed(["install", "-n", "--formulae", "jq"]) { .Ok(Cmd.Install { dry_run, .. }) => dry_run, _ => false }
+    assert listed(["link", "--overwrite", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--overwrite" })
 }

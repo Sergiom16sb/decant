@@ -64,10 +64,10 @@ test "pin: uninstall refuses a pinned formula before it removes anything, --forc
         let _ = pin_formulae(PREFIX, roots(["tool"])?)?
         let h = host()?
         let both = roots(["lib", "tool"])?
-        let r: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, h, both, false)?) } catch { e => .Err(e) }
+        let r: Result<Vec<str>, UseError> = try { .Ok(uninstall_formulae(PREFIX, h, both, UninstallOpts.none())?) } catch { e => .Err(e) }
         assert match r { .Err(UseError.Pinned { name, forceable }) => name == "tool" && forceable, _ => false }
         assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked direct"
-        let gone = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, true)?
+        let gone = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts { force: true, ignore_dependencies: false, ..UninstallOpts.none() })?
         assert gone == ["tool 1.0"]
         assert pin_of("tool")? == ""
         assert kegs_line()? == "lib 1.0 linked direct"
@@ -79,7 +79,7 @@ test "pin: autoremove keeps a pinned dependency and what it needs" {
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["top"])?
         let _ = pin_formulae(PREFIX, roots(["mid"])?)?
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["top"])?, UninstallOpts.none())?
         assert autoremove_formulae(PREFIX, host()?, false)? == []
         assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency"
         let _ = unpin_formulae(PREFIX, roots(["mid"])?)?
