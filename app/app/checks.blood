@@ -15,6 +15,7 @@ pub fn all_checks() -> Vec<Check> {
         Check { name: "check_for_broken_symlinks", about: "symlinks in the prefix that lead nowhere", online: false },
         Check { name: "check_missing_deps", about: "installed formulae whose recorded dependencies are not installed", online: false },
         Check { name: "check_for_unlinked_but_not_keg_only", about: "formulae with no linked keg that are not keg-only", online: false },
+        Check { name: "check_for_stray_files", about: "regular files in lib and include that no keg linked: shared and static libraries, .la, .pc and headers", online: false },
         Check { name: "check_user_path", about: "the prefix bin and sbin directories in PATH, and before the system's", online: false },
         Check { name: "check_sandbox", about: "whether post-install programs can be confined on this machine", online: false },
         Check { name: "check_dependencies", about: "the dependencies the formula API lists against what is installed", online: true },
@@ -92,6 +93,47 @@ fn parent_of(path: str) -> str {
     std.text.join(out, "/")
 }
 
+/// The regular files (not links) directly in `rel` whose names end in one of `suffixes`; for `.so` also `.so.N`. Sorted, relative to the prefix.
+fn plain_files_in(prefix: str, rel: str, suffixes: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let there = try { std.sys.Fs.exists("${prefix}/${rel}")? } catch { std.sys.IoError { .. } => false }
+    if !there { return out }
+    let entries = try { std.sys.Fs.list("${prefix}/${rel}")? } catch { std.sys.IoError { .. } => { return out } }
+    for e in entries {
+        if e.kind != std.sys.FileKind.File { continue }
+        for s in suffixes { if e.name.ends_with(s) || (s == ".so" && std.text.contains(e.name, ".so.")) { out.push("${rel}/${e.name}"); break } }
+    }
+    out.sort()
+    out
+}
+
+/// The regular `.h` files under `rel`, at any depth.
+fn headers_under(prefix: str, rel: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let there = try { std.sys.Fs.exists("${prefix}/${rel}")? } catch { std.sys.IoError { .. } => false }
+    if !there { return out }
+    let entries = try { std.sys.Fs.list("${prefix}/${rel}")? } catch { std.sys.IoError { .. } => { return out } }
+    for e in entries {
+        let p = "${rel}/${e.name}"
+        if e.kind == std.sys.FileKind.Dir { for h in headers_under(prefix, p) { out.push(h.clone()) } }
+        else if e.kind == std.sys.FileKind.File && e.name.ends_with(".h") { out.push(p) }
+    }
+    out.sort()
+    out
+}
+
+/// What Homebrew's five `check_for_stray_*` look for, as one check: files of those kinds in the link directories that are not links into a keg, which is all decant puts there.
+fn stray_files(prefix: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in plain_files_in(prefix, "lib", [".so", ".dylib"]) { out.push(f.clone()) }
+    for f in plain_files_in(prefix, "lib", [".a"]) { out.push(f.clone()) }
+    for f in plain_files_in(prefix, "lib", [".la"]) { out.push(f.clone()) }
+    for f in plain_files_in(prefix, "lib/pkgconfig", [".pc"]) { out.push(f.clone()) }
+    for f in plain_files_in(prefix, "share/pkgconfig", [".pc"]) { out.push(f.clone()) }
+    for f in headers_under(prefix, "include") { out.push(f.clone()) }
+    out
+}
+
 /// Formulae that have kegs, none of them linked, and no keg that is keg-only: what `unlink`, `--skip-link` and a failed link leave, as Homebrew's `check_for_unlinked_but_not_keg_only` says.
 fn unlinked_not_keg_only(mut db: decant.db.State) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
     let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
@@ -160,6 +202,10 @@ pub fn run_advice(prefix: str, facts: DoctorFacts, only: Vec<str>) -> Vec<str> n
             let names = unlinked_not_keg_only(mut db)?
             if names.len() > 0 { out.push(listing("You have unlinked kegs in your Cellar.\nLeaving kegs unlinked can lead to build trouble and cause formulae that depend on those kegs to fail to run properly. Run `decant link` on these:", names)) }
         }
+    }
+    if is_selected(only, "check_for_stray_files") {
+        let stray = stray_files(prefix)
+        if stray.len() > 0 { out.push(listing("Files that decant did not link were found: shared or static libraries, .la, .pc files or headers.\nIf you did not put them there on purpose they could cause problems when building software against the prefix, and may need to be deleted.\n\nUnexpected files:", stray)) }
     }
     if is_selected(only, "check_user_path") { for a in path_advice(prefix, facts.path) { out.push(a.clone()) } }
     if is_selected(only, "check_sandbox") && facts.no_sandbox.len() > 0 {
