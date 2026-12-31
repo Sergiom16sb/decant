@@ -1,0 +1,260 @@
+namespace decant.app
+
+// `decant vulns [NAME...]` (docs/adr/0035): the installed kegs against OSV.dev, as Homebrew's `brew vulns`. Each formula is looked up by the repository and tag its source
+// came from (`decant.core.target_for`), one `querybatch` for all, then each advisory the answer names is fetched and checked against the tag again.
+
+/// How many advisory records are fetched at the same time.
+const VULN_FETCH_AT_ONCE: u64 = 8
+/// Homebrew's cap on the pages of one `querybatch` and the size of a batch.
+const OSV_MAX_PAGES: u64 = 100
+const OSV_BATCH: u64 = 1000
+/// An SBOM is a few KB; one bigger than this is not read.
+const MAX_SBOM_BYTES: u64 = 4_194_304
+
+@derive(Copy)
+pub struct VulnsOpts { min: Option<decant.core.Severity>, with_deps: bool }
+
+/// The advisories that are open for one formula.
+@derive(Eq, Show)
+pub struct VulnFinding { name: str, version: str, tag: str, repo_url: str, open: Vec<decant.core.Vuln> }
+
+/// What a scan found and what it could not look at: `skipped` have no source URL OSV.dev can be asked about, `stale` are described by the formula record of another version than the
+/// installed one and have no SBOM, so what was asked is not what is installed.
+pub struct VulnReport { findings: Vec<VulnFinding>, checked: u64, skipped: Vec<str>, stale: Vec<str> }
+
+/// `wanted` and, transitively, what each needs.
+fn with_dependencies(view: Vec<decant.core.Installed>, start: Vec<str>) -> Vec<str> {
+    let wanted = start.clone()
+    let at = 0u64
+    loop {
+        if at >= wanted.len() { break }
+        let cur = wanted[at].clone()
+        for i in view { if i.name == cur { for d in i.deps { if !wanted.contains(d.clone()) { wanted.push(d.clone()) } } } }
+        at = at + 1
+    }
+    wanted
+}
+
+/// The formulae to scan: the ones named or all that are installed, and with `with_deps` what they need.
+fn scan_names(mut db: decant.db.State, only: Vec<decant.core.ValidName>, with_deps: bool) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let view = installed_view(mut db)?
+    let wanted: Vec<str> = []
+    if only.len() == 0 { for i in view.clone() { wanted.push(i.name.clone()) } } else {
+        for n in only {
+            let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+            if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
+            wanted.push(n.token())
+        }
+    }
+    let all = if with_deps { with_dependencies(view, wanted) } else { wanted }
+    all.sort_by_key(|n| n.clone())
+    all
+}
+
+/// The version of the keg that stands for `name`: the linked one, else the newest.
+fn shown_keg(mut db: decant.db.State, name: str) -> Option<decant.core.Keg> needs { std.sys.Fs } fails { UseError } {
+    let n = decant.core.ValidName.parse(name) catch { e => { fail UseError.Io { what: "a keg is named ${decant.core.printable(name)}" } } }
+    let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+    if kegs.len() == 0 { return Option.None }
+    match linked_of(kegs) { .Some(k) => Option.Some(k), .None => Option.Some(newest_of(kegs)) }
+}
+
+fn sbom_of(prefix: str, k: decant.core.Keg) -> Option<(Option<str>, Option<str>)> needs { std.sys.Fs } {
+    let path = "${decant.store.keg_dir(prefix, k.name, k.version)}/sbom.spdx.json"
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => { return Option.None }, std.Malformed { .. } => { return Option.None } }
+    if text.len() > MAX_SBOM_BYTES { return Option.None }
+    decant.core.sbom_source(text)
+}
+
+fn osv_net(e: decant.core.NetError) -> UseError { UseError.Io { what: "OSV.dev: ${std.text.show(e)}" } }
+
+/// One request of a batch: the ids it lists are added to `ids` (by slot), and the slots that have a next page are returned with its token.
+fn one_page(targets: Vec<decant.core.Target>, pending: Vec<(u64, str)>, mut ids: Vec<Vec<str>>) -> Vec<(u64, str)> needs { decant.core.Osv } fails { UseError } {
+    let queries: Vec<(decant.core.Target, str)> = []
+    for p in pending.clone() { queries.push((targets[p.0].clone(), p.1.clone())) }
+    let reply = decant.core.Osv.query_batch(decant.core.batch_body(queries)) catch { e => { fail osv_net(e) } }
+    let hits = match decant.core.parse_batch(reply, pending.len()) { .Some(h) => h, .None => { fail UseError.Io { what: "OSV.dev's answer to a batch is not what was asked" } } }
+    let next: Vec<(u64, str)> = []
+    for i in 0..hits.len() {
+        let slot = pending[i].0
+        for id in hits[i].ids.clone() { if !ids[slot].contains(id.clone()) { ids[slot].push(id.clone()) } }
+        if hits[i].next.len() > 0 { next.push((slot, hits[i].next.clone())) }
+    }
+    next
+}
+
+/// The pages of the batch of slots `from..to`, until none has another.
+fn query_range(targets: Vec<decant.core.Target>, from: u64, to: u64, mut ids: Vec<Vec<str>>) needs { decant.core.Osv } fails { UseError } {
+    let pending: Vec<(u64, str)> = []
+    for slot in from..to { pending.push((slot, "")) }
+    let page = 0u64
+    loop {
+        if pending.len() == 0 { break }
+        page = page + 1
+        if page > OSV_MAX_PAGES { fail UseError.Io { what: "OSV.dev answered more than ${OSV_MAX_PAGES} pages to one batch" } }
+        pending = one_page(targets, pending, mut ids)?
+    }
+}
+
+/// One batch of queries and every page that follows: the ids listed for each, in the order of `targets`.
+fn query_ids(targets: Vec<decant.core.Target>) -> Vec<Vec<str>> needs { decant.core.Osv } fails { UseError } {
+    let ids: Vec<Vec<str>> = []
+    for _t in targets.clone() { ids.push([]) }
+    let from = 0u64
+    loop {
+        if from >= targets.len() { break }
+        let to = if from + OSV_BATCH < targets.len() { from + OSV_BATCH } else { targets.len() }
+        query_range(targets, from, to, mut ids)?
+        from = to
+    }
+    ids
+}
+
+/// The records of `ids`, fetched several at a time; an id that is not an id, or a record that is not one, is left out.
+fn fetch_records(ids: Vec<str>) -> Map<str, decant.core.Vuln> needs { decant.core.Osv, std.tasks.Tasks } fails { UseError } {
+    let texts: Vec<Result<str, decant.core.NetError>> = std.tasks.for_n_bounded(ids.len(), VULN_FETCH_AT_ONCE, |i| {
+        if !decant.core.valid_vuln_id(ids[i]) { return .Ok("") }
+        try { .Ok(decant.core.Osv.vulnerability(ids[i].clone())?) } catch { e => .Err(e) }
+    })
+    let out: Map<str, decant.core.Vuln> = Map.new()
+    for i in 0..ids.len() {
+        match texts[i].clone() {
+            .Ok(t) => { match decant.core.parse_vuln(t) { .Some(v) => { out.insert(ids[i].clone(), v) }, .None => {} } },
+            .Err(e) => { fail osv_net(e) },
+        }
+    }
+    out
+}
+
+/// What a scan has worked out of the installed formulae before it asks OSV.dev: what to ask about, for whom, and what it cannot.
+struct ScanPlan { targets: Vec<decant.core.Target>, owners: Vec<str>, skipped: Vec<str>, stale: Vec<str> }
+
+fn plan_scan(prefix: str, mut db: decant.db.State, names: Vec<str>, facts_of: |str| -> Option<str>) -> ScanPlan needs { std.sys.Fs } fails { UseError } {
+    let plan = ScanPlan { targets: [], owners: [], skipped: [], stale: [] }
+    for name in names {
+        let keg = match shown_keg(mut db, name)? { .Some(k) => k, .None => { plan.skipped.push(name.clone()); continue } }
+        let facts = match facts_of(name) { .Some(text) => decant.core.source_facts(text), .None => { plan.skipped.push(name.clone()); continue } }
+        match decant.core.target_for(facts, sbom_of(prefix, keg), keg.version.raw()) {
+            .Some(found) => {
+                if found.1 { plan.stale.push(name.clone()) }
+                plan.targets.push(found.0.clone())
+                plan.owners.push(name.clone())
+            },
+            .None => { plan.skipped.push(name.clone()) },
+        }
+    }
+    plan
+}
+
+/// The advisories among `ids` that reach `t`'s tag and are at least as severe as the minimum.
+fn open_for(t: decant.core.Target, ids: Vec<str>, records: Map<str, decant.core.Vuln>, min: Option<decant.core.Severity>) -> Vec<decant.core.Vuln> {
+    let open: Vec<decant.core.Vuln> = []
+    let wanted = match min { .Some(m) => m.level(), .None => 0u8 }
+    for id in ids {
+        let v = match records.lookup_str(id) { .Some(v) => v.clone(), .None => { continue } }
+        if !decant.core.affects_version(v, t.tag) { continue }
+        if level_of(v) < wanted { continue }
+        open.push(v.clone())
+    }
+    open
+}
+
+/// Scan. `facts_of(name)` is the formula record of `name` (the signed index's element for it), `only` the names asked for (all installed when empty).
+pub fn scan_vulns(prefix: str, only: Vec<decant.core.ValidName>, opts: VulnsOpts, facts_of: |str| -> Option<str>) -> VulnReport needs { decant.core.Osv, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let names = scan_names(mut db, only, opts.with_deps)?
+    let plan = plan_scan(prefix, mut db, names, facts_of)?
+    let report = VulnReport { findings: [], checked: plan.targets.len(), skipped: plan.skipped.clone(), stale: plan.stale.clone() }
+    if plan.targets.len() == 0 { return report }
+    let per = query_ids(plan.targets)?
+    let all: Vec<str> = []
+    for list in per.clone() { for id in list { if !all.contains(id.clone()) { all.push(id.clone()) } } }
+    let records = fetch_records(all)?
+    for i in 0..plan.targets.len() {
+        let t = plan.targets[i].clone()
+        let open = open_for(t, per[i], records, opts.min)
+        if open.len() > 0 { report.findings.push(VulnFinding { name: plan.owners[i].clone(), version: t.version.clone(), tag: t.tag.clone(), repo_url: t.repo_url.clone(), open }) }
+    }
+    report
+}
+
+fn severity_text(v: decant.core.Vuln) -> str { match v.severity { .Some(s) => s.display(), .None => "UNKNOWN" } }
+
+fn level_of(v: decant.core.Vuln) -> u8 { match v.severity { .Some(s) => s.level(), .None => 0u8 } }
+
+fn top_level(f: VulnFinding) -> u8 {
+    let top = 0u8
+    for v in f.open { if level_of(v) > top { top = level_of(v) } }
+    top
+}
+
+/// `text` cut to `max` bytes at a character boundary, with `...` when something was cut; 0 is no limit.
+fn truncated(text: str, max: u64) -> str {
+    if max == 0 || text.len() <= max { return text.clone() }
+    let cut = max
+    while cut > 0 && (text.byte(cut) & 192u8) == 128u8 { cut = cut - 1 }
+    "${text[0..cut]}..."
+}
+
+fn plural(n: u64, one: str, many: str) -> str { "${n} ${if n == 1 { one } else { many }}" }
+
+/// What `brew vulns` prints: the count, the skipped, then each formula with its advisories, worst first, and the total. Everything that came from the network goes through `printable`.
+pub fn render_vulns(r: VulnReport, max_summary: u64, list_skipped: bool) -> Vec<str> {
+    let out: Vec<str> = ["Checking ${plural(r.checked, "package", "packages")} for vulnerabilities..."]
+    if r.skipped.len() > 0 {
+        let msg = "(${plural(r.skipped.len(), "package", "packages")} skipped - no supported source URL)"
+        if list_skipped {
+            out.push("${msg}:")
+            for s in r.skipped.clone() { out.push("  ${decant.core.printable(s)}") }
+        } else { out.push(msg) }
+    }
+    out.push("")
+    if r.findings.len() == 0 {
+        out.push("No vulnerabilities found.")
+        return out
+    }
+    let order = r.findings.clone()
+    order.sort_by_key(|f| 9 - top_level(f))
+    let total = 0u64
+    for f in order.clone() {
+        out.push("${decant.core.printable(f.name)} (${decant.core.printable(f.version)})")
+        let vs = f.open.clone()
+        vs.sort_by_key(|v| 9 - level_of(v))
+        for v in vs {
+            total = total + 1
+            let line = "  ${decant.core.printable(v.id)} (${severity_text(v)})"
+            match v.summary.clone() { .Some(s) => { line = "${line} - ${truncated(decant.core.printable(s), max_summary)}" }, .None => {} }
+            out.push(line)
+            if v.fixed.len() > 0 {
+                let fixed: Vec<str> = []
+                for x in v.fixed.clone() { fixed.push(decant.core.printable(x)) }
+                out.push("    Fixed in: ${std.text.join(fixed, ", ")}")
+            }
+        }
+        out.push("")
+    }
+    out.push("Found ${plural(total, "vulnerability", "vulnerabilities")} in ${plural(order.len(), "package", "packages")}")
+    out
+}
+
+fn json_list(items: Vec<str>) -> str {
+    let quoted: Vec<str> = []
+    for i in items { quoted.push(decant.core.json_quote(i)) }
+    "[${std.text.join(quoted, ", ")}]"
+}
+
+/// `brew vulns --json`: the same keys (`patched` is always empty: decant has no formula patches to credit).
+pub fn render_vulns_json(r: VulnReport) -> str {
+    let fs: Vec<str> = []
+    for f in r.findings.clone() {
+        let vs: Vec<str> = []
+        for v in f.open.clone() {
+            let summary = match v.summary.clone() { .Some(s) => decant.core.json_quote(s), .None => "null" }
+            vs.push("{\"id\": ${decant.core.json_quote(v.id)}, \"severity\": ${decant.core.json_quote(severity_text(v))}, \"summary\": ${summary}, \"aliases\": ${json_list(v.aliases)}, \"fixed_versions\": ${json_list(v.fixed)}}")
+        }
+        fs.push("{\"formula\": ${decant.core.json_quote(f.name)}, \"version\": ${decant.core.json_quote(f.version)}, \"tag\": ${decant.core.json_quote(f.tag)}, \"repo_url\": ${decant.core.json_quote(f.repo_url)}, \"vulnerabilities\": [${std.text.join(vs, ", ")}], \"patched\": []}")
+    }
+    let complete = r.skipped.len() == 0 && r.stale.len() == 0
+    "{\"findings\": [${std.text.join(fs, ", ")}], \"skipped_formulae\": ${json_list(r.skipped)}, \"checked\": ${r.checked}, \"complete\": ${complete}, \"outdated_without_sbom\": ${json_list(r.stale)}, \"unscanned_formulae\": {}}"
+}

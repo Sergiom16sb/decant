@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
+//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--json] [--list-skipped] [NAME...] | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | reinstall [--no-post-install] NAME... | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | reinstall [--no-post-install] NAME... | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...] | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -26,7 +26,7 @@ priv fn usage_text(e: UsageError) -> str {
         .UnknownCommand { word } => "unknown command ${decant.core.printable(word)}",
         .UnknownFlag { flag } => "unknown option ${decant.core.printable(flag)}",
         .MissingValue { flag } => "${flag} needs a value",
-        .BadValue { flag, value } => "${flag} takes a number of days or `all`, not ${decant.core.printable(value)}",
+        .BadValue { flag, value } => if flag == "--prune" { "--prune takes a number of days or `all`, not ${decant.core.printable(value)}" } else if flag == "--severity" { "--severity takes low, medium, high or critical, not ${decant.core.printable(value)}" } else { "${flag} takes a number, not ${decant.core.printable(value)}" },
         .MissingName { cmd } => "${cmd} needs at least one formula name",
         .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
         .Conflict { a, b } => "${a} and ${b} cannot be given together",
@@ -391,7 +391,7 @@ priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sy
     r.host.with_libc(needs)
 }
 
-priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Osv, decant.core.Interrupt, std.tasks.Tasks } {
     let host = libc_host(r).with_post(r.post)
     if needs_index(r.cmd) { return serve_browse(r) }
     if r.verify_index && reads_index(r.cmd) { return serve_signed(r, host) }
@@ -419,14 +419,15 @@ priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.
 
 /// `search` and `uses` read every formula, so they read the signed index (ADR-0033): `uses --installed` without `--include-*` needs the ledger only.
 priv fn needs_index(cmd: Cmd) -> bool {
-    match cmd { .Search { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
+    match cmd { .Search { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
 }
 
-priv fn serve_browse(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+priv fn serve_browse(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Osv, std.tasks.Tasks } {
     let opened = match open_signed(r) { .Ok(o) => o, .Err(code) => { return code } }
-    let entries = match opened.index.summaries() { .Ok(es) => es, .Err(why) => { err("the formula index is not readable: ${why.text()}"); return 2 } }
+    let entries = match r.cmd { .Vulns { .. } => [], _ => match opened.index.summaries() { .Ok(es) => es, .Err(why) => { err("the formula index is not readable: ${why.text()}"); return 2 } } }
     match r.cmd {
         .Search { query, desc } => do_search(entries, query, desc),
+        .Vulns { names, min, with_deps, json, list_skipped, max_summary } => do_vulns(opened.index, r.root, names, decant.app.VulnsOpts { min, with_deps }, json, list_skipped, max_summary),
         .Uses { names, recursive, include, .. } => do_uses(opened.index, entries, names, recursive, include),
         _ => 1,
     }
@@ -454,13 +455,26 @@ priv fn do_uses(index: decant.sig.SignedIndex, entries: Vec<decant.sig.Summary>,
     0
 }
 
+/// `vulns` (ADR-0035): the installed formulae against OSV.dev, the formula records from the signed index. Status 1 when something is open, or when what was checked
+/// is not what is installed (Homebrew fails then too).
+priv fn do_vulns(index: decant.sig.SignedIndex, prefix: str, raw: Vec<str>, opts: decant.app.VulnsOpts, json: bool, list_skipped: bool, max_summary: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, decant.core.Osv, std.tasks.Tasks } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let report = try { decant.app.scan_vulns(prefix, names, opts, |n| index.formula_json(n))? } catch { e => { return code_of(e) } }
+    if json { out(decant.app.render_vulns_json(report)) } else { lines(decant.app.render_vulns(report, max_summary, list_skipped)) }
+    if report.stale.len() > 0 {
+        err("the source of ${std.text.join(report.stale, ", ")} could not be determined: it is older than the current formula and has no SBOM, so the results above are for the current formula's version. Run `decant upgrade` for accurate results.")
+    }
+    if report.findings.len() > 0 || report.stale.len() > 0 { 1 } else { 0 }
+}
+
 priv fn do_uses_installed(prefix: str, raw: Vec<str>, recursive: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let graph = try { decant.app.installed_graph(prefix)? } catch { e => { return code_of(e) } }
     lines(decant.app.dependents(graph, raw, recursive))
     0
 }
 
-priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.post.Confined, decant.core.Registry, std.tasks.Tasks } {
+priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Osv, std.tasks.Tasks } {
     let r = match resolve(p) { .Ok(r) => r, .Err(code) => { return code } }
     if !polls(r.cmd) { return provide { decant.core.NoInterrupt } { serve(r) } }
     watched(r)
@@ -478,6 +492,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Unlink { names } => do_unlink(root, names),
         .Uses { names, recursive, .. } => do_uses_installed(root, names, recursive),
         .Search { .. } => 1,
+        .Vulns { .. } => 1,
         .Pin { names } => do_pin(root, names, true),
         .Unpin { names } => do_pin(root, names, false),
         .Link { names, force } => do_link(root, host.built_for, names, force),
@@ -502,7 +517,7 @@ priv fn polls(cmd: Cmd) -> bool {
 /// at its next safe point, the second ends the process (`watch`). The watcher is opened before the worker, so the
 /// threads the worker starts inherit the blocked signals and only this thread sees them. If the signals cannot
 /// be watched the command runs as before: Ctrl-C ends it at once.
-priv fn watched(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, std.tasks.Tasks } {
+priv fn watched(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Osv, std.tasks.Tasks } {
     provide { std.sys.Signals.Live } {
         let w = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Usr1]) catch { std.sys.IoError { .. } => { return provide { decant.core.NoInterrupt } { serve(r) } } }
         let done = std.tasks.CancelSource.new()
@@ -521,7 +536,7 @@ priv fn watched(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cl
 }
 
 /// The worker: the command, then the wake-up (`SIGUSR1` to ourselves) that ends the watcher's wait at once.
-priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Osv, decant.core.Interrupt, std.tasks.Tasks } {
     let code = serve(r)
     done.cancel()
     let _ = std.sys.Process.kill(std.sys.Process.pid().to_u64(), std.sys.Signal.Usr1.number()) catch { std.os.Errno { .. } => { let _ = dbg("could not wake the signal watcher; it wakes by itself within half a second") } }
@@ -529,7 +544,7 @@ priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.St
 }
 
 pub fn main() -> u8 {
-    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host, decant.net.RegistryLive, decant.post.Landlock, decant.post.ConfinedLive, std.sys.Threads.Live } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host, decant.net.RegistryLive, decant.net.OsvLive, decant.post.Landlock, decant.post.ConfinedLive, std.sys.Threads.Live } {
         let args = std.os.args()
         match parse_args(args) {
             .Ok(p) => run(p),

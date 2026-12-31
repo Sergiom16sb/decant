@@ -159,3 +159,26 @@ pub layer RegistryLive: decant.core.Registry needs { http.Client, std.sys.Fs } {
         } }
     }
 }
+
+/// One request to OSV.dev and the text of a `200` answer.
+fn osv_text(req: http.ClientRequest) -> str needs { http.Client } fails { decant.core.NetError } {
+    let r = try { http.Client.execute(req)? } catch { e => { fail describe(e) } }
+    if r.status != 200u16 { fail decant.core.NetError.Status { code: r.status } }
+    try { r.text()? } catch { e => { fail describe(e) } }
+}
+
+pub layer OsvLive: decant.core.Osv needs { http.Client } {
+    fn query_batch(body: str) -> str fails { decant.core.NetError } {
+        let url = "${decant.core.OSV_API}querybatch"
+        url_ok(url)?
+        osv_text(http.ClientRequest.post(url).with_json_body(body).with_max_response_bytes(decant.core.MAX_OSV_BYTES))?
+    }
+
+    fn vulnerability(id: str) -> str fails { decant.core.NetError } {
+        // the id goes into the URL: the caller has checked it, and so is it here
+        if !decant.core.valid_vuln_id(id) { fail decant.core.NetError.Transport { what: "an advisory id that is not one" } }
+        let url = "${decant.core.OSV_API}vulns/${id}"
+        url_ok(url)?
+        osv_text(http.ClientRequest.get(url).with_max_response_bytes(decant.core.MAX_OSV_BYTES))?
+    }
+}

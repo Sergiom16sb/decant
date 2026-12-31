@@ -1,0 +1,15 @@
+namespace decant.core
+
+// What `decant vulns` asks of the network (docs/adr/0035), as a service like `Registry`: the use case `needs { Osv }`, the live layer is in `decant.net` and tests provide a fake.
+
+/// OSV.dev's API.
+pub const OSV_API: str = "https://api.osv.dev/v1/"
+/// A batch answer lists ids only, a record is a few KB to a few hundred; this is a cap, not an expectation.
+pub const MAX_OSV_BYTES: u64 = 16_777_216
+
+pub shareable service Osv {
+    /// `POST /v1/querybatch` with `body` (`batch_body`); the answer's text.
+    fn query_batch(body: str) -> str fails { NetError };
+    /// `GET /v1/vulns/<id>`; the record's text. `id` has passed `valid_vuln_id`.
+    fn vulnerability(id: str) -> str fails { NetError };
+}

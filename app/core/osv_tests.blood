@@ -1,0 +1,214 @@
+namespace decant.core
+
+// docs/adr/0035: the pure part of `decant vulns`.
+
+test "repo_url: a forge repository from a source URL, GitHub in lower case, GitLab with its subgroups, anything else nothing" {
+    assert repo_url(["https://github.com/JQLang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz"]) == .Some("https://github.com/jqlang/jq")
+    assert repo_url(["https://github.com/o/n.git"]) == .Some("https://github.com/o/n")
+    assert repo_url(["https://codeberg.org/Owner/Name/archive/v1.tar.gz"]) == .Some("https://codeberg.org/Owner/Name")
+    assert repo_url(["https://gitlab.com/xorg/lib/libx11/-/archive/v1/libx11-v1.tar.gz"]) == .Some("https://gitlab.com/xorg/lib/libx11")
+    assert repo_url(["https://gitlab.com/o/p.git"]) == .Some("https://gitlab.com/o/p")
+    assert repo_url(["https://gitlab.com/-/x"]) == .None
+    assert repo_url(["https://gitlab.com/api/v4/projects"]) == .None
+    assert repo_url(["https://gitlab.com/g/p/-/archive/v1/p-v1.tar.gz?ref=x"]) == .Some("https://gitlab.com/g/p")
+    assert repo_url(["https://github.com/onlyowner"]) == .None
+    assert repo_url(["https://example.org/o/n"]) == .None
+    assert repo_url(["https://web.archive.org/web/20200101000000/https://github.com/o/n/archive/v1.tar.gz"]) == .Some("https://github.com/o/n")
+    assert repo_url(["https://example.org/x", "https://github.com/a/b"]) == .Some("https://github.com/a/b")
+    assert repo_url([]) == .None
+}
+
+test "tag_of: the tag in an archive URL, the four shapes Homebrew knows, and nothing for a plain tarball" {
+    assert tag_of("https://github.com/o/n/archive/refs/tags/v1.2.3.tar.gz") == .Some("v1.2.3")
+    assert tag_of("https://github.com/o/n/archive/refs/tags/v1.2.3.zip") == .Some("v1.2.3")
+    assert tag_of("https://github.com/o/n/archive/v1.2.3.tar.gz") == .Some("v1.2.3")
+    assert tag_of("https://github.com/o/n/releases/download/jq-1.8.2/jq-1.8.2.tar.gz") == .Some("jq-1.8.2")
+    assert tag_of("https://api.github.com/repos/o/n/tarball/v1.0") == .Some("v1.0")
+    assert tag_of("https://example.org/n-1.0.tar.gz") == .None
+    assert tag_of("https://github.com/o/n/archive/refs/tags/a/b.tar.gz") == .None
+    assert tag_of("https://github.com/o/n/releases/download//x") == .None
+}
+
+fn facts_of(text: str) -> SourceFacts { source_facts(text) }
+
+test "source_facts: the stable and head URLs, the tag, the homepage and the stable version out of a formula record, and nothing out of one that is not" {
+    let f = facts_of("{\"urls\":{\"stable\":{\"url\":\"https://x/y.tar.gz\",\"tag\":\"v1\"},\"head\":{\"url\":\"https://h/h.git\"}},\"homepage\":\"https://home\",\"versions\":{\"stable\":\"1.2\"}}")
+    assert f == SourceFacts { url: .Some("https://x/y.tar.gz"), spec_tag: .Some("v1"), head: .Some("https://h/h.git"), homepage: .Some("https://home"), stable: .Some("1.2") }
+    let none = SourceFacts { url: .None, spec_tag: .None, head: .None, homepage: .None, stable: .None }
+    assert facts_of("not json") == none
+    assert facts_of("{\"urls\":{\"stable\":{\"url\":7}},\"homepage\":null}") == none
+}
+
+test "sbom_source: the source archive package of a keg's SBOM, and NOASSERTION is nothing" {
+    let sbom = "{\"packages\":[{\"SPDXID\":\"SPDXRef-Compiler\",\"downloadLocation\":\"NOASSERTION\"},{\"SPDXID\":\"SPDXRef-Archive-jq-src\",\"downloadLocation\":\"https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz\",\"versionInfo\":\"1.8.2\"}]}"
+    assert sbom_source(sbom) == .Some((.Some("https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz"), .Some("1.8.2")))
+    assert sbom_source("{\"packages\":[{\"SPDXID\":\"SPDXRef-Archive-x-src\",\"downloadLocation\":\"NOASSERTION\",\"versionInfo\":\"3\"}]}") == .Some((.None, .Some("3")))
+    assert sbom_source("{\"packages\":[{\"SPDXID\":\"SPDXRef-Archive-x-src\",\"downloadLocation\":\"NOASSERTION\",\"versionInfo\":\"NOASSERTION\"}]}") == .None
+    assert sbom_source("{\"packages\":[{\"SPDXID\":\"SPDXRef-Compiler\"}]}") == .None
+    assert sbom_source("{}") == .None
+    assert sbom_source("nope") == .None
+}
+
+fn jq_facts() -> SourceFacts {
+    SourceFacts { url: .Some("https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz"), spec_tag: .None, head: .Some("https://github.com/jqlang/jq.git"), homepage: .Some("https://jqlang.github.io/jq/"), stable: .Some("1.8.2") }
+}
+
+test "target_for: the repository and tag come from the keg's SBOM when it has one, else from the formula record, which is stale when it is for another version" {
+    let t = Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.8.2", version: "1.8.2" }
+    assert target_for(jq_facts(), .None, "1.8.2") == .Some((t, false))
+    // another installed version: the record's tag is not the one installed
+    assert target_for(jq_facts(), .None, "1.7.1") == .Some((Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.8.2", version: "1.7.1" }, true))
+    // the SBOM names what was installed
+    let sbom: Option<(Option<str>, Option<str>)> = .Some((.Some("https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-1.7.1.tar.gz"), .Some("1.7.1")))
+    assert target_for(jq_facts(), sbom, "1.7.1") == .Some((Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.7.1", version: "1.7.1" }, false))
+    // no tag in the SBOM URL: its version, then the installed one
+    let plain: Option<(Option<str>, Option<str>)> = .Some((.Some("https://github.com/o/n/x.tar.gz"), .Some("9.9")))
+    assert target_for(jq_facts(), plain, "1.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "9.9", version: "1.0" }, false))
+    let no_version: Option<(Option<str>, Option<str>)> = .Some((.Some("https://github.com/o/n/x.tar.gz"), .None))
+    assert target_for(jq_facts(), no_version, "1.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "1.0", version: "1.0" }, false))
+    // an archive that is not on a forge, with no head or homepage on one either: nothing to ask about
+    let off = SourceFacts { url: .Some("https://example.org/n-1.0.tar.gz"), spec_tag: .None, head: .None, homepage: .Some("https://example.org"), stable: .Some("1.0") }
+    assert target_for(off, .None, "1.0") == .None
+    // the spec's tag, then the stable version, when the URL has none
+    let spec = SourceFacts { url: .Some("https://github.com/o/n/x.tar.gz"), spec_tag: .Some("rel-3"), head: .None, homepage: .None, stable: .Some("3.0") }
+    assert target_for(spec, .None, "3.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "rel-3", version: "3.0" }, false))
+    let bare = SourceFacts { url: .Some("https://github.com/o/n/x.tar.gz"), spec_tag: .None, head: .None, homepage: .None, stable: .Some("3.0") }
+    assert target_for(bare, .None, "3.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "3.0", version: "3.0" }, false))
+    // a tag in a URL that is not a forge's is still a repository, as Homebrew's `target_repo_url` says
+    let odd = SourceFacts { url: .Some("https://example.org/n/archive/v1.tar.gz"), spec_tag: .None, head: .None, homepage: .None, stable: .Some("1") }
+    assert target_for(odd, .None, "1") == .Some((Target { repo_url: "https://example.org/n/archive/v1.tar.gz", tag: "v1", version: "1" }, false))
+}
+
+test "semver_compare: Semver's order, prereleases before releases, build ignored, and anything that is not a.b.c uncomparable" {
+    assert semver_compare("1.2.3", "1.2.3") == .Some(0)
+    assert semver_compare("1.2.3", "1.10.0") == .Some(-1)
+    assert semver_compare("v2.0.0", "1.99.99") == .Some(1)
+    assert semver_compare("1.0.0-rc.1", "1.0.0") == .Some(-1)
+    assert semver_compare("1.0.0", "1.0.0-rc.1") == .Some(1)
+    assert semver_compare("1.0.0-alpha", "1.0.0-alpha.1") == .Some(-1)
+    assert semver_compare("1.0.0-alpha.2", "1.0.0-alpha.10") == .Some(-1)
+    assert semver_compare("1.0.0-1", "1.0.0-alpha") == .Some(-1)
+    assert semver_compare("1.0.0-beta", "1.0.0-alpha") == .Some(1)
+    assert semver_compare("1.0.0+a", "1.0.0+b") == .Some(0)
+    assert semver_compare("1.2", "1.2.0") == .None
+    assert semver_compare("1.02.0", "1.2.0") == .None
+    assert semver_compare("jq-1.8", "1.0.0") == .None
+    assert semver_compare("1.0.0-", "1.0.0") == .None
+}
+
+test "cvss: the base score of v3.0 and v3.1 vectors by the specification, and nothing for other versions or damaged vectors" {
+    assert cvss_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == .Some(9.8)
+    assert cvss_base_score("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H") == .Some(10.0)
+    assert cvss_base_score("CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H") == .Some(7.8)
+    assert cvss_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L") == .Some(5.3)
+    assert cvss_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N") == .Some(0.0)
+    assert cvss_base_score("CVSS:3.1/AV:P/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N") == .Some(1.6)
+    assert cvss_base_score("CVSS:3.1/AV:A/AC:L/PR:L/UI:R/S:C/C:L/I:L/A:N") == .Some(4.8)
+    assert cvss_base_score("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N") == .None
+    assert cvss_base_score("AV:N/AC:L") == .None
+    assert cvss_base_score("CVSS:3.1/AV:X/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == .None
+    assert cvss_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H") == .None
+    assert cvss_severity("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == .Some(Severity.Critical)
+    assert cvss_severity("CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H") == .Some(Severity.High)
+    assert cvss_severity("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L") == .Some(Severity.Medium)
+    assert cvss_severity("CVSS:3.1/AV:P/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N") == .Some(Severity.Low)
+    assert cvss_severity("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N") == .None
+}
+
+fn record(severity: str, affected: str) -> str {
+    "{\"id\":\"CVE-2024-1\",\"summary\":\"A bug\",\"aliases\":[\"GHSA-x\"],${severity}\"affected\":[${affected}]}"
+}
+
+test "parse_vuln: id, summary, aliases, every fixed event once, and what is not a record is nothing" {
+    let text = record("", "{\"ranges\":[{\"type\":\"GIT\",\"events\":[{\"introduced\":\"0\"},{\"fixed\":\"abc123\"}]},{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"1.0.0\"},{\"fixed\":\"1.2.0\"}]}]},{\"ranges\":[{\"type\":\"SEMVER\",\"events\":[{\"fixed\":\"1.2.0\"},{\"last_affected\":\"3.0.0\"}]}]}")
+    let v = match parse_vuln(text) { .Some(x) => x, .None => { fail std.NotFound {} } }
+    assert v.id == "CVE-2024-1" && v.summary == .Some("A bug") && v.aliases == ["GHSA-x"]
+    assert v.fixed == ["abc123", "1.2.0"]
+    assert v.severity == .None
+    assert parse_vuln("[]") == .None
+    assert parse_vuln("{\"summary\":\"x\"}") == .None
+    assert parse_vuln("nonsense") == .None
+    let bare = match parse_vuln("{\"id\":\"X\"}") { .Some(x) => x, .None => { fail std.NotFound {} } }
+    assert bare.summary == .None && bare.affected.len() == 0 && bare.fixed == []
+}
+
+fn sev_of(text: str) -> Option<Severity> { match parse_vuln(text) { .Some(x) => x.severity, .None => Option.None } }
+
+test "parse_vuln: the severity comes from the best CVSS vector that can be scored, then the database's word, then the affected entries'" {
+    let v3 = "\"severity\":[{\"type\":\"CVSS_V3\",\"score\":\"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H\"}],"
+    let v4v3 = "\"severity\":[{\"type\":\"CVSS_V3\",\"score\":\"CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H\"},{\"type\":\"CVSS_V4\",\"score\":\"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N\"}],"
+    let db = "\"database_specific\":{\"severity\":\"MODERATE\"},"
+    assert sev_of(record(v3, "")) == .Some(Severity.Critical)
+    // a v4 vector cannot be scored here: the v3 one is used
+    assert sev_of(record(v4v3, "")) == .Some(Severity.High)
+    assert sev_of(record(db, "")) == .Some(Severity.Medium)
+    assert sev_of(record("${v3}${db}", "")) == .Some(Severity.Critical)
+    assert sev_of(record("", "{\"ecosystem_specific\":{\"severity\":\"LOW\"}}")) == .Some(Severity.Low)
+    assert sev_of(record("", "{\"database_specific\":{\"severity\":\"high\"}}")) == .Some(Severity.High)
+    assert sev_of(record("", "")) == .None
+    assert sev_of(record("\"severity\":[{\"type\":\"CVSS_V3\",\"score\":\"junk\"}],", "")) == .None
+}
+
+fn vuln_with(affected: str) -> Vuln { match parse_vuln(record("", affected)) { .Some(v) => v, .None => Vuln { id: "", summary: .None, aliases: [], severity: .None, fixed: [], affected: [] } } }
+
+test "affects_version: a listed version, a SemVer interval, and the benefit of the doubt for what cannot be judged here" {
+    let ranged = vuln_with("{\"ranges\":[{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"1.0.0\"},{\"fixed\":\"1.2.0\"}]}]}")
+    assert affects_version(ranged, "1.1.0")
+    assert affects_version(ranged, "v1.0.0")
+    assert !affects_version(ranged, "1.2.0")
+    assert !affects_version(ranged, "0.9.0")
+    // open at both ends
+    assert affects_version(vuln_with("{\"ranges\":[{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"0\"}]}]}"), "9.9.9")
+    // last_affected is inclusive, limit is not
+    let last = vuln_with("{\"ranges\":[{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"0\"},{\"last_affected\":\"2.0.0\"}]}]}")
+    assert affects_version(last, "2.0.0") && !affects_version(last, "2.0.1")
+    let limit = vuln_with("{\"ranges\":[{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"0\"},{\"limit\":\"2.0.0\"}]}]}")
+    assert affects_version(limit, "1.9.9") && !affects_version(limit, "2.0.0")
+    // two intervals in one range
+    let two = vuln_with("{\"ranges\":[{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"1.0.0\"},{\"fixed\":\"1.1.0\"},{\"introduced\":\"2.0.0\"},{\"fixed\":\"2.1.0\"}]}]}")
+    assert affects_version(two, "2.0.5") && !affects_version(two, "1.5.0")
+    // an explicit list
+    let listed = vuln_with("{\"versions\":[\"1.0\",\"1.1\"]}")
+    assert affects_version(listed, "1.1") && !affects_version(listed, "1.2")
+    // a GIT range, an entry with nothing to check, a tag that is not SemVer, and no entry at all: the match stays
+    assert affects_version(vuln_with("{\"ranges\":[{\"type\":\"GIT\",\"events\":[{\"introduced\":\"0\"},{\"fixed\":\"abc\"}]}]}"), "1.0.0")
+    // a GIT range is never read as versions, even when its events look like them
+    assert affects_version(vuln_with("{\"ranges\":[{\"type\":\"GIT\",\"events\":[{\"introduced\":\"0\"},{\"fixed\":\"0.5.0\"}]}]}"), "1.0.0")
+    assert affects_version(vuln_with("{}"), "1.0.0")
+    assert affects_version(ranged, "jq-1.1")
+    assert affects_version(vuln_with(""), "1.0.0")
+    let none = match parse_vuln("{\"id\":\"X\"}") { .Some(v) => v, .None => { fail std.NotFound {} } }
+    assert affects_version(none, "1.0.0")
+}
+
+test "json_quote: quotes, backslashes and control bytes are escaped, UTF-8 is not" {
+    assert json_quote("plain") == "\"plain\""
+    assert json_quote("a\"b\\c") == "\"a\\\"b\\\\c\""
+    assert json_quote("l1\nl2\r\t") == "\"l1\\nl2\\r\\t\""
+    assert json_quote("\u{1b}x\u{7f}") == "\"\\u001bx\\u007f\""
+    assert json_quote("caf\u{e9}") == "\"caf\u{e9}\""
+    assert json_quote("") == "\"\""
+}
+
+test "batch_body: one GIT query per target, with a page token only where there is one" {
+    let a = Target { repo_url: "https://github.com/o/a", tag: "v1", version: "1" }
+    let b = Target { repo_url: "https://github.com/o/\"b", tag: "v2", version: "2" }
+    assert batch_body([(a, ""), (b, "tok")]) == "{\"queries\":[{\"package\":{\"name\":\"https://github.com/o/a\",\"ecosystem\":\"GIT\"},\"version\":\"v1\"},{\"package\":{\"name\":\"https://github.com/o/\\\"b\",\"ecosystem\":\"GIT\"},\"version\":\"v2\",\"page_token\":\"tok\"}]}"
+    assert batch_body([]) == "{\"queries\":[]}"
+}
+
+test "parse_batch: the ids and next-page token of each answer, in order, and nothing for an answer of the wrong shape or length" {
+    let got = parse_batch("{\"results\":[{\"vulns\":[{\"id\":\"A\"},{\"id\":\"B\"},{\"x\":1}],\"next_page_token\":\"t\"},{},{\"vulns\":[]}]}", 3)
+    assert got == .Some([BatchHit { ids: ["A", "B"], next: "t" }, BatchHit { ids: [], next: "" }, BatchHit { ids: [], next: "" }])
+    assert parse_batch("{\"results\":[{}]}", 2) == .None
+    assert parse_batch("{\"results\":{}}", 0) == .None
+    assert parse_batch("{}", 0) == .None
+    assert parse_batch("junk", 0) == .None
+}
+
+test "valid_vuln_id: letters, digits, dash, underscore and dot, and not a path or a query" {
+    assert valid_vuln_id("CVE-2024-12345") && valid_vuln_id("GHSA-xxxx-yyyy-zzzz") && valid_vuln_id("OSV-2023-1") && valid_vuln_id("a_b.c")
+    assert !valid_vuln_id("")
+    assert !valid_vuln_id("a/b") && !valid_vuln_id("a?b") && !valid_vuln_id("a b") && !valid_vuln_id("a#b") && !valid_vuln_id("a%2f")
+    assert !valid_vuln_id(std.text.repeat("a", 65)) && valid_vuln_id(std.text.repeat("a", 64))
+}
