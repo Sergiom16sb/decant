@@ -91,12 +91,12 @@ test "gate: install --force installs a disabled formula with the sentence as a w
         assert match try_install(["old"])? { .Err(UseError.Refused { .. }) => true, _ => false }
         // with --force: the disabled formula is installed and the warning is the sentence
         let old = roots(["old"])?
-        let forced: Result<InstallReport, UseError> = try { .Ok(install_formulae_with(PREFIX, h, old, InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false })?) } catch { e => .Err(e) }
+        let forced: Result<InstallReport, UseError> = try { .Ok(install_formulae_with(PREFIX, h, old, InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false })?) } catch { e => .Err(e) }
         assert match forced { .Ok(rep) => rep.post.notes == ["old has been disabled because it is not maintained upstream!"], .Err(_) => false }
         // and the conflicting formula goes in although "one" is linked
         let two = roots(["two"])?
         let h2 = host()?
-        let both: Result<InstallReport, UseError> = try { .Ok(install_formulae_with(PREFIX, h2, two, InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false })?) } catch { e => .Err(e) }
+        let both: Result<InstallReport, UseError> = try { .Ok(install_formulae_with(PREFIX, h2, two, InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false })?) } catch { e => .Err(e) }
         assert match both { .Ok(rep) => rep.installed == ["two 1.0"], .Err(_) => false }
     }
 }
@@ -106,7 +106,7 @@ test "gate: the dry run takes --force too" {
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let h = host()?
         let names = roots(["old"])?
-        let r: Result<Vec<decant.core.Step>, UseError> = try { .Ok(plan_install_with(PREFIX, h, names, InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false })?) } catch { e => .Err(e) }
+        let r: Result<Vec<decant.core.Step>, UseError> = try { .Ok(plan_install_with(PREFIX, h, names, InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false })?) } catch { e => .Err(e) }
         assert match r { .Ok(steps) => steps.len() == 1, .Err(_) => false }
     }
 }

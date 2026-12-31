@@ -1,7 +1,7 @@
 namespace decant.app
 
 /// No flag.
-fn LinkOpts.none() -> LinkOpts { LinkOpts { force: false, dry_run: false } }
+fn LinkOpts.none() -> LinkOpts { LinkOpts { force: false, dry_run: false, overwrite: false } }
 
 // `unlink_formulae` and `link_formulae` (docs/adr/0026).
 
@@ -74,7 +74,7 @@ test "link: a keg-only formula is not linked without --force, and with it the ke
         let said = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, LinkOpts.none())?
         assert said.len() == 1 && said[0].starts_with("ssl 1.0: keg-only") && said[0].contains("--force")
         assert !exists("bin/ssl")?
-        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, LinkOpts { force: true, dry_run: false })? == ["ssl 1.0: linked"]
+        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, LinkOpts { force: true, dry_run: false, overwrite: false })? == ["ssl 1.0: linked"]
         assert read("bin/ssl")? == "BIN-ssl-1.0"
         assert kegs_line()? == "ssl 1.0 linked direct"
         assert doctor_clean()?

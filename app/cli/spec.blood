@@ -27,15 +27,15 @@ fn spec(name: str, desc: str, flags: Vec<str>, words: Words) -> Spec { Spec { na
 /// Every command, in the order of the usage text.
 pub fn specs() -> Vec<Spec> {
     [
-        spec("install", "Install formulae from their bottles", ["--dry-run", "-n", "--no-post-install", "--force", "-f", "--only-dependencies", "--as-dependency", "--skip-link", "--force-bottle", "--formula", "--formulae"], Words.Formula),
+        spec("install", "Install formulae from their bottles", ["--dry-run", "-n", "--no-post-install", "--force", "-f", "--only-dependencies", "--as-dependency", "--skip-link", "--force-bottle", "--overwrite", "--formula", "--formulae"], Words.Formula),
         spec("uninstall", "Remove formulae", ["--force", "--no-autoremove", "--ignore-dependencies", "--dry-run", "-n", "--formula", "--formulae"], Words.Installed),
         spec("autoremove", "Remove formulae that were only installed as dependencies and are no longer needed", ["--dry-run", "-n"], Words.Nothing),
-        spec("upgrade", "Upgrade installed formulae", ["--no-post-install", "--dry-run", "-n", "--formula", "--formulae", "--vulnerable", "--severity="], Words.Installed),
+        spec("upgrade", "Upgrade installed formulae", ["--no-post-install", "--dry-run", "-n", "--formula", "--formulae", "--vulnerable", "--severity=", "--overwrite"], Words.Installed),
         spec("reinstall", "Install formulae again", ["--no-post-install"], Words.Installed),
         spec("postinstall", "Run the post-install steps of installed formulae", [], Words.Installed),
         spec("rollback", "Go back to the version a formula had before its last upgrade", [], Words.Installed),
         spec("unlink", "Remove the links of a formula from the prefix", ["--dry-run", "-n"], Words.Installed),
-        spec("link", "Link the keg of a formula into the prefix", ["--force", "-f", "--dry-run", "-n"], Words.Installed),
+        spec("link", "Link the keg of a formula into the prefix", ["--force", "-f", "--dry-run", "-n", "--overwrite"], Words.Installed),
         spec("migrate", "Move formulae installed under an old name to the name they have now", ["--dry-run", "-n", "--formula", "--formulae"], Words.Installed),
         spec("pin", "Keep formulae at their version when upgrading", [], Words.Installed),
         spec("unpin", "Let pinned formulae be upgraded again", [], Words.Installed),

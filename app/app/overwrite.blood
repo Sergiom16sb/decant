@@ -1,19 +1,23 @@
 namespace decant.app
 
-// `link_overwrite` (docs/adr/0042): when linking a keg fails only because files that decant did not make are in the way, and the formula lists every one of them, the files are moved to
+// `link_overwrite` (docs/adr/0042) and `--overwrite` (docs/adr/0055): when linking a keg fails only because files that decant did not make are in the way, and the formula lists every one of them, the files are moved to
 // `<prefix>/cache/Backup` and the link is tried again, as `formula_installer.rb:1423` does. A file another keg of the ledger owns is never taken over (S16).
+
+/// Which files an install, an upgrade or a link may move aside to link: those the formula lists (`link_overwrite`), or any that no other keg owns (`--overwrite`).
+@derive(Eq, Show, Copy)
+pub enum Overwrite { Listed, Anything }
 
 /// The directory the files go to, and where one of them goes.
 fn backup_dir(prefix: str) -> str { "${prefix}/cache/Backup" }
 
 /// The paths that stopped a link and that the formula lets its keg take over, when that is all of them: `Conflicts` with nothing held by another keg and every path listed. Anything else
 /// is `None` and the install fails as it did.
-fn overwritable(f: decant.core.Formula, e: InstallError) -> Option<Vec<str>> {
+fn overwritable(f: decant.core.Formula, e: InstallError, mode: Overwrite) -> Option<Vec<str>> {
     match e {
         .Link { why } => match why {
             LinkError.Conflicts { paths, held } => {
                 if held.len() > 0 || paths.len() == 0 { return .None }
-                for p in paths { if !f.overwrites(p) { return .None } }
+                if mode == Overwrite.Listed { for p in paths { if !f.overwrites(p) { return .None } } }
                 .Some(paths.clone())
             },
             _ => .None,
@@ -54,11 +58,11 @@ fn put_back(prefix: str, moved: Vec<(str, str)>) needs { std.sys.Fs } {
 }
 
 /// `install_keg`, and when only files the formula lists were in the way of the link, once more after they were moved aside; if that fails too they are put back.
-fn install_over(mut db: decant.db.State, prefix: str, host: decant.core.Host, s: decant.core.Step, reason: decant.core.Reason, keg_only: bool, digest: decant.core.Digest64, mut lines: PostLines) -> Staged needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn install_over(mut db: decant.db.State, prefix: str, host: decant.core.Host, s: decant.core.Step, reason: decant.core.Reason, keg_only: bool, digest: decant.core.Digest64, mode: Overwrite, mut lines: PostLines) -> Staged needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let name = s.formula.name.token()
     let first: Result<Staged, InstallError> = try { .Ok(install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, keg_only, s.deps, now_secs())?) } catch { e => .Err(e) }
     let e = match first { .Ok(st) => { return st }, .Err(e) => e }
-    let paths = match overwritable(s.formula, e.clone()) { .Some(p) => p, .None => { fail UseError.Install { name, why: e } } }
+    let paths = match overwritable(s.formula, e.clone(), mode) { .Some(p) => p, .None => { fail UseError.Install { name, why: e } } }
     let moved = try { take_aside(prefix, paths)? } catch { x => { fail uio(x) } }
     let again: Result<Staged, InstallError> = try { .Ok(install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, keg_only, s.deps, now_secs())?) } catch { x => .Err(x) }
     match again {
@@ -68,16 +72,41 @@ fn install_over(mut db: decant.db.State, prefix: str, host: decant.core.Host, s:
 }
 
 /// `switch_to` for an upgrade, with the same second try.
-fn switch_over(mut db: decant.db.State, prefix: str, host: decant.core.Host, f: decant.core.Formula, mut lines: PostLines) needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+fn switch_over(mut db: decant.db.State, prefix: str, host: decant.core.Host, f: decant.core.Formula, mode: Overwrite, mut lines: PostLines) needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let name = f.name.token()
     let first: Result<(), InstallError> = try { switch_to(mut db, prefix, host.built_for, f.name, f.version)?; .Ok(()) } catch { e => .Err(e) }
     let e = match first { .Ok(_) => { return }, .Err(e) => e }
-    let paths = match overwritable(f, e.clone()) { .Some(p) => p, .None => { fail UseError.Install { name, why: e } } }
+    let paths = match overwritable(f, e.clone(), mode) { .Some(p) => p, .None => { fail UseError.Install { name, why: e } } }
     let moved = try { take_aside(prefix, paths)? } catch { x => { fail uio(x) } }
     let again: Result<(), InstallError> = try { switch_to(mut db, prefix, host.built_for, f.name, f.version)?; .Ok(()) } catch { x => .Err(x) }
     match again {
         .Ok(_) => { lines.notes.push(overwrite_note(prefix, name, moved)) },
         .Err(x) => { put_back(prefix, moved); fail UseError.Install { name, why: x } },
+    }
+}
+
+/// `link --overwrite`: `switch_to`, and when files that no keg owns were in the way, once more after they were moved aside. Returns what was moved, as `(path, backup)`.
+fn link_taking_over(mut db: decant.db.State, prefix: str, built_for: str, n: decant.core.ValidName, version: decant.core.PkgVersion) -> Vec<(str, str)> needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    let name = n.token()
+    let first: Result<(), InstallError> = try { switch_to(mut db, prefix, built_for, n, version)?; .Ok(()) } catch { e => .Err(e) }
+    let e = match first { .Ok(_) => { return [] }, .Err(e) => e }
+    let paths = match unowned_conflicts(e.clone()) { .Some(p) => p, .None => { fail UseError.Install { name, why: e } } }
+    let moved = try { take_aside(prefix, paths)? } catch { x => { fail uio(x) } }
+    let again: Result<(), InstallError> = try { switch_to(mut db, prefix, built_for, n, version)?; .Ok(()) } catch { x => .Err(x) }
+    match again {
+        .Ok(_) => moved,
+        .Err(x) => { put_back(prefix, moved); fail UseError.Install { name, why: x } },
+    }
+}
+
+/// The conflicting paths when nothing but files no keg owns is in the way.
+fn unowned_conflicts(e: InstallError) -> Option<Vec<str>> {
+    match e {
+        .Link { why } => match why {
+            LinkError.Conflicts { paths, held } => { if held.len() > 0 || paths.len() == 0 { .None } else { .Some(paths.clone()) } },
+            _ => .None,
+        },
+        _ => .None,
     }
 }
 
