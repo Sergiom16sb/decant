@@ -1,6 +1,6 @@
 Package {
     name: "decant.cli"
-    version: "0.0.1"
+    version: "0.1.0"
     entry: "decant.cli.main"
     // The composition root: the only package that depends on the network layer, so it holds every
     // capability the program has. Review a change to `caps` as a security change (docs/SECURITY.md S09).

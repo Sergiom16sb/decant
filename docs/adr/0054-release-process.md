@@ -17,7 +17,7 @@ Until now decant could only be built from source with Blood 0.0.28 (README). `SE
 
 ## What is not done
 
-- **No signing and no provenance.** The archives have SHA-256 sums that sit next to them and so prove nothing against whoever can change the release. Build-provenance attestations (`actions/attest-build-provenance`) and `cosign` signatures are the next step; decant verifies attestations of *bottles* (ADR-0036) and does not yet have them for itself, which is a gap to say out loud.
+- **No signing and no provenance** was the state when this ADR was written: the archives have SHA-256 sums that sit next to them and so prove nothing against whoever can change the release. Build-provenance attestations were added before the first tag ([ADR-0058](0058-first-release.md)); there is no `cosign` signature, and decant does not verify its own attestations (it verifies those of *bottles*, ADR-0036).
 - **macOS: neither code-signed nor notarized.** Gatekeeper blocks the binary until the quarantine attribute is removed; the notes say how. Signing needs an Apple developer account.
 - No reproducible build claim: the archives are not made with fixed timestamps or ordering.
 - No `x86_64` macOS, no musl or static Linux build, no distribution packages, no installer script (a `curl | sh` is against the repository's own rules).
@@ -25,7 +25,7 @@ Until now decant could only be built from source with Blood 0.0.28 (README). `SE
 
 ## Before the first tag
 
-The owner decides: whether the first release is Linux only or all three platforms; the licence reading of the notices above; whether to sign first; and the number (`0.1.0`, after `0.0.1`?). Then: edit the version in six manifests and the constant, update README's install section and `SECURITY.md`'s "no releases", tag, read the draft, publish.
+The owner decided on 2026-12-31 (ADR-0058): all three platforms, the full Blood notices, an attestation first, and `0.1.0`. Then: edit the version in six manifests and the constant, update README's install section and `SECURITY.md`'s "no releases", tag, read the draft, publish.
 
 ## Tests
 

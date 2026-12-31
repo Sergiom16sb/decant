@@ -1,6 +1,6 @@
 Package {
     name: "decant.db"
-    version: "0.0.1"
+    version: "0.1.0"
     // bsqlite asks for these four (.Random since 0.0.27: seeded randomness per connection); `blood pkg add` refused anything narrower. `.Stdio` in a database
     // engine is wider than decant needs (docs/PROBLEMS.md P14).
     caps: [.Fs, .Clock, .Stdio, .Random]
