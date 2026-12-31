@@ -103,6 +103,7 @@ fn refusal_text(name: str, why: decant.core.Refusal) -> str {
     match why {
         .Disabled { text } => "${p(text)}\nrun the install again with --force to go on anyway, as `brew install --force` does",
         .Forbidden { text } => p(text),
+        .Unmet { text } => p(text),
         .Conflicts { with } => {
             let lines: Vec<str> = []
             for w in with { lines.push("  ${p(w.0)}${if w.1.len() > 0 { ": ${p(w.1)}" } else { "" }}") }

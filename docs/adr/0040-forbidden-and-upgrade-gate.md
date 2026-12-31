@@ -23,7 +23,7 @@ ADR-0024 made `install` ask every formula of the plan whether it may be installe
 
 - `HOMEBREW_FORBIDDEN_TAPS`, `HOMEBREW_ALLOWED_TAPS` (no taps; [ADR-0039](0039-taps.md) is the proposal).
 - The warning Homebrew prints for a **valid-looking identifier that is not an SPDX id** in `HOMEBREW_FORBIDDEN_LICENSES` (it has the SPDX list; decant does not carry one): such a value forbids nothing and says nothing.
-- `pour_bottle_only_if`, `requirements` and `link_overwrite` (the rest of #24).
+- `pour_bottle_only_if` and `requirements` are [ADR-0041](0041-requirements-and-pour-conditions.md); `link_overwrite` is the rest of #24.
 
 ## Tests
 

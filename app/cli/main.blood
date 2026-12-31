@@ -346,6 +346,11 @@ priv fn auto_clean_settings() -> decant.app.AutoClean needs { std.sys.Env } {
     decant.app.AutoClean { enabled: std.sys.Env.var("DECANT_NO_INSTALL_CLEANUP").is_none(), periodic_days: days, autoremove: std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none(), skip }
 }
 
+/// The Xcode Command Line Tools, as Homebrew looks for them (`MacOS::CLT.installed?`): the compiler in their directory.
+priv fn clt_installed() -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists("/Library/Developer/CommandLineTools/usr/bin/clang") catch { std.sys.IoError { .. } => false }
+}
+
 /// `DECANT_FORBIDDEN_FORMULAE` and `DECANT_FORBIDDEN_LICENSES` (white-space separated), `DECANT_FORBIDDEN_OWNER` and `DECANT_FORBIDDEN_OWNER_CONTACT`: Homebrew's variables of the same
 /// names without the prefix `HOMEBREW_` (ADR-0040). Read on the main thread.
 priv fn deny_lists() -> decant.core.Deny needs { std.sys.Env } {
@@ -369,7 +374,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return .Err(1) } }
     let found = if std.os.macos() { macos_of(arch, move prefix)? } else { (decant.core.linux_host(arch, move prefix), "") }
     let made = found.0
-    let host = match made { .Some(h) => h.with_deny(deny_lists()), .None => { err("no bottles for this machine"); return .Err(2) } }
+    let host = match made { .Some(h) => h.with_deny(deny_lists()).with_clt(clt_installed()), .None => { err("no bottles for this machine"); return .Err(2) } }
     let root = host.prefix.path()
     let force_libc = std.sys.Env.var("DECANT_FORCE_LIBC_FORMULA").is_some()
     let force_compiler = std.sys.Env.var("DECANT_FORCE_COMPILER_FORMULA").is_some()

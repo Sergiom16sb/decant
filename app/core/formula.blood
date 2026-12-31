@@ -40,6 +40,10 @@ pub struct Formula {
     aliases: Vec<str>,
     /// The names the formula had before (`oldnames`): `brew migrate` moves a keg installed under one of them to this formula (docs/adr/0038). Plain names, as the aliases are.
     oldnames: Vec<str>,
+    /// The requirements that matter when a bottle is poured (`requirements` of the API, not those for building or testing): needs.blood.
+    requirements: Vec<Requirement>,
+    /// `pour_bottle_only_if`: "default_prefix", "clt_installed" or "".
+    pour_only_if: str,
     /// What Homebrew says to do after the keg is linked (`post_install_steps`, or a Ruby `post_install`).
     post_install: PostInstall,
     /// `version_scheme`: a formula whose version numbers went back raises it, and the new, smaller version is the newer one (version.blood `is_newer`).
@@ -235,6 +239,45 @@ fn decode_names(root: std.json.Value, key: str, own: ValidName) -> Vec<str> {
     out
 }
 
+/// The runtime requirements of a record: `name` and `version` of each entry of `requirements` whose `contexts` do not say `build` or `test`. A malformed entry is skipped.
+fn decode_requirements(root: std.json.Value) -> Vec<Requirement> {
+    let out: Vec<Requirement> = []
+    let list = match opt_field(root, "requirements") { .Some(l) => l, .None => { return out } }
+    if !list.is_array() { return out }
+    for i in 0..list.len() {
+        if out.len() >= MAX_REQUIREMENTS { break }
+        let item = list.at(i) catch { std.NotFound { .. } => { continue } }
+        let name = text_or_empty(item, "name")
+        if name.len() == 0 || only_for_build(item) || !for_stable(item) { continue }
+        out.push(Requirement { name, version: text_or_empty(item, "version") })
+    }
+    out
+}
+
+/// Whether the requirement is for the stable version: `specs` lists `stable` (or is not there); one that is for `head` only does not count.
+fn for_stable(item: std.json.Value) -> bool {
+    let specs = match opt_field(item, "specs") { .Some(s) => s, .None => { return true } }
+    if !specs.is_array() { return true }
+    for i in 0..specs.len() {
+        let c = specs.at(i) catch { std.NotFound { .. } => { continue } }
+        if (c.as_str() ?? "") == "stable" { return true }
+    }
+    false
+}
+
+/// Whether the requirement's `contexts` say it is for building or testing.
+fn only_for_build(item: std.json.Value) -> bool {
+    let ctx = match opt_field(item, "contexts") { .Some(c) => c, .None => { return false } }
+    if !ctx.is_array() { return false }
+    for i in 0..ctx.len() {
+        let c = ctx.at(i) catch { std.NotFound { .. } => { continue } }
+        let s = c.as_str() ?? ""
+        if s == "build" || s == "test" { return true }
+    }
+    false
+}
+
+pub const MAX_REQUIREMENTS: u64 = 32
 pub const MAX_ALIASES: u64 = 32
 pub const MAX_CONFLICTS: u64 = 64
 
@@ -300,7 +343,8 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let got = decode_files(root)?
     let aliases = decode_aliases(root, name)
     let oldnames = decode_names(root, "oldnames", name)
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, oldnames, post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
+    let requirements = decode_requirements(root)
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, oldnames, requirements, pour_only_if: text_or_empty(root, "pour_bottle_only_if"), post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),

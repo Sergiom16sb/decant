@@ -28,6 +28,8 @@ pub enum Refusal {
     Conflicts { with: Vec<(str, str)> },
     /// An administrator forbids it (`DECANT_FORBIDDEN_FORMULAE`, `DECANT_FORBIDDEN_LICENSES`; docs/adr/0040): the whole sentence. `--force` does not get past it.
     Forbidden { text: str },
+    /// The machine does not meet a requirement of the formula, or its bottle may not be poured here (needs.blood): one line each.
+    Unmet { text: str },
 }
 
 /// Homebrew's phrase for a reason symbol (`FORMULA_DEPRECATE_DISABLE_REASONS`); any other text is used as it is.
