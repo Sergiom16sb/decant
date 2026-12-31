@@ -1,0 +1,43 @@
+namespace decant.app
+
+// `install --include-test` (docs/adr/0057).
+
+test "install --include-test: the test dependencies of the named formula come in as dependencies, and without the flag they do not" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("probe", "1.0", [], "PROBE1")?, with_fields(published("tool", "1.0", ["lib"], "TOOL1")?, ",\"test_dependencies\":[\"probe\"]")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } {
+            fake_loader()?
+            let plain = plan_install_with(PREFIX, host()?, roots(["tool"])?, InstallOpts.plain())?
+            assert plain.len() == 2
+            let planned = plan_install_with(PREFIX, host()?, roots(["tool"])?, InstallOpts { include_test: true, ..InstallOpts.plain() })?
+            assert planned.len() == 3
+            let _ = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts { include_test: true, ..InstallOpts.plain() })?
+            assert kegs_line()? == "lib 1.0 linked dependency, probe 1.0 linked dependency, tool 1.0 linked direct"
+        }
+    }
+}
+
+test "install --include-test: a test dependency that is installed already is not planned again" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("probe", "1.0", [], "PROBE1")?, with_fields(published("tool", "1.0", ["lib"], "TOOL1")?, ",\"test_dependencies\":[\"probe\"]")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } {
+            fake_loader()?
+            let _ = install_formulae_with(PREFIX, host()?, roots(["probe"])?, InstallOpts.plain())?
+            let planned = plan_install_with(PREFIX, host()?, roots(["tool"])?, InstallOpts { include_test: true, ..InstallOpts.plain() })?
+            assert planned.len() == 2
+            let _ = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts { include_test: true, ..InstallOpts.plain() })?
+            assert kegs_line()? == "lib 1.0 linked dependency, probe 1.0 linked direct, tool 1.0 linked direct"
+        }
+    }
+}
+
+test "install --include-test: a test dependency that is also named is installed once, as asked for" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("probe", "1.0", [], "PROBE1")?, with_fields(published("tool", "1.0", ["lib"], "TOOL1")?, ",\"test_dependencies\":[\"probe\"]")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } {
+            fake_loader()?
+            let _ = install_formulae_with(PREFIX, host()?, roots(["tool", "probe"])?, InstallOpts { include_test: true, ..InstallOpts.plain() })?
+            assert kegs_line()? == "lib 1.0 linked dependency, probe 1.0 linked direct, tool 1.0 linked direct"
+        }
+    }
+}

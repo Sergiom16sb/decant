@@ -201,11 +201,28 @@ pub fn plan_install_with(prefix: str, host: decant.core.Host, names: Vec<decant.
     let db = open_state_at(prefix)?
     defer decant.db.State.close(move db)
     let installed = names_installed(mut db)?
-    let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
-    let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+    let planned = plan_roots(names, host, installed, opts)?
+    let cat = load_catalog(planned, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
+    let steps = decant.core.make_plan(planned, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
     let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
     let _ = gate_steps(steps, if opts.only_deps { [] } else { names }, if opts.as_dependency { decant.core.Reason.Dependency } else { decant.core.Reason.Direct }, installed, names_present(mut db)?, opts, host)?
     steps
+}
+
+/// What the plan starts from: the names, and with `--include-test` the test dependencies of the names, which come in as dependencies (docs/adr/0057): they are planned like roots (the plan leaves out what is installed and what is named twice) and
+/// not asked for, because the reason of a step is decided by `names`.
+fn plan_roots(names: Vec<decant.core.ValidName>, host: decant.core.Host, installed: Set<str>, opts: InstallOpts) -> Vec<decant.core.ValidName> needs { decant.core.Registry, std.tasks.Tasks } fails { UseError } {
+    if !opts.include_test { return names.clone() }
+    let first = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
+    let out: Vec<decant.core.ValidName> = []
+    for n in names { out.push(n.clone()) }
+    for n in names {
+        match first.lookup(n.token()) {
+            .Some(f) => { for t in f.test_deps { out.push(t.clone()) } },
+            .None => {},
+        }
+    }
+    out
 }
 
 /// `install --only-dependencies` (Homebrew's, ADR-0034): of the plan, the formulae that another formula of the plan depends on. What was named and nothing needs stays out.
@@ -306,10 +323,10 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
 /// What an install is asked to do beyond the names: run the post-install steps, `force` is `install --force` (`gate_steps`), `only_deps` is `install --only-dependencies`, `as_dependency` records the
 /// names as dependencies, `skip_link` leaves them unlinked (`opt/` stays), and `force_bottle` is `install --force-bottle` (a formula's `pour_bottle_only_if` is not a refusal).
 @derive(Copy, Eq, Show)
-pub struct InstallOpts { post: bool, force: bool, only_deps: bool, as_dependency: bool, skip_link: bool, force_bottle: bool, overwrite: bool }
+pub struct InstallOpts { post: bool, force: bool, only_deps: bool, as_dependency: bool, skip_link: bool, force_bottle: bool, overwrite: bool, include_test: bool }
 
 /// What the other commands ask of the gate and the planner: post-install steps on, and no flag.
-pub fn InstallOpts.plain() -> InstallOpts { InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false } }
+pub fn InstallOpts.plain() -> InstallOpts { InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }
 
 /// `install_formulae` with `InstallOpts`.
 pub fn install_formulae_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
@@ -326,8 +343,9 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     let installed = names_installed(mut db)?
     if asked_as == decant.core.Reason.Direct && !opts.only_deps { mark_asked(mut db, names)? }
     let t0 = std.sys.Clock.now()
-    let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
-    let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+    let planned = plan_roots(names, host, installed, opts)?
+    let cat = load_catalog(planned, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
+    let steps = decant.core.make_plan(planned, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
     // with `--only-dependencies` nothing is asked for: the dependencies of the names come in as dependencies, and the names are not installed
     let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
     let asked: Vec<decant.core.ValidName> = if opts.only_deps { [] } else { names.clone() }
@@ -938,7 +956,7 @@ fn audit_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, fix: b
     let gaps = decant.core.dep_gaps(recorded, cat, host)
     if !fix { return gaps }
     for g in gaps {
-        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false }, decant.core.Reason.Dependency)? }
+        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false }, decant.core.Reason.Dependency)? }
         for k in linked {
             if k.name != g.name { continue }
             decant.db.add_deps(mut db, k.id, g.absent) catch { e => { fail UseError.Db { why: e } } }

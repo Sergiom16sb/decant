@@ -161,7 +161,7 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         "install" => {
             let names = split_flags(tail, flags_of("install"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "install" }) }
-            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run") || has(found, "-n"), opts: decant.app.InstallOpts { post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f"), only_deps: has(found, "--only-dependencies"), as_dependency: has(found, "--as-dependency"), skip_link: has(found, "--skip-link"), force_bottle: has(found, "--force-bottle"), overwrite: has(found, "--overwrite") } })
+            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run") || has(found, "-n"), opts: decant.app.InstallOpts { post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f"), only_deps: has(found, "--only-dependencies"), as_dependency: has(found, "--as-dependency"), skip_link: has(found, "--skip-link"), force_bottle: has(found, "--force-bottle"), overwrite: has(found, "--overwrite"), include_test: has(found, "--include-test") } })
         },
         "uninstall" => {
             let names = split_flags(tail, flags_of("uninstall"), mut found)?

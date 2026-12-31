@@ -201,3 +201,10 @@ test "keg-only: the reason is told in Homebrew's words: the explanation, or the 
     for _ in 0..600 { long.push("x") }
     assert decode(with_keg_only("{\"reason\":\"${std.text.join(long, "")}\",\"explanation\":\"\"}"))?.keg_only_why.len() == 512
 }
+
+test "formula: test_dependencies are decoded, absent means none, and a wrong type is refused" {
+    let f = decode(HELLO.replace("\"build_dependencies\":[\"x\"]", "\"build_dependencies\":[\"x\"],\"test_dependencies\":[\"probe\",\"cmake\"]"))?
+    assert f.test_deps.len() == 2 && f.test_deps[0].token() == "probe"
+    assert decode(HELLO)?.test_deps.len() == 0
+    assert match refusal(HELLO.replace("\"build_dependencies\":[\"x\"]", "\"test_dependencies\":3")) { FormulaError.WrongType { .. } => true, _ => false }
+}

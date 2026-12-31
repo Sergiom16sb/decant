@@ -2,7 +2,7 @@ namespace decant.app
 
 // `install --only-dependencies` (docs/adr/0034).
 
-fn deps_only() -> InstallOpts { InstallOpts { post: true, force: false, only_deps: true, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false } }
+fn deps_only() -> InstallOpts { InstallOpts { post: true, force: false, only_deps: true, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }
 
 fn base_mid_top() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
     registry_of([published("base", "1.0", [], "BASE")?, published("mid", "1.0", ["base"], "MID")?, published("top", "1.0", ["mid"], "TOP")?])
@@ -20,7 +20,7 @@ test "only-dependencies: the dependencies of the name come in as dependencies, t
         // a second time there is nothing to do
         assert install_formulae_with(PREFIX, h, roots(["top"])?, deps_only())?.installed == []
         // the name itself, afterwards, is a normal install and then needs nothing else
-        let top = install_formulae_with(PREFIX, h, roots(["top"])?, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false })?
+        let top = install_formulae_with(PREFIX, h, roots(["top"])?, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false })?
         assert top.installed == ["top 1.0"]
         assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency, top 1.0 linked direct"
     }
