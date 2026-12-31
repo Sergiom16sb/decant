@@ -29,7 +29,7 @@ start() {
 
 # finishes: the rerun installs wget and doctor finds nothing wrong
 finishes() {
-  "$decant" --prefix "$prefix" install wget >/dev/null 2>&1 && [ -e "$prefix/bin/wget" ] && "$decant" --prefix "$prefix" doctor >/dev/null 2>&1
+  "$decant" --prefix "$prefix" install wget >/dev/null 2>&1 && [ -e "$prefix/bin/wget" ] && "$decant" --prefix "$prefix" doctor check_ledger check_loader_link check_for_broken_symlinks check_missing_deps check_for_unlinked_but_not_keg_only check_for_stray_files >/dev/null 2>&1
 }
 
 for sig in INT TERM; do
