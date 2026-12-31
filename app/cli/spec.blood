@@ -30,7 +30,7 @@ pub fn specs() -> Vec<Spec> {
         spec("install", "Install formulae from their bottles", ["--dry-run", "-n", "--no-post-install", "--force", "-f", "--only-dependencies", "--as-dependency", "--skip-link", "--force-bottle", "--formula", "--formulae"], Words.Formula),
         spec("uninstall", "Remove formulae", ["--force", "--no-autoremove", "--ignore-dependencies", "--dry-run", "-n", "--formula", "--formulae"], Words.Installed),
         spec("autoremove", "Remove formulae that were only installed as dependencies and are no longer needed", ["--dry-run", "-n"], Words.Nothing),
-        spec("upgrade", "Upgrade installed formulae", ["--no-post-install", "--dry-run", "-n", "--formula", "--formulae"], Words.Installed),
+        spec("upgrade", "Upgrade installed formulae", ["--no-post-install", "--dry-run", "-n", "--formula", "--formulae", "--vulnerable", "--severity="], Words.Installed),
         spec("reinstall", "Install formulae again", ["--no-post-install"], Words.Installed),
         spec("postinstall", "Run the post-install steps of installed formulae", [], Words.Installed),
         spec("rollback", "Go back to the version a formula had before its last upgrade", [], Words.Installed),

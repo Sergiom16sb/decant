@@ -8,7 +8,7 @@ pub enum Cmd {
     Install { names: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts },
     Uninstall { names: Vec<str>, force: bool, autoremove: bool, ignore_dependencies: bool, dry_run: bool },
     Autoremove { dry_run: bool },
-    Upgrade { names: Vec<str>, post: bool, dry_run: bool },
+    Upgrade { names: Vec<str>, post: bool, dry_run: bool, vulnerable: bool, severity: Option<decant.core.Severity> },
     Reinstall { names: Vec<str>, post: bool },
     Postinstall { names: Vec<str> },
     Rollback { name: str },
@@ -165,7 +165,7 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "uninstall" }) }
             .Ok(Cmd.Uninstall { names, force: has(found, "--force"), autoremove: !has(found, "--no-autoremove"), ignore_dependencies: has(found, "--ignore-dependencies"), dry_run: has(found, "--dry-run") || has(found, "-n") })
         },
-        "upgrade" => { let names = split_flags(tail, flags_of("upgrade"), mut found)?; .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install"), dry_run: has(found, "--dry-run") || has(found, "-n") }) },
+        "upgrade" => parse_upgrade(tail),
         "reinstall" => {
             let names = split_flags(tail, flags_of("reinstall"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "reinstall" }) }
@@ -430,6 +430,22 @@ fn parse_link(tail: Vec<str>) -> Result<Cmd, UsageError> {
     let names = split_flags(tail, flags_of("link"), mut found)?
     if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "link" }) }
     .Ok(Cmd.Link { names, force: has(found, "--force") || has(found, "-f"), dry_run: has(found, "--dry-run") || has(found, "-n") })
+}
+
+/// `upgrade [-n] [--no-post-install] [--vulnerable [--severity=S]] [NAME...]`.
+fn parse_upgrade(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let rest: Vec<str> = []
+    let severity: Option<decant.core.Severity> = Option.None
+    for t in tail {
+        if !t.starts_with("--severity=") { rest.push(t.clone()); continue }
+        let v: str = t[11..t.len()].clone()
+        match decant.core.severity_named(v) { .Some(s) => { severity = .Some(s) }, .None => { return .Err(UsageError.BadValue { flag: "--severity", value: v.clone() }) } }
+    }
+    let names = split_flags(rest, flags_of("upgrade"), mut found)?
+    let vulnerable = has(found, "--vulnerable")
+    if severity.is_some() && !vulnerable { return .Err(UsageError.NeedsFlag { flag: "--severity", needs: "--vulnerable" }) }
+    .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install"), dry_run: has(found, "--dry-run") || has(found, "-n"), vulnerable, severity })
 }
 
 fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {

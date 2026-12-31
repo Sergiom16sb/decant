@@ -24,7 +24,7 @@ Counts of the **187** rows:
 
 | Section | rows | have | will | won't | unknown |
 |---|---|---|---|---|---|
-| Commands and flags | 70 | 21 | 33 | 10 | 6 |
+| Commands and flags | 70 | 22 | 32 | 10 | 6 |
 | Environment variables | 26 | 5 | 11 | 9 | 1 |
 | Install pipeline | 25 | 12 | 7 | 2 | 4 |
 | Linking, keg-only and the prefix layout | 12 | 7 | 4 | 0 | 1 |
@@ -79,8 +79,8 @@ Counts of the **187** rows:
 | C25 | `uninstall` then autoremoves unused dependencies (off with `HOMEBREW_NO_AUTOREMOVE`) | `cmd/uninstall.rb:148`, `cleanup.rb:1017` | **have** | ADR-0028 |
 | C26 | `uninstall` leaves `etc` configuration files and lists them | `uninstall.rb:104` | **unknown** | decant's `uninstall` removes ledger links and the keg, not the copies of `etc`/`var` made by `install_etc_var` (`app/store/etcvar.blood:9`); it does not say so. Q: does the report have to list the files left, as Homebrew does (a `render.blood` line)? |
 | C30 | `upgrade [NAME...]`: install the newest version of each outdated formula and link it | `cmd/upgrade.rb:186` | **have** | `app/cli/args.blood:93`, `app/app/commands.blood:332`; tests `app/app/commands_tests.blood:237`, `app/app/interrupt_tests.blood:77`. The old keg stays unlinked; the new one is complete before the switch |
-| C31 | `upgrade -n/--dry-run`, `--minimum-version`, `-f`, `--overwrite`, `--force-bottle`, `-v/-q/-d`, `--display-times` | `cmd/upgrade.rb:65`, `cmd/upgrade.rb:67` | **have** in part (`-n/--dry-run`, `--formula`; no `--minimum-version`, `-f`, `--overwrite`, `--force-bottle`, `-v/-q/-d`, `--display-times`) | [ADR-0048](adr/0048-dry-runs-and-ignore-dependencies.md); [#18](https://github.com/Sergiom16sb/decant/issues/18) for the rest |
-| C32 | `upgrade --vulnerable`, `--severity`: upgrade only formulae with open OSV findings | `cmd/upgrade.rb:70` | **will** [#16](https://github.com/Sergiom16sb/decant/issues/16) | [#16](https://github.com/Sergiom16sb/decant/issues/16) (done-when names it) |
+| C31 | `upgrade -n/--dry-run`, `--minimum-version`, `-f`, `--overwrite`, `--force-bottle`, `-v/-q/-d`, `--display-times` | `cmd/upgrade.rb:65`, `cmd/upgrade.rb:67` | **have** in part (`-n/--dry-run`, `--formula`, `--vulnerable`, `--severity`; no `--minimum-version`, `-f`, `--overwrite`, `--force-bottle`, `-v/-q/-d`, `--display-times`) | [ADR-0048](adr/0048-dry-runs-and-ignore-dependencies.md); [#18](https://github.com/Sergiom16sb/decant/issues/18) for the rest |
+| C32 | `upgrade --vulnerable`, `--severity`: upgrade only formulae with open OSV findings | `cmd/upgrade.rb:70` | **have** (stops, changing nothing, when a candidate cannot be scanned) | [ADR-0051](adr/0051-upgrade-vulnerable.md); `app/app/vulns_tests.blood` |
 | C33 | `upgrade` skips pinned formulae and says so | `upgrade.rb:158` | **have** (`upgrade` says `Not upgrading N pinned packages` and fails only when they were named) | `app/app/pin_tests.blood`, `pin_formulae` in `app/app/commands.blood`, [ADR-0031](adr/0031-pin.md) |
 | C34 | `upgrade` also upgrades outdated dependents of what it upgraded and reinstalls dependents whose linkage broke (`HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK`) | `upgrade.rb:261`, `upgrade.rb:545` | **won't** for now (ADR-0030) | [#27](https://github.com/Sergiom16sb/decant/issues/27) (new) |
 | C35 | `upgrade`: cask flags (`--greedy*`, `--no-quit`, `--cask`, `--appdir` ...) | `cmd/upgrade.rb:142` | **won't** (ADR-0002) | ADR-0002 (casks) |

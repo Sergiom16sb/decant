@@ -364,3 +364,55 @@ test "vulns: a credential GitHub cannot be sent stops the checks like a refusal,
         }
     }
 }
+
+test "upgrade --vulnerable: of what is outdated, the formulae with an open advisory, and only those are looked up" {
+    let w = shop()?
+    let n = newer()?
+    let records: Vec<(str, str)> = [record_of("CVE-1", high(), semver_range("0", "2.0.0"), "Overflow")]
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            provide { FakeOsv([one_hit(["CVE-1"])], records.clone(), [], []) } {
+                let got = vulnerable_outdated(PREFIX, [], no_opts(), |x| facts_both(x))?
+                assert got.0.len() == 1 && got.0[0].token() == "tool" && got.1.skipped == [] && got.1.stale == []
+                // lib is current, so it is not asked about
+                assert OsvProbe.asked() == ["batch {\"queries\":[{\"package\":{\"name\":\"https://github.com/o/tool\",\"ecosystem\":\"GIT\"},\"version\":\"v1\"}]}", "vuln CVE-1"]
+            }
+            provide { FakeOsv([one_hit([])], [], [], []) } {
+                let none = vulnerable_outdated(PREFIX, [], no_opts(), |x| facts_both(x))?
+                assert none.0.len() == 0
+            }
+            provide { FakeOsv([], [], [], []) } {
+                let unscannable = vulnerable_outdated(PREFIX, [], no_opts(), |x| facts_json(x))?
+                assert unscannable.0.len() == 0 && unscannable.1.skipped == ["tool"]
+                assert OsvProbe.asked() == []
+            }
+        }
+    }
+}
+
+test "upgrade --vulnerable: nothing outdated asks nothing" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        provide { FakeOsv([], [], [], []) } {
+            let got = vulnerable_outdated(PREFIX, [], no_opts(), |x| facts_both(x))?
+            assert got.0.len() == 0 && got.1.checked == 0 && OsvProbe.asked() == []
+        }
+    }
+}
+
+test "upgrade --vulnerable: with two formulae outdated, only the one with an advisory is chosen" {
+    let w = shop()?
+    let n = registry_of([published("lib", "1.1", [], "LIB11")?, published("tool", "1.1", ["lib"], "TOOL11")?])
+    let records: Vec<(str, str)> = [record_of("CVE-1", high(), semver_range("0", "2.0.0"), "Overflow")]
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            provide { FakeOsv(["{\"results\":[{},{\"vulns\":[{\"id\":\"CVE-1\"}]}]}"], records.clone(), [], []) } {
+                let got = vulnerable_outdated(PREFIX, [], no_opts(), |x| facts_both(x))?
+                assert got.0.len() == 1 && got.0[0].token() == "tool"
+            }
+        }
+    }
+}
