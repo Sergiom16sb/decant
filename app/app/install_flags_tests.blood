@@ -1,0 +1,49 @@
+namespace decant.app
+
+// `install --as-dependency`, `--skip-link`, `--force-bottle` (docs/adr/0049).
+
+test "install --as-dependency: the names are recorded as dependencies, so autoremove can take them" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let _ = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts { as_dependency: true, ..InstallOpts.plain() })?
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked dependency"
+        assert list_kegs(PREFIX)?.len() == 2
+        assert autoremove_formulae(PREFIX, host()?, true)? == ["tool 1.0", "lib 1.0"]
+        // asked for by name afterwards, it is asked for from then on
+        let _ = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts.plain())?
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+    }
+}
+
+test "install --skip-link: the formula asked for is in the Cellar and opt/ but not in the prefix, its dependencies are linked, doctor is content, and link finishes the job" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let rep = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts { skip_link: true, ..InstallOpts.plain() })?
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct"
+        assert !std.sys.Fs.exists("/dt/bin/tool")? && std.sys.Fs.exists("/dt/opt/tool/bin/tool")? && std.sys.Fs.exists("/dt/bin/lib")?
+        assert rep.post.notes == ["tool was not linked into the prefix (--skip-link); it is in opt/tool, and `decant link tool` links it"]
+        assert doctor_clean()?
+        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?, LinkOpts.none())? == ["tool 1.0: linked"]
+        assert std.sys.Fs.exists("/dt/bin/tool")? && doctor_clean()?
+    }
+}
+
+test "install --force-bottle: a pour_bottle_only_if is not asked, what the machine lacks still is" {
+    let w = registry_of([with_fields(published("tool", "1.0", [], "TOOL1")?, ",\"pour_bottle_only_if\":\"default_prefix\"")])
+    let r = registry_of([with_fields(platform_free(published("dmg", "1.0", [], "DMG")?), ",\"requirements\":[{\"name\":\"macos\",\"cask\":null,\"download\":null,\"version\":null,\"contexts\":[],\"specs\":[\"stable\"]}]")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } {
+            let refused = install_denied_with(["tool"], InstallOpts.plain(), decant.core.Deny.none())?
+            assert unmet_text(refused).starts_with("tool: The bottle (and many others) needs to be installed into")
+            let forced = install_denied_with(["tool"], InstallOpts { force_bottle: true, ..InstallOpts.plain() }, decant.core.Deny.none())?
+            assert match forced { .Ok(_) => true, .Err(_) => false }
+            assert kegs_line()? == "tool 1.0 linked direct"
+        }
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } {
+            let still = install_denied_with(["dmg"], InstallOpts { force_bottle: true, ..InstallOpts.plain() }, decant.core.Deny.none())?
+            assert unmet_text(still) == "dmg: This formula requires macOS."
+        }
+    }
+}

@@ -59,9 +59,9 @@ fn lister(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// What the tests call `install_formulae` and `plan_install`: the commands without `force`.
 fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, post: bool) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    install_formulae_with(prefix, host, names, InstallOpts { post, force: false, only_deps: false })?
+    install_formulae_with(prefix, host, names, InstallOpts { post, ..InstallOpts.plain() })?
 }
 
 fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
-    plan_install_with(prefix, host, names, InstallOpts { post: true, force: false, only_deps: false })?
+    plan_install_with(prefix, host, names, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false })?
 }

@@ -64,9 +64,22 @@ fn pour_unmet(f: Formula, h: Host) -> Option<str> {
 /// `platform_free` is whether the bottle to be poured is the `all` one: only then are the requirements asked (see the top of this file).
 pub fn Formula.unmet(f: Formula, h: Host, platform_free: bool) -> Result<(), Refusal> {
     let name = printable(f.name.token())
-    let lines: Vec<str> = []
-    if platform_free { for r in f.requirements { match unmet_one(r, h) { .Some(m) => { lines.push("${name}: ${m}") }, .None => {} } } }
+    let lines = requirement_lines(f, h, platform_free)
     match pour_unmet(f, h) { .Some(m) => { lines.push("${name}: ${m}") }, .None => {} }
     if lines.len() > 0 { return .Err(Refusal.Unmet { text: std.text.join(lines, "\n") }) }
     .Ok(())
+}
+
+/// `unmet` without what the bottle's `pour_bottle_only_if` asks: Homebrew's `force_bottle?` returns before that check, and not before the requirements.
+pub fn Formula.unmet_requirements(f: Formula, h: Host, platform_free: bool) -> Result<(), Refusal> {
+    let lines = requirement_lines(f, h, platform_free)
+    if lines.len() > 0 { return .Err(Refusal.Unmet { text: std.text.join(lines, "\n") }) }
+    .Ok(())
+}
+
+fn requirement_lines(f: Formula, h: Host, platform_free: bool) -> Vec<str> {
+    let name = printable(f.name.token())
+    let lines: Vec<str> = []
+    if platform_free { for r in f.requirements { match unmet_one(r, h) { .Some(m) => { lines.push("${name}: ${m}") }, .None => {} } } }
+    lines
 }
