@@ -92,7 +92,6 @@ priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
     for a in rep.already { out("${decant.core.printable(a)} is already installed") }
     for i in rep.installed { out("installed ${i}") }
     let post_status = report_post(rep.post)
-    report_caveats(rep.caveats)
     for n in rep.keg_only { err("${n} is keg-only: it is not linked into bin or lib, only into opt/${n}") }
     if rep.installed.len() > 0 { err(timing_line(rep.phases)) }
     // what `--only-dependencies` installed is nobody's dependency yet: the autoremove of a full cleanup would take it at once (ADR-0034)
@@ -116,9 +115,10 @@ priv fn auto_clean(prefix: str, host: decant.core.Host, done: Vec<str>, auto: de
 
 /// What the post-install steps said and did: their notes and failures to stderr. The status is 1 when some stopped (Homebrew exits non-zero too); the kegs are installed either way.
 /// What Homebrew prints at the end of an install it was asked for: `==> Caveats`, then each formula's text under its name. On stderr, like the notes: stdout stays the list of what was installed.
-priv fn report_caveats(cs: Vec<(str, str)>) needs { std.sys.Stdio } {
-    if cs.len() == 0 { return }
+priv fn report_caveats(cs: Vec<(str, str)>, hints: Vec<str>) needs { std.sys.Stdio } {
+    if cs.len() == 0 && hints.len() == 0 { return }
     std.sys.Stdio.eprintln("==> Caveats")
+    for h in hints { std.sys.Stdio.eprintln(h) }
     for c in cs { std.sys.Stdio.eprintln("==> ${c.0}"); std.sys.Stdio.eprintln(c.1) }
 }
 
@@ -128,6 +128,7 @@ priv fn report_post(p: decant.app.PostLines) -> u8 needs { std.sys.Stdio } {
     for s in p.skipped { err("post-install of ${s} was skipped; run `decant postinstall ${s}` to run it") }
     for f in p.failed { err("post-install did not complete: ${f}; run `decant postinstall NAME` to try again") }
     for r in p.refused { err("not upgraded, ${r}") }
+    report_caveats(p.caveats, p.hints)
     if p.failed.len() > 0 || p.refused.len() > 0 { 1 } else { 0 }
 }
 
@@ -351,6 +352,29 @@ priv fn clt_installed() -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists("/Library/Developer/CommandLineTools/usr/bin/clang") catch { std.sys.IoError { .. } => false }
 }
 
+/// Whether an executable file `name` is in one of `dirs` (Homebrew's `which`).
+priv fn on_path(name: str, dirs: Vec<str>) -> bool needs { std.sys.Fs } {
+    for d in dirs {
+        if d.len() == 0 { continue }
+        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat("${d}/${name}")?) } catch { std.sys.IoError { .. } => .None }
+        match st { .Some(f) => { if f.kind == std.sys.FileKind.File && (f.mode & 73) != 0 { return true } }, .None => {} }
+    }
+    false
+}
+
+priv fn exists_in(home: str, rel: str) -> bool needs { std.sys.Fs } {
+    home.len() > 0 && (std.sys.Fs.exists("${home}/${rel}") catch { std.sys.IoError { .. } => false })
+}
+
+/// The user's shell and the tools the hints of the caveats look for (docs/adr/0043), as Homebrew reads them: `$SHELL`, and `PATH` for the shells, `pkgconf` and `cmake`.
+priv fn surroundings() -> decant.core.Surroundings needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let dirs = std.text.split(std.sys.Env.var("PATH") ?? "", ":")
+    let shells: Vec<str> = []
+    for sh in ["bash", "zsh", "fish", "pwsh"] { if on_path(sh, dirs) { shells.push(sh.clone()) } }
+    decant.core.Surroundings { home: home.clone(), shell: decant.core.shell_of(std.sys.Env.var("SHELL") ?? ""), shells, has_pkgconf: on_path("pkgconf", dirs), has_cmake: on_path("cmake", dirs), bash_profile: exists_in(home, ".bash_profile"), pwsh_profile: exists_in(home, ".config/powershell/Microsoft.PowerShell_profile.ps1"), rc_profile: exists_in(home, ".rcrc") }
+}
+
 /// `DECANT_FORBIDDEN_FORMULAE` and `DECANT_FORBIDDEN_LICENSES` (white-space separated), `DECANT_FORBIDDEN_OWNER` and `DECANT_FORBIDDEN_OWNER_CONTACT`: Homebrew's variables of the same
 /// names without the prefix `HOMEBREW_` (ADR-0040). Read on the main thread.
 priv fn deny_lists() -> decant.core.Deny needs { std.sys.Env } {
@@ -374,7 +398,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return .Err(1) } }
     let found = if std.os.macos() { macos_of(arch, move prefix)? } else { (decant.core.linux_host(arch, move prefix), "") }
     let made = found.0
-    let host = match made { .Some(h) => h.with_deny(deny_lists()).with_clt(clt_installed()), .None => { err("no bottles for this machine"); return .Err(2) } }
+    let host = match made { .Some(h) => h.with_deny(deny_lists()).with_clt(clt_installed()).with_env(surroundings()), .None => { err("no bottles for this machine"); return .Err(2) } }
     let root = host.prefix.path()
     let force_libc = std.sys.Env.var("DECANT_FORCE_LIBC_FORMULA").is_some()
     let force_compiler = std.sys.Env.var("DECANT_FORCE_COMPILER_FORMULA").is_some()

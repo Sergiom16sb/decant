@@ -1,0 +1,121 @@
+namespace decant.app
+
+// docs/adr/0043: what is said after an install or an upgrade besides the formula's own caveats.
+
+/// A bottle of `name` holding each of `files` (path in the keg, text), with the directories they need.
+fn bottle_with_files(name: str, version: str, files: Vec<(str, str)>) -> Vec<u8> fails { tar.Error } {
+    let entries: Vec<Ent> = [tar_dir(name), tar_dir("${name}/${version}")]
+    let seen: Set<str> = Set.new()
+    for f in files {
+        let parts = std.text.split(f.0, "/")
+        let at = "${name}/${version}"
+        for i in 0..parts.len() - 1 {
+            at = "${at}/${parts[i]}"
+            if !seen.contains(at.clone()) { seen.insert(at.clone()); entries.push(tar_dir(at)) }
+        }
+        entries.push(tar_file("${name}/${version}/${f.0}", f.1))
+    }
+    std.compress.gzip.compress(tarball(entries)?.view_of())
+}
+
+fn published_files(name: str, version: str, files: Vec<(str, str)>, extra: str) -> Pub fails { tar.Error } {
+    let bytes = bottle_with_files(name, version, files)?
+    let sha = sha_hex(bytes)
+    Pub { json: (name.clone(), formula_text(name, version, [], sha, ":any_skip_relocation").replace("\"revision\":0,", "\"revision\":0${extra},").replace("\"keg_only\":false", "\"keg_only\":${extra.contains("keg_only_reason")}")), blob: (sha, bytes) }
+}
+
+fn keg_only_because(why: str) -> str { ",\"keg_only_reason\":{\"reason\":\"${why}\",\"explanation\":\"\"}" }
+
+fn zsh_env() -> decant.core.Surroundings {
+    decant.core.Surroundings { home: "/home/u", shell: "zsh", shells: ["zsh", "bash"], has_pkgconf: true, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false }
+}
+
+fn bash_env() -> decant.core.Surroundings { decant.core.Surroundings { shell: "bash", ..zsh_env() } }
+
+fn install_as(env: decant.core.Surroundings, names: Vec<str>) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError, decant.core.NameError, decant.core.PrefixError, std.sys.IoError } {
+    fake_loader()?
+    install_formulae(PREFIX, host()?.with_env(env), roots(names)?, true)?
+}
+
+test "hints: a keg-only formula that was asked for says why it is not linked and what to set, and the others say nothing" {
+    let w = registry_of([published_files("tool", "1.0", [("bin/tool", "T"), ("lib/libtool.so", "L"), ("include/tool.h", "H"), ("lib/pkgconfig/tool.pc", "P")], keg_only_because("it conflicts with OpenSSL"))?, published("plain", "1.0", [], "P")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let rep = install_as(zsh_env(), ["tool", "plain"])?
+        assert rep.post.caveats.len() == 1 && rep.post.caveats[0].0 == "tool"
+        assert rep.post.caveats[0].1 == r#"tool is keg-only, which means it was not symlinked into /dt,
+because it conflicts with OpenSSL.
+
+If you need to have tool first in your PATH, run:
+  printf '%s\n' export\ PATH\=/dt/opt/tool/bin:\$PATH >> ~/.zshrc
+
+For compilers to find tool you may need to set:
+  export LDFLAGS=-L/dt/opt/tool/lib
+  export CPPFLAGS=-I/dt/opt/tool/include
+
+For pkgconf to find tool you may need to set:
+  export PKG_CONFIG_PATH=/dt/opt/tool/lib/pkgconfig"#
+    }
+}
+
+test "hints: a keg-only formula that came in as a dependency says nothing, and the explanation of a formula is made printable" {
+    let w = registry_of([published("app", "1.0", ["tool"], "A")?, published_files("tool", "1.0", [("bin/tool", "T")], keg_only_because("a\\u001b[31mred"))?, published_files("other", "1.0", [("bin/other", "O")], keg_only_because("a\\u001b[31mred"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let rep = install_as(zsh_env(), ["app"])?
+        assert rep.post.caveats.len() == 0
+        let again = install_as(zsh_env(), ["other"])?
+        assert again.post.caveats.len() == 1 && again.post.caveats[0].1.contains("because a\\x1b[31mred.")
+    }
+}
+
+fn comp_files(n: str) -> Vec<(str, str)> { [("etc/bash_completion.d/${n}", "b"), ("share/zsh/site-functions/_${n}", "z"), ("share/emacs/site-lisp/${n}/${n}.el", "e")] }
+
+test "hints: completions and Emacs Lisp files are named once for the formulae that were asked for, for the shell in use" {
+    let w = registry_of([published_files("tool", "1.0", comp_files("tool"), "")?, published_files("tool2", "1.0", comp_files("tool2"), "")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let rep = install_as(zsh_env(), ["tool", "tool2"])?
+        assert rep.post.hints == ["zsh completions have been installed to:\n  /dt/share/zsh/site-functions", "Emacs Lisp files have been installed to:\n  /dt/share/emacs/site-lisp/tool", "Emacs Lisp files have been installed to:\n  /dt/share/emacs/site-lisp/tool2"]
+        assert rep.post.caveats.len() == 0
+    }
+}
+
+test "hints: an upgrade says them too for a formula that was asked for, and not for one that came in as a dependency" {
+    let old = registry_of([published_files("tool", "1.0", [("bin/tool", "T1")], "")?, published("app", "1.0", ["dep"], "A")?, published("dep", "1.0", [], "D1")?])
+    let new = registry_of([published_files("tool", "1.1", [("bin/tool", "T2")], keg_only_because("x"))?, published("app", "1.0", ["dep"], "A")?, with_caveats(published("dep", "1.1", [], "D2")?, "dep says")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(old.0.clone(), old.1.clone()) } { let _ = install_as(zsh_env(), ["tool", "app"])? }
+        provide { FakeRegistry(new.0.clone(), new.1.clone()) } {
+            fake_loader()?
+            let got = upgrade_formulae(PREFIX, host()?.with_env(zsh_env()), [], true)?
+            assert got.0.len() == 2 && got.1.caveats.len() == 1 && got.1.caveats[0].0 == "tool" && got.1.caveats[0].1.starts_with("tool is keg-only")
+        }
+    }
+}
+
+test "hints: a versioned keg-only formula that is linked because it is asked for and alone says nothing about being keg-only, but its completion is still named under opt, as Homebrew does" {
+    let w = registry_of([published_files("tool@2", "2.0", [("bin/tool2", "T"), ("etc/bash_completion.d/tool2", "b")], keg_only_because(":versioned_formula"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let rep = install_as(bash_env(), ["tool@2"])?
+        assert rep.keg_only.len() == 0 && rep.post.caveats.len() == 0
+        assert rep.post.hints == ["Bash completion has been installed to:\n  /dt/opt/tool@2/etc/bash_completion.d"]
+    }
+}
+
+test "hints: the completion of a keg-only formula is under its opt directory" {
+    let w = registry_of([published_files("tool", "1.0", [("bin/tool", "T"), ("etc/bash_completion.d/tool", "b")], keg_only_because("x"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let rep = install_as(bash_env(), ["tool"])?
+        assert rep.post.hints == ["Bash completion has been installed to:\n  /dt/opt/tool/etc/bash_completion.d"]
+    }
+}
+
+test "hints: info shows the keg-only explanation, with the directories of the keg when it is installed and without when it is not; not the completion lines" {
+    let w = registry_of([published_files("tool", "1.0", [("bin/tool", "T"), ("etc/bash_completion.d/tool", "b")], keg_only_because("x"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let h = host()?.with_env(zsh_env())
+        let before = std.text.join(info_formulae(PREFIX, h.clone(), roots(["tool"])?)?, "\n")
+        assert before.ends_with("==> Caveats\ntool is keg-only, which means it was not symlinked into /dt,\nbecause x.")
+        let _ = install_as(zsh_env(), ["tool"])?
+        let after = std.text.join(info_formulae(PREFIX, h, roots(["tool"])?)?, "\n")
+        assert after.contains("If you need to have tool first in your PATH, run:\n  printf '%s\\n' export\\ PATH\\=/dt/opt/tool/bin:\\$$PATH >> ~/.zshrc") && !after.contains("completion")
+    }
+}

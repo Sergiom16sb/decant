@@ -59,8 +59,14 @@ pub fn info_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core
         let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
         if out.len() > 0 { out.push("") }
         for l in info_lines(f, f.deps_for(host), kegs) { out.push(l.clone()) }
-        let c = f.caveats_for(prefix)
-        if c.len() > 0 { out.push("==> Caveats"); out.push(c) }
+        // as `brew info`, the text only: the completion lines are shown after an install. The keg that is shown: the current version if it is there, else the first one; a formula that is not installed has no directories to look at
+        let shown: Option<decant.core.Keg> = .None
+        for k in kegs.clone() { if shown.is_none() || k.version == f.version { shown = .Some(k.clone()) } }
+        let said = match shown {
+            .Some(k) => caveat_text(prefix, host, f.clone(), keg_dirs(decant.store.keg_dir(prefix, f.name, k.version), n.token()), k.state == decant.core.KegState.Linked && !k.keg_only),
+            .None => caveat_text(prefix, host, f, decant.core.KegDirs.none(), false),
+        }
+        if said.0.len() > 0 { out.push("==> Caveats"); out.push(said.0.clone()) }
     }
     out
 }

@@ -1,0 +1,89 @@
+namespace decant.core
+
+// docs/adr/0043: the hints of the caveats. The expected shell commands are what Homebrew 5's `Utils::Shell` printed for the same input (`brew ruby`, 2026-12-31).
+
+fn sur(shell: str) -> Surroundings { Surroundings { home: "/home/u", shell: shell.clone(), shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false } }
+
+test "hints: the shell quoting is Ruby's Shellwords.escape with the tilde left alone" {
+    assert sh_quote("a b~c\\d\néü\"") == r#"a\ b~c\\d'
+'\é\ü\""#
+    assert sh_quote("") == "''" && sh_quote("/dt/opt/x-1.2_3,a:b+c@d") == "/dt/opt/x-1.2_3,a:b+c@d"
+    assert pwsh_quote("it's") == "'it''s'"
+}
+
+test "hints: the command that puts a path first in the PATH is Homebrew's for each shell" {
+    let p = "/dt/opt/foo bar/bin"
+    assert prepend_path_in_profile(p, sur("bash")) == r#"printf '%s\n' export\ PATH\=/dt/opt/foo\\\ bar/bin:\$PATH >> ~/.profile"#
+    assert prepend_path_in_profile(p, Surroundings { bash_profile: true, ..sur("bash") }) == r#"printf '%s\n' export\ PATH\=/dt/opt/foo\\\ bar/bin:\$PATH >> /home/u/.bash_profile"#
+    assert prepend_path_in_profile(p, sur("zsh")) == r#"printf '%s\n' export\ PATH\=/dt/opt/foo\\\ bar/bin:\$PATH >> ~/.zshrc"#
+    assert prepend_path_in_profile(p, sur("ksh")) == r#"printf '%s\n' export\ PATH\=/dt/opt/foo\\\ bar/bin:\$PATH >> ~/.kshrc"#
+    assert prepend_path_in_profile(p, sur("")) == r#"printf '%s\n' export\ PATH\=/dt/opt/foo\\\ bar/bin:\$PATH >> ~/.profile"#
+    assert prepend_path_in_profile(p, sur("fish")) == r#"fish_add_path /dt/opt/foo\ bar/bin"#
+    assert prepend_path_in_profile(p, sur("tcsh")) == r#"printf '%s\n' setenv\ PATH\ /dt/opt/foo\\\ bar/bin:\$PATH >> ~/.tcshrc"#
+    assert prepend_path_in_profile(p, sur("rc")) == r#"echo 'path=(''/dt/opt/foo bar/bin'' $path)' >> ~/.rcrc"#
+    assert prepend_path_in_profile(p, sur("pwsh")) == r#"'$env:PATH = ''/dt/opt/foo bar/bin'' + ":$env:PATH"' >> ~/.config/powershell/Microsoft.PowerShell_profile.ps1"#
+}
+
+test "hints: a variable is set the way the user's shell sets it" {
+    let v = "-L/dt/opt/it's/lib"
+    assert export_value("LDFLAGS", v, "bash") == r#"export LDFLAGS=-L/dt/opt/it\'s/lib"#
+    assert export_value("LDFLAGS", v, "fish") == r#"set -gx LDFLAGS -L/dt/opt/it\'s/lib"#
+    assert export_value("LDFLAGS", v, "tcsh") == r#"setenv LDFLAGS -L/dt/opt/it\'s/lib;"#
+    assert export_value("LDFLAGS", v, "rc") == r#"LDFLAGS=('-L/dt/opt/it''s/lib')"#
+    assert export_value("LDFLAGS", v, "pwsh") == r#"$env:LDFLAGS = '-L/dt/opt/it''s/lib'"#
+    assert export_value("LDFLAGS", v, "") == r#"export LDFLAGS=-L/dt/opt/it\'s/lib"#
+}
+
+test "hints: the shell is the file name of $SHELL without a version, when it is one decant knows" {
+    assert shell_of("/usr/bin/zsh") == "zsh" && shell_of("/bin/zsh-5.9") == "zsh" && shell_of("fish") == "fish"
+    assert shell_of("/usr/bin/nu") == "" && shell_of("") == "" && shell_of("/usr/bin/") == ""
+}
+
+test "hints: a keg-only formula says why, and what to set for its bin, its libraries and its headers" {
+    let s = Surroundings { has_pkgconf: true, ..sur("zsh") }
+    let d = KegDirs { bin: true, sbin: true, lib: true, include: true, lib_pkgconfig: true, share_pkgconfig: true, lib_cmake: true, ..KegDirs.none() }
+    let t = keg_only_text("tool", "it conflicts with OpenSSL", "/dt", d, s)
+    assert t == r#"tool is keg-only, which means it was not symlinked into /dt,
+because it conflicts with OpenSSL.
+
+If you need to have tool first in your PATH, run:
+  printf '%s\n' export\ PATH\=/dt/opt/tool/bin:\$PATH >> ~/.zshrc
+  printf '%s\n' export\ PATH\=/dt/opt/tool/sbin:\$PATH >> ~/.zshrc
+
+For compilers to find tool you may need to set:
+  export LDFLAGS=-L/dt/opt/tool/lib
+  export CPPFLAGS=-I/dt/opt/tool/include
+
+For pkgconf to find tool you may need to set:
+  export PKG_CONFIG_PATH=/dt/opt/tool/lib/pkgconfig
+  export PKG_CONFIG_PATH=/dt/opt/tool/share/pkgconfig
+"#
+}
+
+test "hints: pkgconf and cmake are mentioned only when they are installed, and only for a formula that has libraries or headers" {
+    let both = Surroundings { has_pkgconf: true, has_cmake: true, ..sur("bash") }
+    let d = KegDirs { lib: true, lib_pkgconfig: true, lib_cmake: true, ..KegDirs.none() }
+    let t = keg_only_text("tool", "x", "/dt", d, both)
+    assert t.contains("For pkgconf to find tool") && t.ends_with("For cmake to find tool you may need to set:\n  export CMAKE_PREFIX_PATH=/dt/opt/tool\n")
+    let none = keg_only_text("tool", "x", "/dt", d, sur("bash"))
+    assert !none.contains("pkgconf") && !none.contains("cmake") && none.contains("LDFLAGS") && !none.contains("CPPFLAGS") && !none.contains("PATH")
+    assert keg_only_text("tool", "x", "/dt", KegDirs { lib_pkgconfig: true, ..KegDirs.none() }, both) == "tool is keg-only, which means it was not symlinked into /dt,\nbecause x.\n"
+}
+
+test "hints: completions are named for the shell in use, or for each of the four that is installed; Emacs Lisp only for a formula that is linked" {
+    let d = KegDirs { bash: true, zsh: true, zsh_functions: true, fish: true, fish_functions: true, pwsh: true, elisp: true, ..KegDirs.none() }
+    let all = Surroundings { shells: ["bash", "zsh", "fish", "pwsh"], ..sur("") }
+    let got = completions_and_elisp("tool", "/dt", "/dt", false, d, all)
+    assert got == [
+        "Bash completion has been installed to:\n  /dt/etc/bash_completion.d",
+        "zsh completions and functions have been installed to:\n  /dt/share/zsh/site-functions",
+        "fish completions and functions have been installed to:\n  /dt/share/fish/vendor_completions.d\n  /dt/share/fish/vendor_functions.d",
+        "PowerShell completion has been installed to:\n  /dt/share/pwsh/completions",
+        "Emacs Lisp files have been installed to:\n  /dt/share/emacs/site-lisp/tool",
+    ]
+    // the user's shell only; a shell that is not on the PATH says nothing; a keg-only formula points into opt and has no Emacs Lisp line
+    assert completions_and_elisp("tool", "/dt", "/dt", false, d, Surroundings { shell: "bash", ..all.clone() }) == [got[0].clone(), got[4].clone()]
+    assert completions_and_elisp("tool", "/dt", "/dt/opt/tool", true, d, Surroundings { shells: ["zsh"], ..all.clone() }) == ["zsh completions and functions have been installed to:\n  /dt/opt/tool/share/zsh/site-functions"]
+    assert completions_and_elisp("tool", "/dt", "/dt", false, KegDirs { zsh: true, ..KegDirs.none() }, Surroundings { shells: ["zsh"], ..sur("zsh") }) == ["zsh completions have been installed to:\n  /dt/share/zsh/site-functions"]
+    assert completions_and_elisp("tool", "/dt", "/dt", false, d, Surroundings { shells: [], ..all }).len() == 1
+}

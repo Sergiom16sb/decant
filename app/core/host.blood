@@ -25,26 +25,33 @@ pub struct Host {
     deny: Deny,
     /// macOS: the Xcode Command Line Tools are installed (`pour_bottle_only_if: :clt_installed`).
     clt: bool,
+    /// The user's shell and tools, for the hints in the caveats (docs/adr/0043).
+    env: Surroundings,
 }
 
 /// The same host, with what the machine was found to need.
 pub fn Host.with_libc(h: Host, libc: LibcNeeds) -> Host {
-    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc, macos: h.macos, post: h.post.clone(), deny: h.deny.clone(), clt: h.clt }
+    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc, macos: h.macos, post: h.post.clone(), deny: h.deny.clone(), clt: h.clt, env: h.env.clone() }
 }
 
 /// The same host, with the post-install settings the composition root read.
 pub fn Host.with_post(h: Host, post: PostConfig) -> Host {
-    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc: h.libc, macos: h.macos, post: post.clone(), deny: h.deny.clone(), clt: h.clt }
+    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc: h.libc, macos: h.macos, post: post.clone(), deny: h.deny.clone(), clt: h.clt, env: h.env.clone() }
 }
 
 /// The same host, with the deny lists the composition root read.
 pub fn Host.with_deny(h: Host, deny: Deny) -> Host {
-    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc: h.libc, macos: h.macos, post: h.post.clone(), deny: deny.clone(), clt: h.clt }
+    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc: h.libc, macos: h.macos, post: h.post.clone(), deny: deny.clone(), clt: h.clt, env: h.env.clone() }
 }
 
 /// The same host, told whether the Command Line Tools are installed.
 pub fn Host.with_clt(h: Host, clt: bool) -> Host {
-    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc: h.libc, macos: h.macos, post: h.post.clone(), deny: h.deny.clone(), clt }
+    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc: h.libc, macos: h.macos, post: h.post.clone(), deny: h.deny.clone(), clt, env: h.env.clone() }
+}
+
+/// The same host, with the shell and tools the composition root found.
+pub fn Host.with_env(h: Host, env: Surroundings) -> Host {
+    Host { tags: h.tags.clone(), prefix: h.prefix.clone(), relocator: h.relocator, built_for: h.built_for.clone(), libc: h.libc, macos: h.macos, post: h.post.clone(), deny: h.deny.clone(), clt: h.clt, env: env.clone() }
 }
 
 /// The host for Linux on `arch`: the tag Homebrew uses for it, then `all`.
@@ -55,7 +62,7 @@ pub fn linux_host(arch: std.os.CpuArch, move prefix: Prefix) -> Option<Host> {
     for s in [tag, "all"] {
         match BottleTag.parse(s) { .Ok(t) => { tags.push(t) }, .Err(_) => { return .None } }
     }
-    .Some(Host { tags, prefix, relocator: Relocator.TextAndBinary, built_for: BUILT_FOR_LINUX, libc: LibcNeeds.none(), macos: 0, post: PostConfig.unset(), deny: Deny.none(), clt: false })
+    .Some(Host { tags, prefix, relocator: Relocator.TextAndBinary, built_for: BUILT_FOR_LINUX, libc: LibcNeeds.none(), macos: 0, post: PostConfig.unset(), deny: Deny.none(), clt: false, env: Surroundings.none() })
 }
 
 /// The macOS releases that have Homebrew bottles, newest first: the major version of the release and the name
@@ -75,7 +82,7 @@ pub fn macos_host(arch: std.os.CpuArch, major: u64, move prefix: Prefix) -> Opti
         match BottleTag.parse("arm64_${r.1}") { .Ok(t) => { tags.push(t) }, .Err(_) => { return .None } }
     }
     match BottleTag.parse("all") { .Ok(t) => { tags.push(t) }, .Err(_) => { return .None } }
-    .Some(Host { tags, prefix, relocator: Relocator.TextAndBinary, built_for: BUILT_FOR_MACOS, libc: LibcNeeds.none(), macos: major, post: PostConfig.unset(), deny: Deny.none(), clt: false })
+    .Some(Host { tags, prefix, relocator: Relocator.TextAndBinary, built_for: BUILT_FOR_MACOS, libc: LibcNeeds.none(), macos: major, post: PostConfig.unset(), deny: Deny.none(), clt: false, env: Surroundings.none() })
 }
 
 /// Where the machine's own dynamic loader is. Homebrew's Linux bottles name `@@HOMEBREW_PREFIX@@/lib/ld.so`

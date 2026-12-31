@@ -128,8 +128,6 @@ pub struct InstallReport {
     post: PostLines,
     /// Formulae installed keg-only: linked as `opt/<name>` and nothing else.
     keg_only: Vec<str>,
-    /// `(name, text)` of the caveats of each formula that was asked for and installed in this run (`Formula.caveats_for`).
-    caveats: Vec<(str, str)>,
     /// Where the time went.
     phases: Phases,
 }
@@ -147,9 +145,13 @@ pub struct PostLines {
     notes: Vec<str>,
     /// `name: sentence`: a formula an `upgrade` did not touch because it is disabled, conflicts with a linked one or is forbidden (the others went on).
     refused: Vec<str>,
+    /// `(name, text)` of the caveats of each formula that was asked for and installed or upgraded in this run: its own and the keg-only explanation (docs/adr/0027, 0043).
+    caveats: Vec<(str, str)>,
+    /// Where completions and Emacs Lisp files went, once each (docs/adr/0043).
+    hints: Vec<str>,
 }
 
-pub fn PostLines.empty() -> PostLines { PostLines { done: [], failed: [], skipped: [], notes: [], refused: [] } }
+pub fn PostLines.empty() -> PostLines { PostLines { done: [], failed: [], skipped: [], notes: [], refused: [], caveats: [], hints: [] } }
 
 /// The lines a run of steps said, after those of the earlier ones. A note about the sandbox is the same for every formula
 /// (it is about the kernel), so it is kept once.
@@ -325,7 +327,7 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     let asked: Vec<decant.core.ValidName> = if opts.only_deps { [] } else { names.clone() }
     let warnings = gate_steps(steps, asked, asked_as, installed, names_present(mut db)?, opts.force, host)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
-    let report = InstallReport { installed: [], already: already_of(asked, installed), post: PostLines.empty(), keg_only: [], caveats: [], phases: Phases.zero() }
+    let report = InstallReport { installed: [], already: already_of(asked, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero() }
     for w in warnings { report.post.notes.push(w.clone()) }
     report.phases.plan = std.sys.Clock.now() - t0
     // Every bottle first, several at a time; then the kegs, one at a time and in plan order (dependencies
@@ -377,7 +379,7 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     link_aliases_of(mut db, prefix, staged.id, s.formula, mut report.post)?
     if staged.kept.len() > 0 { report.post.notes.push("${name}: ${decant.core.printable(std.text.join(staged.kept, ", "))} holds Homebrew placeholders that only text files get; they stay as they are, as in Homebrew") }
     report.installed.push("${name} ${s.formula.version.raw()}")
-    if reason == decant.core.Reason.Direct { let c = s.formula.caveats_for(prefix); if c.len() > 0 { report.caveats.push((name.clone(), c)) } }
+    if reason == decant.core.Reason.Direct { add_caveats(prefix, host, s.formula, !keg_only, mut report.post) }
     own_interpreters(prefix, host, s.formula, mut report.post)
     etc_var(prefix, s.formula)?
     link_runtime(prefix, host, mut report.post)?
@@ -635,12 +637,14 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
     let spent = Phases.zero()
     let digest = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: name.clone(), why: e } } }
     if s.formula.name == n {
-        let staged = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, s.formula.keg_only && (cur.keg_only || (!s.formula.versioned_keg_only && !cur.auto_linked)), s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let held_back = s.formula.keg_only && (cur.keg_only || (!s.formula.versioned_keg_only && !cur.auto_linked))
+        let staged = stage_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, cur.reason, held_back, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
         if cur.auto_linked { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }
         record_scheme(mut db, staged.id, s.formula)?
         own_interpreters(prefix, host, s.formula, mut lines)
         switch_over(mut db, prefix, host, s.formula, mut lines)?
         link_aliases_of(mut db, prefix, staged.id, s.formula, mut lines)?
+        if cur.reason == decant.core.Reason.Direct { add_caveats(prefix, host, s.formula, !held_back, mut lines) }
     } else {
         let dep = install_over(mut db, prefix, host, s, decant.core.Reason.Dependency, s.formula.keg_only, digest, mut lines)?
         record_scheme(mut db, dep.id, s.formula)?

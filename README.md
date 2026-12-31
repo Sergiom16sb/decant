@@ -44,7 +44,7 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 
 | Command | What it does |
 |---|---|
-| `install [--dry-run] [--no-post-install] [-f\|--force] NAME...` | resolve, download, verify, extract, relocate and link the formulae and their dependencies; the caveats of what was asked for are printed at the end (stderr); a disabled formula, or a conflict with a linked formula, is refused unless `--force` ([ADR-0024](docs/adr/0024-disabled-deprecated-conflicts.md)) |
+| `install [--dry-run] [--no-post-install] [-f\|--force] NAME...` | resolve, download, verify, extract, relocate and link the formulae and their dependencies; the caveats of what was asked for (its own text, why it is keg-only and what to set to use it, where completions went) are printed at the end (stderr), after `upgrade` too ([ADR-0043](docs/adr/0043-keg-only-and-completion-hints.md)); a disabled formula, or a conflict with a linked formula, is refused unless `--force` ([ADR-0024](docs/adr/0024-disabled-deprecated-conflicts.md)) |
 | `uninstall [--force] [--no-autoremove] NAME...` | remove a formula (every version); refused while another one needs it; then autoremove, unless `--no-autoremove` or `DECANT_NO_AUTOREMOVE` ([ADR-0028](docs/adr/0028-autoremove.md)) |
 | `autoremove [-n]` | uninstall the formulae that were only installed as dependencies and that nothing needs any more |
 | `upgrade [--no-post-install] [NAME...]` | move to the version the formula API serves now; the new keg is complete before the old one is touched, and the old version stays in the store for `rollback` |

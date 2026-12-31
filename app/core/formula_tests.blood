@@ -189,3 +189,15 @@ test "oldnames: plain names are kept in order; a slash, the formula's own name, 
     assert decode(with_aliases(""))?.oldnames == []
     assert decode(with_aliases("\"oldnames\":null,"))?.oldnames == []
 }
+
+test "keg-only: the reason is told in Homebrew's words: the explanation, or the words of the symbol, or the free text; and nothing for a formula that is not keg-only" {
+    assert decode(with_keg_only("{\"reason\":\":versioned_formula\",\"explanation\":\"\"}"))?.keg_only_why == "this is an alternate version of another formula"
+    assert decode(with_keg_only("{\"reason\":\"it conflicts with OpenSSL\",\"explanation\":\"\"}"))?.keg_only_why == "it conflicts with OpenSSL"
+    assert decode(with_keg_only("{\"reason\":\":other\",\"explanation\":\"Apple's CLT provides it\"}"))?.keg_only_why == "Apple's CLT provides it"
+    assert decode(with_keg_only("{\"reason\":\":something_else\",\"explanation\":\"\"}"))?.keg_only_why == "something_else"
+    assert decode(with_keg_only("null"))?.keg_only_why == ""
+    assert decode(with_keg_only("{\"reason\":\":provided_by_macos\",\"explanation\":\"\"}"))?.keg_only_why == ""
+    let long: Vec<str> = []
+    for _ in 0..600 { long.push("x") }
+    assert decode(with_keg_only("{\"reason\":\"${std.text.join(long, "")}\",\"explanation\":\"\"}"))?.keg_only_why.len() == 512
+}
