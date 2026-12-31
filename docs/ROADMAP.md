@@ -69,7 +69,7 @@ developer flags are left out on purpose.
 
 | Homebrew | decant | Gap |
 |---|---|---|
-| `install` | `install [--dry-run] [--no-post-install]` | Missing: `--force`, `--ignore-dependencies`, `--only-dependencies`, `--skip-link`, `--overwrite`, `--adopt`, `--as-dependency`, `--include-test`, `--force-bottle`, `--formula`. Out by ADR-0002: `--build-from-source`, `--HEAD`, `--cask`, `--interactive`, `--build-bottle`. |
+| `install` | `install [--dry-run] [--no-post-install]` | Missing: `--force`, `--ignore-dependencies`, `--skip-link`, `--overwrite`, `--adopt`, `--as-dependency`, `--include-test`, `--force-bottle`, `--formula`. Out by ADR-0002: `--build-from-source`, `--HEAD`, `--cask`, `--interactive`, `--build-bottle`. |
 | `uninstall` | `uninstall [--force]` | Missing: `--ignore-dependencies`, `--dry-run`. |
 | `upgrade` | `upgrade [--no-post-install]` | Missing: `--dry-run`, `--force`, `--minimum-version`, `--vulnerable`, `--severity`. |
 | `list` | `list` | Missing: `--versions`, `--full-name`, `--pinned`, `--installed-on-request` (the ledger already keeps the reason: direct or dependency), `--json`. |

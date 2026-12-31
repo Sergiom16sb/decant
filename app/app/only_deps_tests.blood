@@ -1,0 +1,64 @@
+namespace decant.app
+
+// `install --only-dependencies` (docs/adr/0034).
+
+fn deps_only() -> InstallOpts { InstallOpts { post: true, force: false, only_deps: true } }
+
+fn base_mid_top() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("base", "1.0", [], "BASE")?, published("mid", "1.0", ["base"], "MID")?, published("top", "1.0", ["mid"], "TOP")?])
+}
+
+test "only-dependencies: the dependencies of the name come in as dependencies, the name does not, and what is already there is left" {
+    let w = base_mid_top()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let h = host()?
+        let rep = install_formulae_with(PREFIX, h, roots(["top"])?, deps_only())?
+        assert rep.installed == ["base 1.0", "mid 1.0"] && rep.already == []
+        assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency"
+        assert !exists("bin/top")? && exists("bin/mid")?
+        // a second time there is nothing to do
+        assert install_formulae_with(PREFIX, h, roots(["top"])?, deps_only())?.installed == []
+        // the name itself, afterwards, is a normal install and then needs nothing else
+        let top = install_formulae_with(PREFIX, h, roots(["top"])?, InstallOpts { post: true, force: false, only_deps: false })?
+        assert top.installed == ["top 1.0"]
+        assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency, top 1.0 linked direct"
+    }
+}
+
+test "only-dependencies: an installed formula named with it is not marked as asked for, and a formula with no dependencies installs nothing" {
+    let w = base_mid_top()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let h = host()?
+        let _ = try_install(["top"])?
+        assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency, top 1.0 linked direct"
+        let rep = install_formulae_with(PREFIX, h, roots(["mid"])?, deps_only())?
+        assert rep.installed == [] && rep.already == []
+        assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency, top 1.0 linked direct"
+        let none = install_formulae_with(PREFIX, h, roots(["base"])?, deps_only())?
+        assert none.installed == []
+    }
+}
+
+test "only-dependencies: with two names where one is a dependency of the other, that one comes in as a dependency and the other does not" {
+    let w = base_mid_top()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let rep = install_formulae_with(PREFIX, host()?, roots(["top", "mid"])?, deps_only())?
+        assert rep.installed == ["base 1.0", "mid 1.0"]
+        assert kegs_line()? == "base 1.0 linked dependency, mid 1.0 linked dependency"
+    }
+}
+
+test "only-dependencies: a plan shows the dependencies only" {
+    let w = base_mid_top()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let steps = plan_install_with(PREFIX, host()?, roots(["top"])?, deps_only())?
+        let names: Vec<str> = []
+        for s in steps { names.push(s.formula.name.token()) }
+        assert names == ["base", "mid"]
+        assert kegs_line()? == ""
+    }
+}
