@@ -1,0 +1,50 @@
+namespace decant.app
+
+// `missing` (docs/adr/0047): a prefix where `tool` needs `lib` and `lib` has been removed from under it, as `uninstall --force` leaves it.
+
+fn without_lib() needs { std.sys.Fs } fails { UseError, decant.db.DbError, decant.core.NameError } {
+    let db = open_state_at(PREFIX)?
+    defer decant.db.State.close(move db)
+    for k in decant.db.kegs_named(mut db, roots(["lib"])?[0].clone())? { decant.db.remove_keg(mut db, k.id)? }
+}
+
+test "missing: a formula whose dependency is gone is named with it, the hint says what to install, and a healthy prefix is quiet" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let fine = missing_view(PREFIX, [], [])?
+        assert fine.lines == [] && fine.notes == [] && !fine.failed
+        without_lib()?
+        // one formula looked at: just the dependencies; all of them: with the name
+        let one = missing_view(PREFIX, roots(["tool"])?, [])?
+        assert one.lines == ["lib"] && one.failed && one.notes == ["You should `decant install` the missing dependencies:\n  decant install lib"]
+        let all = missing_view(PREFIX, [], [])?
+        assert all.lines == ["lib"]
+        let ghost = roots(["ghost"])?
+        let nope: Result<Listed, UseError> = try { .Ok(missing_view(PREFIX, ghost, [])?) } catch { e => .Err(e) }
+        assert match nope { .Err(UseError.NotInstalled { .. }) => true, _ => false }
+    }
+}
+
+test "missing: --hide treats a named dependency as absent and says nothing about installing, and several formulae show their names" {
+    let w = registry_of([published("a", "1.0", ["c"], "A")?, published("b", "1.0", ["c"], "B")?, published("c", "1.0", [], "C")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["a", "b"])?
+        let hidden = missing_view(PREFIX, [], ["c"])?
+        assert hidden.lines == ["a: c", "b: c"] && hidden.failed && hidden.notes == []
+        let some = missing_view(PREFIX, roots(["b"])?, ["c"])?
+        assert some.lines == ["c"]
+        assert missing_view(PREFIX, [], ["other"])?.lines == []
+    }
+}
+
+test "missing: a keg that an upgrade left unlinked is not looked at, only the one in use" {
+    let w = shop()?
+    let n = registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.1", [], "TOOL11")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        without_lib()?
+        assert missing_view(PREFIX, [], [])?.lines == []
+    }
+}

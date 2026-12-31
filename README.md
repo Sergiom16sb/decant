@@ -51,7 +51,9 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | `rollback NAME` | go back to the previous version, without the network |
 | `unlink NAME...` | take the links of the linked keg away and keep the keg and `opt/NAME` ([ADR-0026](docs/adr/0026-link-and-unlink.md)) |
 | `vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...]` | the installed formulae against OSV.dev, by the repository and tag of their source ([ADR-0035](docs/adr/0035-vulns.md)); status 1 when something is open; advisories closed by commits that are in the release are dropped (GitHub; `DECANT_GITHUB_TOKEN` raises its limit, `DECANT_NO_GITHUB_API=1` turns it off) |
-| `search [--desc] TEXT` | names (and aliases) that contain the text, or descriptions with `--desc`; reads the signed index ([ADR-0033](docs/adr/0033-search-and-uses.md)) |
+| `search [--desc] TEXT\|/REGEX/` | names (and aliases) that contain the text, or descriptions with `--desc`; a `/regex/` is matched as written; reads the signed index ([ADR-0033](docs/adr/0033-search-and-uses.md)) |
+| `desc [-s\|-n\|-d] TEXT...`, `desc NAME...`, `formulae`, `home NAME...` | descriptions, the names of all formulae, homepages (printed, no browser); from the signed index ([ADR-0047](docs/adr/0047-desc-home-missing-formulae-regex.md)) |
+| `missing [--hide=A,B] [NAME...]` | installed formulae whose recorded dependencies are not installed; offline |
 | `uses [--recursive] [--installed] [--include-build\|test\|optional] NAME...` | the formulae that depend on all the names given; `--installed` reads the ledger, offline |
 | `reinstall [--no-post-install] NAME...` | put a formula back from its bottle: an out-of-date one is upgraded, a current one is made again from the store, keeping why it was installed ([ADR-0032](docs/adr/0032-reinstall.md)) |
 | `migrate [-n] NAME...` | a formula installed under a name it has been renamed from is put in place under the new one: its current bottle is installed, what needed the old name needs the new one, and `opt/OLD` leads to it ([ADR-0038](docs/adr/0038-migrate.md)) |
