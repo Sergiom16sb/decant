@@ -1,0 +1,173 @@
+namespace decant.app
+
+// The checks of `decant doctor` beyond the ledger ones (docs/adr/0052): what Homebrew's `brew doctor` has that applies to a client that installs bottles into a prefix of its own. Each check has a name (Homebrew's
+// where it has the same check), says in a paragraph what it found, and reads only the ledger, the prefix and the facts it is given.
+
+/// A check `doctor` can run, by name.
+@derive(Eq, Show)
+pub struct Check { name: str, about: str, online: bool }
+
+/// Every check, in the order `doctor` runs them. `online` ones ask the network and are part of a plain `doctor` only with `--deps`.
+pub fn all_checks() -> Vec<Check> {
+    [
+        Check { name: "check_ledger", about: "the links, keg directories and temporaries of the prefix against the ledger", online: false },
+        Check { name: "check_loader_link", about: "the dynamic loader link on a machine that needs the glibc formula", online: false },
+        Check { name: "check_for_broken_symlinks", about: "symlinks in the prefix that lead nowhere", online: false },
+        Check { name: "check_missing_deps", about: "installed formulae whose recorded dependencies are not installed", online: false },
+        Check { name: "check_for_unlinked_but_not_keg_only", about: "formulae with no linked keg that are not keg-only", online: false },
+        Check { name: "check_user_path", about: "the prefix bin and sbin directories in PATH, and before the system's", online: false },
+        Check { name: "check_sandbox", about: "whether post-install programs can be confined on this machine", online: false },
+        Check { name: "check_dependencies", about: "the dependencies the formula API lists against what is installed", online: true },
+    ]
+}
+
+/// The names of `all_checks`, for the usage text and for completions.
+pub fn check_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for c in all_checks() { out.push(c.name.clone()) }
+    out
+}
+
+/// What `doctor` is told about the machine: the directories of `PATH` (absolute ones, in order) and why post-install programs cannot be confined ("" when they can).
+@derive(Eq, Show)
+pub struct DoctorFacts { path: Vec<str>, no_sandbox: str }
+
+/// `names` empty means every check; otherwise those named, in the order `all_checks` has them.
+pub fn is_selected(names: Vec<str>, check: str) -> bool { names.len() == 0 || names.contains(check.clone()) }
+
+/// Symlinks below the link directories of the prefix (and `opt`) that point at nothing.
+fn broken_links(prefix: str) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let found: Vec<decant.core.LinkRow> = []
+    let work: Vec<str> = []
+    for top in decant.core.link_dirs() { try { scan_links(prefix, top, mut found, mut work)? } catch { e => { fail uio(e) } } }
+    try { scan_links(prefix, "opt", mut found, mut work)? } catch { e => { fail uio(e) } }
+    let out: Vec<str> = []
+    for l in found {
+        if !target_exists(prefix, l) { out.push(l.path.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// Whether the link `l` leads to something: its target is worked out from the text of the link, and followed through other links up to a bound (a loop is broken).
+fn target_exists(prefix: str, l: decant.core.LinkRow) -> bool needs { std.sys.Fs } {
+    let at = "${prefix}/${l.path}"
+    let hops = 0u64
+    loop {
+        if hops > 40 { return false }
+        let kind: Option<std.sys.FileKind> = try { Option.Some(std.sys.Fs.lstat(at)?.kind) } catch { std.sys.IoError { .. } => Option.None }
+        match kind {
+            .None => { return false },
+            .Some(std.sys.FileKind.Symlink) => {
+                let text = try { std.sys.Fs.read_link(at)? } catch { std.sys.IoError { .. } => { return false } }
+                at = if text.starts_with("/") { normalized(text) } else { normalized("${parent_of(at)}/${text}") }
+                hops = hops + 1
+            },
+            .Some(_) => { return true },
+        }
+    }
+}
+
+/// `a/b/../c/./d` as `a/c/d`, for an absolute path.
+fn normalized(path: str) -> str {
+    let out: Vec<str> = []
+    for p in std.text.split(path, "/") {
+        if p.len() == 0 || p == "." { continue }
+        if p == ".." { if out.len() > 0 { out = first_n(out, out.len() - 1) }; continue }
+        out.push(p.clone())
+    }
+    "/${std.text.join(out, "/")}"
+}
+
+fn first_n(xs: Vec<str>, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..n { out.push(xs[i].clone()) }
+    out
+}
+
+fn parent_of(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    let out: Vec<str> = []
+    for i in 0..parts.len() - 1 { out.push(parts[i].clone()) }
+    std.text.join(out, "/")
+}
+
+/// Formulae that have kegs, none of them linked, and no keg that is keg-only: what `unlink`, `--skip-link` and a failed link leave, as Homebrew's `check_for_unlinked_but_not_keg_only` says.
+fn unlinked_not_keg_only(mut db: decant.db.State) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let names: Vec<str> = []
+    for k in kegs.clone() { if !names.contains(k.name.token()) { names.push(k.name.token()) } }
+    let out: Vec<str> = []
+    for n in names {
+        let any_linked = false
+        let any_keg_only = false
+        for k in kegs {
+            if k.name.token() != n { continue }
+            if k.state == decant.core.KegState.Linked { any_linked = true }
+            if k.keg_only { any_keg_only = true }
+        }
+        if !any_linked && !any_keg_only { out.push(n.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// `PATH` against the prefix, as `check_user_path_1/2/3` read it: `bin` (and `sbin` when the prefix has one with something in it) must be in `PATH`, and before the system directories.
+fn path_advice(prefix: str, path: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let bin = "${prefix}/bin"
+    let at_bin = index_of(path, bin)
+    let hint = "Consider adding it with `eval \"$$(decant shellenv)\"`."
+    if at_bin == path.len() {
+        out.push("decant's ${bin} was not found in your PATH.\n${hint}")
+    } else {
+        for i in 0..at_bin {
+            if path[i] == "/usr/bin" || path[i] == "/bin" {
+                out.push("${path[i]} occurs before ${bin} in your PATH.\nThis means that system-provided programs will be used instead of those provided by decant.\n${hint}")
+                break
+            }
+        }
+    }
+    let sbin = "${prefix}/sbin"
+    let has_sbin = try { std.sys.Fs.exists(sbin)? && std.sys.Fs.list(sbin)?.len() > 0 } catch { std.sys.IoError { .. } => false }
+    if has_sbin && index_of(path, sbin) == path.len() { out.push("decant's ${sbin} was not found in your PATH but you have installed formulae that put executables in ${sbin}.\n${hint}") }
+    out
+}
+
+fn index_of(xs: Vec<str>, x: str) -> u64 {
+    for i in 0..xs.len() { if xs[i] == x { return i } }
+    xs.len()
+}
+
+fn listing(title: str, items: Vec<str>) -> str { "${title}\n  ${std.text.join(items, "\n  ")}" }
+
+/// The paragraphs the new checks say, in the order of `all_checks`, for the checks selected.
+pub fn run_advice(prefix: str, facts: DoctorFacts, only: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let out: Vec<str> = []
+    let wants_ledger = is_selected(only, "check_for_unlinked_but_not_keg_only") || is_selected(only, "check_missing_deps")
+    if is_selected(only, "check_for_broken_symlinks") {
+        let broken = broken_links(prefix)?
+        if broken.len() > 0 { out.push(listing("Broken symlinks were found:", broken)) }
+    }
+    if wants_ledger && db_exists(prefix) {
+        if is_selected(only, "check_missing_deps") {
+            let gone = missing_view(prefix, [], [])?
+            if gone.lines.len() > 0 { out.push("Some installed formulae are missing dependencies.\n${listing("Run `decant missing` for which ones:", gone.lines)}\nYou should `decant install` the missing dependencies.") }
+        }
+        if is_selected(only, "check_for_unlinked_but_not_keg_only") {
+            let db = open_state_at(prefix)?
+            defer decant.db.State.close(move db)
+            let names = unlinked_not_keg_only(mut db)?
+            if names.len() > 0 { out.push(listing("You have unlinked kegs in your Cellar.\nLeaving kegs unlinked can lead to build trouble and cause formulae that depend on those kegs to fail to run properly. Run `decant link` on these:", names)) }
+        }
+    }
+    if is_selected(only, "check_user_path") { for a in path_advice(prefix, facts.path) { out.push(a.clone()) } }
+    if is_selected(only, "check_sandbox") && facts.no_sandbox.len() > 0 {
+        out.push("decant cannot confine post-install programs on this machine: ${facts.no_sandbox}.\nThey run without a sandbox unless DECANT_SANDBOX=require is set, which refuses to run them.")
+    }
+    out
+}
+
+fn db_exists(prefix: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(state_path(prefix))? } catch { std.sys.IoError { .. } => false }
+}

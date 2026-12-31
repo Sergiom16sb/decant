@@ -2,7 +2,7 @@ namespace decant.core
 
 // docs/adr/0043: the hints of the caveats. The expected shell commands are what Homebrew 5's `Utils::Shell` printed for the same input (`brew ruby`, 2026-12-31).
 
-fn sur(shell: str) -> Surroundings { Surroundings { home: "/home/u", shell: shell.clone(), shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false } }
+fn sur(shell: str) -> Surroundings { Surroundings { home: "/home/u", shell: shell.clone(), shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false, no_sandbox: "" } }
 
 test "hints: the shell quoting is Ruby's Shellwords.escape with the tilde left alone" {
     assert sh_quote("a b~c\\d\néü\"") == r#"a\ b~c\\d'

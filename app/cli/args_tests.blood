@@ -15,8 +15,8 @@ test "args: each command and its flags" {
     assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true, dry_run: false, vulnerable: false, severity: .None }, verify_index: false, attest: false })
     assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" }, verify_index: false, attest: false })
     assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: bare_list(), verify_index: false, attest: false })
-    assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false }, verify_index: false, attest: false })
-    assert parsed(["doctor", "--deps", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: true }, verify_index: false, attest: false })
+    assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false, list: false, only: [] }, verify_index: false, attest: false })
+    assert parsed(["doctor", "--deps", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: true, list: false, only: [] }, verify_index: false, attest: false })
     assert parsed(["cleanup"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup { dry_run: false, prune_days: 120, names: [], autoremove: true }, verify_index: false, attest: false })
     assert parsed(["--version"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Version, verify_index: false, attest: false })
     assert parsed(["help"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Help, verify_index: false, attest: false })
@@ -77,7 +77,7 @@ test "args: --verify-index works before or after the command and only on command
     assert parsed(["install", "--dry-run", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false } }, verify_index: true, attest: false })
     assert parsed(["upgrade", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true, dry_run: false, vulnerable: false, severity: .None }, verify_index: true, attest: false })
     assert parsed(["postinstall", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq"] }, verify_index: true, attest: false })
-    assert parsed(["doctor", "--deps", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: false, deps: true }, verify_index: true, attest: false })
+    assert parsed(["doctor", "--deps", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: false, deps: true, list: false, only: [] }, verify_index: true, attest: false })
     assert parsed(["info", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq"] }, verify_index: true, attest: false })
     assert parsed(["outdated", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Outdated { names: [], show: decant.app.OutdatedShow.Names }, verify_index: true, attest: false })
     assert parsed(["deps", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Deps { names: ["jq"], opts: decant.app.DepsOpts { installed: false, direct: false, union: false } }, verify_index: true, attest: false })
@@ -282,4 +282,11 @@ test "args: upgrade --vulnerable and --severity" {
     assert listed(["upgrade", "--vulnerable", "--severity=high", "jq"]) == .Ok(Cmd.Upgrade { names: ["jq"], post: true, dry_run: false, vulnerable: true, severity: .Some(decant.core.Severity.High) })
     assert listed(["upgrade", "--severity=high"]) == .Err(UsageError.NeedsFlag { flag: "--severity", needs: "--vulnerable" })
     assert listed(["upgrade", "--vulnerable", "--severity=bad"]) == .Err(UsageError.BadValue { flag: "--severity", value: "bad" })
+}
+
+test "args: doctor --list-checks and check names" {
+    assert listed(["doctor", "--list-checks"]) == .Ok(Cmd.Doctor { fix: false, deps: false, list: true, only: [] })
+    assert listed(["doctor", "check_user_path", "check_missing_deps"]) == .Ok(Cmd.Doctor { fix: false, deps: false, list: false, only: ["check_user_path", "check_missing_deps"] })
+    assert listed(["doctor", "check_dependencies"]) == .Ok(Cmd.Doctor { fix: false, deps: true, list: false, only: ["check_dependencies"] })
+    assert listed(["doctor", "check_nothing"]) == .Err(UsageError.BadValue { flag: "check", value: "check_nothing" })
 }
