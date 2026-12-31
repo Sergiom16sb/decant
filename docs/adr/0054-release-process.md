@@ -18,7 +18,7 @@ Until now decant could only be built from source with Blood 0.0.28 (README). `SE
 ## What is not done
 
 - **No signing and no provenance** was the state when this ADR was written: the archives have SHA-256 sums that sit next to them and so prove nothing against whoever can change the release. Build-provenance attestations were added before the first tag ([ADR-0058](0058-first-release.md)); there is no `cosign` signature, and decant does not verify its own attestations (it verifies those of *bottles*, ADR-0036).
-- **macOS: neither code-signed nor notarized.** Gatekeeper blocks the binary until the quarantine attribute is removed; the notes say how. Signing needs an Apple developer account.
+- **macOS: neither code-signed nor notarized.** `spctl` rejects the binary and macOS may refuse to open a downloaded copy until the quarantine attribute is removed; the notes say how (what a user's Mac does is not observed, see ADR-0058). Signing needs an Apple developer account.
 - No reproducible build claim: the archives are not made with fixed timestamps or ordering.
 - No `x86_64` macOS, no musl or static Linux build, no distribution packages, no installer script (a `curl | sh` is against the repository's own rules).
 - Nothing was run on a tag. The workflow was tried with `workflow_dispatch` only (results below).
