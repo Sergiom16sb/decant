@@ -29,7 +29,7 @@ test "reinstall: a dependency keeps being a dependency, so autoremove still sees
         let _ = try_install(["tool"])?
         let _ = reinstall_formulae(PREFIX, host()?, roots(["lib"])?, true)?
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["tool"])?, UninstallOpts.none())?
         assert autoremove_formulae(PREFIX, host()?, false)? == ["lib 1.0"]
     }
 }

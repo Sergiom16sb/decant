@@ -1,5 +1,8 @@
 namespace decant.app
 
+/// No flag.
+fn LinkOpts.none() -> LinkOpts { LinkOpts { force: false, dry_run: false } }
+
 // `unlink_formulae` and `link_formulae` (docs/adr/0026).
 
 fn doctor_clean() -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
@@ -13,16 +16,16 @@ test "unlink: the links go, opt/ and the keg stay, doctor is content, and a seco
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
         assert exists("bin/tool")?
-        let said = unlink_formulae(PREFIX, names_of_roots(["tool"])?)?
+        let said = unlink_formulae(PREFIX, names_of_roots(["tool"])?, false)?
         assert said.len() == 1 && said[0].starts_with("tool 1.0: ") && said[0].ends_with(" links removed") && !said[0].starts_with("tool 1.0: 0 ")
         assert !exists("bin/tool")?
         assert target_of("opt/tool")? == "../Cellar/tool/1.0"
         assert exists("Cellar/tool/1.0/bin/tool")?
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct"
         assert doctor_clean()?
-        assert unlink_formulae(PREFIX, names_of_roots(["tool"])?)? == ["tool: not linked"]
+        assert unlink_formulae(PREFIX, names_of_roots(["tool"])?, false)? == ["tool: not linked"]
         let ghost = names_of_roots(["nothing"])?
-        let none: Result<Vec<str>, UseError> = try { .Ok(unlink_formulae(PREFIX, ghost)?) } catch { e => .Err(e) }
+        let none: Result<Vec<str>, UseError> = try { .Ok(unlink_formulae(PREFIX, ghost, false)?) } catch { e => .Err(e) }
         assert match none { .Err(UseError.NotInstalled { .. }) => true, _ => false }
     }
 }
@@ -31,12 +34,12 @@ test "link: an unlinked keg is linked again, and one that is linked says so" {
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        let _ = unlink_formulae(PREFIX, names_of_roots(["tool"])?)?
-        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["tool"])?, false)? == ["tool 1.0: linked"]
+        let _ = unlink_formulae(PREFIX, names_of_roots(["tool"])?, false)?
+        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["tool"])?, LinkOpts.none())? == ["tool 1.0: linked"]
         assert read("bin/tool")? == "TOOL1"
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
         assert doctor_clean()?
-        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["tool"])?, false)? == ["tool 1.0: already linked"]
+        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["tool"])?, LinkOpts.none())? == ["tool 1.0: already linked"]
     }
 }
 
@@ -48,7 +51,7 @@ test "link: the newest installed keg is linked and the one that is linked is unl
         provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
         provide { FakeRegistry([], []) } { let _ = rollback_formula(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?[0].clone())? }
         assert read("bin/tool")? == "TOOL1"
-        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["tool"])?, false)? == ["tool 1.1: linked"]
+        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["tool"])?, LinkOpts.none())? == ["tool 1.1: linked"]
         assert read("bin/tool")? == "TOOL11"
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct, tool 1.1 linked direct"
         assert target_of("opt/tool")? == "../Cellar/tool/1.1"
@@ -68,10 +71,10 @@ test "link: a keg-only formula is not linked without --force, and with it the ke
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
         provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["ssl"])? }
         assert !exists("bin/ssl")?
-        let said = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, false)?
+        let said = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, LinkOpts.none())?
         assert said.len() == 1 && said[0].starts_with("ssl 1.0: keg-only") && said[0].contains("--force")
         assert !exists("bin/ssl")?
-        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, true)? == ["ssl 1.0: linked"]
+        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, LinkOpts { force: true, dry_run: false })? == ["ssl 1.0: linked"]
         assert read("bin/ssl")? == "BIN-ssl-1.0"
         assert kegs_line()? == "ssl 1.0 linked direct"
         assert doctor_clean()?
@@ -81,9 +84,9 @@ test "link: a keg-only formula is not linked without --force, and with it the ke
         assert read("bin/ssl")? == "BIN-ssl-1.1"
         assert doctor_clean()?
         // unlinking it takes the links away and a plain link is then refused again only if the keg is keg-only: it is not any more
-        let _ = unlink_formulae(PREFIX, names_of_roots(["ssl"])?)?
+        let _ = unlink_formulae(PREFIX, names_of_roots(["ssl"])?, false)?
         assert !exists("bin/ssl")?
-        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, false)? == ["ssl 1.1: linked"]
+        assert link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["ssl"])?, LinkOpts.none())? == ["ssl 1.1: linked"]
         assert read("bin/ssl")? == "BIN-ssl-1.1"
     }
 }
@@ -92,7 +95,7 @@ test "link: a versioned keg-only formula is linked without --force, as Homebrew 
     let w = registry_of([keg_only_pub("pg@16", "1.0")?])
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install_with(["pg@16"], false)?
-        let _ = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["pg@16"])?, false)?
+        let _ = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["pg@16"])?, LinkOpts.none())?
         assert exists("bin/pg@16")?
     }
 }
@@ -102,10 +105,10 @@ test "link: a keg that would overwrite a file of another keg is refused, and not
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["one", "two"])?
         // both kegs link; take two's links away, plant a file where one of them goes, and ask for the link
-        let _ = unlink_formulae(PREFIX, names_of_roots(["two"])?)?
+        let _ = unlink_formulae(PREFIX, names_of_roots(["two"])?, false)?
         std.sys.Fs.write("${PREFIX}/bin/two", std.bytes.of_str("mine"))?
         let two = names_of_roots(["two"])?
-        let r: Result<Vec<str>, UseError> = try { .Ok(link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, two, false)?) } catch { e => .Err(e) }
+        let r: Result<Vec<str>, UseError> = try { .Ok(link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, two, LinkOpts.none())?) } catch { e => .Err(e) }
         assert match r { .Err(UseError.Install { why: InstallError.Link { .. }, .. }) => true, _ => false }
         assert read("bin/two")? == "mine"
         assert kegs_line()? == "one 1.0 linked direct, two 1.0 unlinked direct"
@@ -119,9 +122,9 @@ test "unlink and link: the empty directories of the keg go with the links and co
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["pl"])?
         assert exists("lib/perl5/site_perl/5.44")?
-        let _ = unlink_formulae(PREFIX, names_of_roots(["pl"])?)?
+        let _ = unlink_formulae(PREFIX, names_of_roots(["pl"])?, false)?
         assert !exists("lib/perl5")? && !exists("share/empty")?
-        let _ = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["pl"])?, false)?
+        let _ = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, names_of_roots(["pl"])?, LinkOpts.none())?
         assert exists("lib/perl5/site_perl/5.44")?
         assert doctor_clean()?
     }

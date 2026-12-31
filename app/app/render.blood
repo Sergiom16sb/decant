@@ -73,7 +73,7 @@ fn conflict_text(name: str, paths: Vec<str>, held: Vec<(str, str)>) -> str {
 
 fn install_text(name: str, e: InstallError) -> str {
     match e {
-        .HasDependents { names } => "cannot remove ${p(name)}: needed by ${p(std.text.join(names, ", "))} (use --force)",
+        .HasDependents { names } => "cannot remove ${p(name)}: needed by ${p(std.text.join(names, ", "))} (use --ignore-dependencies)",
         .AnotherVersionLinked { version } => "${p(name)} ${p(version)} is linked already",
         .Link { why } => match why {
             LinkError.Conflicts { paths, held } => conflict_text(name, paths, held),

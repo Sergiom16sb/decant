@@ -61,7 +61,7 @@ test "install through the cache: the second install of a different formula reuse
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()), RegistryCached(PREFIX.clone(), 600) } {
         let _ = try_install(["lib"])?
-        let _ = uninstall_formulae(PREFIX, host()?, roots(["lib"])?, false)?
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["lib"])?, UninstallOpts.none())?
         let _ = try_install(["tool"])?
         let formulas: Vec<str> = []
         for a in RegProbe.asked() { if a.starts_with("formula ") { formulas.push(a.clone()) } }

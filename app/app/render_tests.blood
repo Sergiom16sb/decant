@@ -2,7 +2,7 @@ namespace decant.app
 
 test "render: a refusal names the formula and the way out" {
     assert render_error(UseError.NotInstalled { name: "jq" }) == "jq is not installed"
-    assert render_error(UseError.Install { name: "lib", why: InstallError.HasDependents { names: ["tool 1.0", "x 2"] } }) == "cannot remove lib: needed by tool 1.0, x 2 (use --force)"
+    assert render_error(UseError.Install { name: "lib", why: InstallError.HasDependents { names: ["tool 1.0", "x 2"] } }) == "cannot remove lib: needed by tool 1.0, x 2 (use --ignore-dependencies)"
     assert render_error(UseError.Catalog { why: CatalogError.Net { name: "nope", why: decant.core.NetError.Status { code: 404u16 } } }) == "no formula named nope"
     assert render_error(UseError.Locked) == "another decant is running (the lock is held)"
 }

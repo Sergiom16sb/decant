@@ -95,7 +95,7 @@ test "alias: uninstall and upgrade take an alias through the ledger, with no net
         let _ = try_install(["py@3.15"])?
         let names = installed_name(PREFIX, roots(["py"])?)?
         let wanted: Vec<decant.core.ValidName> = [names[0].name.clone()]
-        let gone = uninstall_formulae(PREFIX, host()?, wanted, false)?
+        let gone = uninstall_formulae(PREFIX, host()?, wanted, UninstallOpts.none())?
         assert gone == ["py@3.15 1.0"]
         assert list_kegs(PREFIX)?.len() == 0
         // after the keg is gone the alias is gone with it
