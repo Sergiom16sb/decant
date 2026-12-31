@@ -1,0 +1,88 @@
+namespace decant.app
+
+// `link_overwrite` (docs/adr/0042): when linking a keg fails only because files that decant did not make are in the way, and the formula lists every one of them, the files are moved to
+// `<prefix>/cache/Backup` and the link is tried again, as `formula_installer.rb:1423` does. A file another keg of the ledger owns is never taken over (S16).
+
+/// The directory the files go to, and where one of them goes.
+fn backup_dir(prefix: str) -> str { "${prefix}/cache/Backup" }
+
+/// The paths that stopped a link and that the formula lets its keg take over, when that is all of them: `Conflicts` with nothing held by another keg and every path listed. Anything else
+/// is `None` and the install fails as it did.
+fn overwritable(f: decant.core.Formula, e: InstallError) -> Option<Vec<str>> {
+    match e {
+        .Link { why } => match why {
+            LinkError.Conflicts { paths, held } => {
+                if held.len() > 0 || paths.len() == 0 { return .None }
+                for p in paths { if !f.overwrites(p) { return .None } }
+                .Some(paths.clone())
+            },
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// A free name for the backup of `rel`: `Backup/rel`, or `Backup/rel.1`, `.2`, … when an earlier backup is there.
+fn backup_name(prefix: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = "${backup_dir(prefix)}/${rel}"
+    let n = 0u64
+    let at = base.clone()
+    loop {
+        match decant.store.existing_at(at)? { decant.core.Existing.Missing => { return at }, _ => {} }
+        n = n + 1
+        at = "${base}.${n}"
+    }
+}
+
+/// Move each of `paths` (relative to the prefix) to the backup directory. Returns `(path, backup)` for each; if one cannot be moved, those moved are put back and the error is given.
+fn take_aside(prefix: str, paths: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let moved: Vec<(str, str)> = []
+    for p in paths {
+        let there = backup_name(prefix, p)?
+        let parent = decant.store.parent_of(there)
+        let ok: Result<(), std.sys.IoError> = try { std.sys.Fs.make_dir_all(parent)?; std.sys.Fs.rename("${prefix}/${p}", there)?; .Ok(()) } catch { e => .Err(e) }
+        match ok { .Ok(_) => { moved.push((p.clone(), there)) }, .Err(e) => { put_back(prefix, moved); fail e } }
+    }
+    moved
+}
+
+/// Put the files of `moved` back where they were.
+fn put_back(prefix: str, moved: Vec<(str, str)>) needs { std.sys.Fs } {
+    for m in moved {
+        try { std.sys.Fs.rename(m.1, "${prefix}/${m.0}")? } catch { std.sys.IoError { .. } => { let _ = dbg("could not put a backed up file back") } }
+    }
+}
+
+/// `install_keg`, and when only files the formula lists were in the way of the link, once more after they were moved aside; if that fails too they are put back.
+fn install_over(mut db: decant.db.State, prefix: str, host: decant.core.Host, s: decant.core.Step, reason: decant.core.Reason, keg_only: bool, digest: decant.core.Digest64, mut lines: PostLines) -> Staged needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let name = s.formula.name.token()
+    let first: Result<Staged, InstallError> = try { .Ok(install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, keg_only, s.deps, now_secs())?) } catch { e => .Err(e) }
+    let e = match first { .Ok(st) => { return st }, .Err(e) => e }
+    let paths = match overwritable(s.formula, e.clone()) { .Some(p) => p, .None => { fail UseError.Install { name, why: e } } }
+    let moved = try { take_aside(prefix, paths)? } catch { x => { fail uio(x) } }
+    let again: Result<Staged, InstallError> = try { .Ok(install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, keg_only, s.deps, now_secs())?) } catch { x => .Err(x) }
+    match again {
+        .Ok(st) => { lines.notes.push(overwrite_note(prefix, name, moved)); st },
+        .Err(x) => { put_back(prefix, moved); fail UseError.Install { name, why: x } },
+    }
+}
+
+/// `switch_to` for an upgrade, with the same second try.
+fn switch_over(mut db: decant.db.State, prefix: str, host: decant.core.Host, f: decant.core.Formula, mut lines: PostLines) needs { std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    let name = f.name.token()
+    let first: Result<(), InstallError> = try { switch_to(mut db, prefix, host.built_for, f.name, f.version)?; .Ok(()) } catch { e => .Err(e) }
+    let e = match first { .Ok(_) => { return }, .Err(e) => e }
+    let paths = match overwritable(f, e.clone()) { .Some(p) => p, .None => { fail UseError.Install { name, why: e } } }
+    let moved = try { take_aside(prefix, paths)? } catch { x => { fail uio(x) } }
+    let again: Result<(), InstallError> = try { switch_to(mut db, prefix, host.built_for, f.name, f.version)?; .Ok(()) } catch { x => .Err(x) }
+    match again {
+        .Ok(_) => { lines.notes.push(overwrite_note(prefix, name, moved)) },
+        .Err(x) => { put_back(prefix, moved); fail UseError.Install { name, why: x } },
+    }
+}
+
+fn overwrite_note(prefix: str, name: str, moved: Vec<(str, str)>) -> str {
+    let paths: Vec<str> = []
+    for m in moved { paths.push("  ${decant.core.printable(m.0)}") }
+    "${name}: these files were overwritten during the link step:\n${std.text.join(paths, "\n")}\nThey have been backed up to: ${backup_dir(prefix)}"
+}

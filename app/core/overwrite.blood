@@ -1,0 +1,34 @@
+namespace decant.core
+
+// `link_overwrite` (docs/adr/0042): the files of the prefix a formula may take over when its keg is linked and one is in the way (`formula.rb:1889`, `formula_installer.rb:1423`). Pure.
+
+/// Whether `text` matches `pattern`, where `*` stands for any run of characters (`/` included, as Homebrew's `.*?`).
+pub fn any_star_match(pattern: str, text: str) -> bool {
+    let p = 0u64
+    let t = 0u64
+    let star: Option<u64> = Option.None
+    let mark = 0u64
+    loop {
+        if t >= text.len() { break }
+        if p < pattern.len() && pattern.byte(p) == 42u8 { star = Option.Some(p); mark = t; p = p + 1; continue }
+        if p < pattern.len() && pattern.byte(p) == text.byte(t) { p = p + 1; t = t + 1; continue }
+        match star {
+            .Some(s) => { p = s + 1; mark = mark + 1; t = mark },
+            .None => { return false },
+        }
+    }
+    while p < pattern.len() && pattern.byte(p) == 42u8 { p = p + 1 }
+    p == pattern.len()
+}
+
+/// Whether the formula's `link_overwrite` list allows its keg to take over the file at `path` (relative to the prefix): the path itself, a directory the list names (with or without a
+/// trailing slash) that holds it, or a pattern with `*` that matches it.
+pub fn Formula.overwrites(f: Formula, path: str) -> bool {
+    for p in f.link_overwrite {
+        if p == path { return true }
+        let dir = if p.ends_with("/") { p[0..p.len() - 1].clone() } else { p.clone() }
+        if path.starts_with("${dir}/") { return true }
+        if p.contains("*") && any_star_match(p, path) { return true }
+    }
+    false
+}

@@ -44,6 +44,8 @@ pub struct Formula {
     requirements: Vec<Requirement>,
     /// `pour_bottle_only_if`: "default_prefix", "clt_installed" or "".
     pour_only_if: str,
+    /// `link_overwrite`: files of the prefix the keg may take over when it is linked and one is in the way (overwrite.blood). Relative paths, or patterns with `*`.
+    link_overwrite: Vec<str>,
     /// What Homebrew says to do after the keg is linked (`post_install_steps`, or a Ruby `post_install`).
     post_install: PostInstall,
     /// `version_scheme`: a formula whose version numbers went back raises it, and the new, smaller version is the newer one (version.blood `is_newer`).
@@ -239,6 +241,23 @@ fn decode_names(root: std.json.Value, key: str, own: ValidName) -> Vec<str> {
     out
 }
 
+/// The `link_overwrite` paths of a record: text, relative to the prefix, with no `..` and not absolute, at most `MAX_OVERWRITE` of at most 256 bytes. What is not is skipped.
+fn decode_overwrite(root: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = match opt_field(root, "link_overwrite") { .Some(l) => l, .None => { return out } }
+    if !list.is_array() { return out }
+    for i in 0..list.len() {
+        if out.len() >= MAX_OVERWRITE { break }
+        let item = list.at(i) catch { std.NotFound { .. } => { continue } }
+        let s = match item.as_str() { .Some(s) => s, .None => { continue } }
+        if s.len() == 0 || s.len() > 256 || s.starts_with("/") || std.text.contains(s, "..") || std.text.contains(s, "\n") { continue }
+        out.push(s)
+    }
+    out
+}
+
+pub const MAX_OVERWRITE: u64 = 64
+
 /// The runtime requirements of a record: `name` and `version` of each entry of `requirements` whose `contexts` do not say `build` or `test`. A malformed entry is skipped.
 fn decode_requirements(root: std.json.Value) -> Vec<Requirement> {
     let out: Vec<Requirement> = []
@@ -344,7 +363,7 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let aliases = decode_aliases(root, name)
     let oldnames = decode_names(root, "oldnames", name)
     let requirements = decode_requirements(root)
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, oldnames, requirements, pour_only_if: text_or_empty(root, "pour_bottle_only_if"), post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, oldnames, requirements, pour_only_if: text_or_empty(root, "pour_bottle_only_if"), link_overwrite: decode_overwrite(root), post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),
