@@ -13,7 +13,8 @@ Everything that goes into git is in English: docs, comments, commit messages, br
 - **Upstream findings.** When something in Blood costs more than a minute or looks like a fault: add a row to `docs/PROBLEMS.md` (measure again at low load first), search `anomalyco/blood` issues read-only (`gh issue list --repo anomalyco/blood --state all --search "..."`), and if nothing covers it add a draft to `docs/UPSTREAM.md`. Say it to the owner in the milestone report. Never open, comment on or react to an upstream issue without the owner's OK.
 - A number, a status or a finding changes in the same commit as the document that cites it.
 - The gate (once `app/` exists): `blood check`, `blood test`, `blood lint` with 0 findings, then `~/Documents/github/Blood/.sandbox/bin/bandage` with no findings. Never run `blood check` and `blood test` in parallel. Mutation-check new tests by breaking the code on purpose.
-- `export PATH="$HOME/.blood/bin:$PATH"` for `blood`.
+- `export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"` for `blood` and `tourniquet`.
+- Prefix noisy gate/build commands with `tourniquet` (`~/.local/bin/tourniquet`), e.g. `tourniquet blood test` or `tourniquet blood build decant.main`. It preserves exit codes and keeps failure reports short; never pipe wrapped commands through `tail`/`head`, and use `TOURNIQUET_HOME` when cached output may contain secrets.
 
 ## Code index (use it first)
 
