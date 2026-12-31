@@ -226,3 +226,14 @@ test "args: list takes the flags of brew list and refuses the combinations it re
     assert listed(["list", "-l"]) == .Err(UsageError.UnknownFlag { flag: "-l" })
     assert listed(["list", "--cask"]) == .Err(UsageError.UnknownFlag { flag: "--cask" })
 }
+
+test "args: prefix, cellar, cache and config" {
+    assert listed(["prefix"]) == .Ok(Cmd.Prefix { names: [], installed: false })
+    assert listed(["prefix", "--installed", "jq", "wget"]) == .Ok(Cmd.Prefix { names: ["jq", "wget"], installed: true })
+    assert listed(["prefix", "--installed"]) == .Err(UsageError.NeedsFlag { flag: "--installed", needs: "a formula name" })
+    assert listed(["cellar", "jq"]) == .Ok(Cmd.Cellar { names: ["jq"] })
+    assert listed(["cache"]) == .Ok(Cmd.Cache)
+    assert listed(["cache", "jq"]) == .Err(UsageError.TooManyNames { cmd: "cache" })
+    assert listed(["config"]) == .Ok(Cmd.Config)
+    assert listed(["config", "--env"]) == .Err(UsageError.UnknownFlag { flag: "--env" })
+}

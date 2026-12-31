@@ -24,7 +24,7 @@ Counts of the **187** rows:
 
 | Section | rows | have | will | won't | unknown |
 |---|---|---|---|---|---|
-| Commands and flags | 70 | 13 | 41 | 10 | 6 |
+| Commands and flags | 70 | 14 | 40 | 10 | 6 |
 | Environment variables | 26 | 5 | 11 | 9 | 1 |
 | Install pipeline | 25 | 12 | 7 | 2 | 4 |
 | Linking, keg-only and the prefix layout | 12 | 7 | 4 | 0 | 1 |
@@ -109,7 +109,7 @@ Counts of the **187** rows:
 | C64 | `doctor [--list-checks] [-D] [CHECK...]`: run the diagnostic checks, print warnings | `cmd/doctor.rb:37` | **have** | `app/cli/args.blood:106` with `--fix` and `--deps` (not Homebrew flags); checks are about the ledger (`app/app/doctor.blood:9`), the dependency audit and the loader link (`app/app/hostcheck.blood:32`); tests `app/app/doctor_tests.blood:39`. The checks Homebrew has beyond these: [#29](https://github.com/Sergiom16sb/decant/issues/29) |
 | C65 | `doctor --list-checks`, a check name as argument, `--json` | `cmd/doctor.rb:24` | **will** [#29](https://github.com/Sergiom16sb/decant/issues/29) | [#29](https://github.com/Sergiom16sb/decant/issues/29) |
 | C66 | `postinstall NAME...`: run a formula's post-install again | `cmd/postinstall.rb:19` | **have** | `app/cli/args.blood:94`, `app/app/commands.blood:395`; behaviour and real runs: docs/POST-INSTALL.md section 3 |
-| C67 | `config`, `--env`, `--cache`, `--cellar`, `--caskroom`, `--prefix [FORMULA]`, `--repository`, `--taps` | `cmd/config.rb:20`, `cmd/--prefix.rb:68` | **will** [#17](https://github.com/Sergiom16sb/decant/issues/17) | [#17](https://github.com/Sergiom16sb/decant/issues/17) (listed). decant's `--prefix DIR` is an *input* option (`app/cli/args.blood`), the opposite meaning; a `decant prefix` command is the way out. `--caskroom`, `--repository`, `--taps`: ADR-0002 |
+| C67 | `config`, `--env`, `--cache`, `--cellar`, `--caskroom`, `--prefix [FORMULA]`, `--repository`, `--taps` | `cmd/config.rb:20`, `cmd/--prefix.rb:68` | **have** in part (`prefix [--installed] [NAME...]`, `cellar [NAME...]`, `cache`, `config`; no `--env`, `--caskroom`, `--repository`, `--taps`, no `cache NAME`) | [ADR-0046](adr/0046-prefix-cellar-cache-config.md); `app/app/paths.blood`, `app/core/about.blood`. `--env`, `--caskroom`, `--repository`, `--taps`: ADR-0002 |
 | C68 | `shellenv [bash\|zsh\|fish\|csh\|pwsh\|sh]`: print the `PATH`, `MANPATH`, `INFOPATH`, `HOMEBREW_PREFIX/CELLAR/REPOSITORY` lines | `cmd/shellenv.sh:9` | **will** [#17](https://github.com/Sergiom16sb/decant/issues/17) | [#17](https://github.com/Sergiom16sb/decant/issues/17) (listed; an agent is on it). README tells the user to edit `PATH` by hand |
 | C69 | `--version`, `version`, `help [CMD]` | `cmd/--version.sh:25` | **have** | `version` and `help` `app/cli/args.blood:108`; `decant help` prints one usage line, not per-command help |
 | C69b | `commands [--quiet --include-aliases]`, `completions`: list commands, manage shell completion | `cmd/commands.rb:23`, `cmd/completions.rb:24` | **have** in part (`commands [-q] [--include-aliases]` as Homebrew; `completions bash|zsh|fish` prints decant's own scripts instead of managing tap completions, which decant has no use for) | [ADR-0037](adr/0037-commands-and-completions.md); `app/cli/spec.blood`, `app/cli/completions.blood` |

@@ -1,0 +1,20 @@
+namespace decant.app
+
+test "paths: prefix is the prefix, or the opt directory of each name, and --installed names the ones that are missing and fails" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        assert prefix_view(PREFIX, [], false).lines == ["/dt"]
+        let both = prefix_view(PREFIX, roots(["tool", "nope"])?, false)
+        assert both.lines == ["/dt/opt/tool", "/dt/opt/nope"] && !both.failed
+        let only = prefix_view(PREFIX, roots(["nope", "tool"])?, true)
+        assert only.lines == ["/dt/opt/tool"] && only.failed && only.notes == ["the following formulae are not installed:\nnope"]
+        assert prefix_view(PREFIX, roots(["tool"])?, true).failed == false
+    }
+}
+
+test "paths: cellar is the Cellar, or the directory of each name in it without a version, and cache is under the prefix" {
+    assert cellar_view("/dt", []) == ["/dt/Cellar"]
+    assert cellar_view("/dt", roots(["tool", "lib"])?) == ["/dt/Cellar/tool", "/dt/Cellar/lib"]
+    assert cache_dir("/dt") == "/dt/cache"
+}

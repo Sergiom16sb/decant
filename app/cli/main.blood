@@ -376,18 +376,21 @@ priv fn deny_lists() -> decant.core.Deny needs { std.sys.Env } {
     decant.core.Deny.parse(std.sys.Env.var("DECANT_FORBIDDEN_FORMULAE") ?? "", std.sys.Env.var("DECANT_FORBIDDEN_LICENSES") ?? "", decant.core.Owner { name: std.sys.Env.var("DECANT_FORBIDDEN_OWNER") ?? "", contact: std.sys.Env.var("DECANT_FORBIDDEN_OWNER_CONTACT") ?? "" })
 }
 
-priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, decant.post.Landlock } {
     match p.cmd {
         .Help => { return .Err(usage()) },
         .Commands { quiet, aliases: with } => { lines(commands_listing(quiet, if with { aliases() } else { [] })); return .Err(0) },
         .Completions { shell } => { out(completion_script(shell) ?? ""); return .Err(0) },
-        .Version => { out("decant 0.0.1 (pre-1.0: Blood's TLS and crypto are labelled unaudited; not for production)"); return .Err(0) },
+        .Version => { out("decant ${decant.core.DECANT_VERSION} (pre-1.0: Blood's TLS and crypto are labelled unaudited; not for production)"); return .Err(0) },
         _ => {},
     }
     let path = p.prefix ?? decant.core.DEFAULT_PREFIX
     let prefix = match decant.core.Prefix.parse(path, decant.core.PrefixPolicy.Strict) { .Ok(x) => x, .Err(e) => { err("the prefix ${decant.core.printable(path)} is refused (${std.text.show(e)})"); return .Err(2) } }
     match p.cmd {
         .Shellenv { shell } => { shellenv(prefix.path(), shell); return .Err(0) },
+        .Prefix { names, installed } => { return .Err(do_prefix(prefix.path(), names, installed)) },
+        .Cellar { names } => { return .Err(do_cellar(prefix.path(), names)) },
+        .Cache => { out(decant.app.cache_dir(prefix.path())); return .Err(0) },
         _ => {},
     }
     let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return .Err(1) } }
@@ -395,6 +398,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
     let made = found.0
     let host = match made { .Some(h) => h.with_deny(deny_lists()).with_clt(clt_installed()).with_env(surroundings()), .None => { err("no bottles for this machine"); return .Err(2) } }
     let root = host.prefix.path()
+    match p.cmd { .Config => { lines(decant.core.config_lines(config_facts(host))); return .Err(0) }, _ => {} }
     let force_libc = std.sys.Env.var("DECANT_FORCE_LIBC_FORMULA").is_some()
     let force_compiler = std.sys.Env.var("DECANT_FORCE_COMPILER_FORMULA").is_some()
     // `DECANT_NO_AUTOREMOVE` is Homebrew's `HOMEBREW_NO_AUTOREMOVE`: uninstall does not autoremove (the `autoremove` command still does)
@@ -404,6 +408,49 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
         c => c,
     }
     .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index, auto: auto_clean_settings(), github_token: match std.sys.Env.var("DECANT_GITHUB_TOKEN") { .Some(t) => t, .None => "" }, github_api: std.sys.Env.var("DECANT_NO_GITHUB_API").is_none(), attest: p.attest || std.sys.Env.var("DECANT_VERIFY_ATTESTATIONS").is_some() })
+}
+
+/// `decant prefix [--installed] [NAME...]`.
+priv fn do_prefix(prefix: str, raw: Vec<str>, installed: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let shown = decant.app.prefix_view(prefix, names, installed)
+    lines(shown.lines)
+    for n in shown.notes { err(n) }
+    if shown.failed { 1 } else { 0 }
+}
+
+/// `decant cellar [NAME...]`.
+priv fn do_cellar(prefix: str, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    lines(decant.app.cellar_view(prefix, names))
+    0
+}
+
+/// What `config` reports, from the host and the environment. The names of the `DECANT_*` variables that are set, sorted; never their values (`DECANT_GITHUB_TOKEN` is one).
+priv fn config_facts(host: decant.core.Host) -> decant.core.ConfigFacts needs { std.sys.Env, decant.post.Landlock } {
+    let vars: Vec<str> = []
+    for kv in std.sys.Env.vars() { if kv.0.starts_with("DECANT_") { vars.push(kv.0.clone()) } }
+    vars.sort()
+    let tags: Vec<str> = []
+    for t in host.tags { tags.push(t.name()) }
+    let probe = decant.post.probe_kernel()
+    let root = host.prefix.path()
+    decant.core.ConfigFacts {
+        prefix: root.clone(),
+        cellar: "${root}/Cellar",
+        cache: decant.app.cache_dir(root),
+        schema: decant.app.schema_version(),
+        cpu: host.cpu(),
+        system: if std.os.macos() { "macOS" } else { "Linux" },
+        built_for: host.built_for.clone(),
+        macos: host.macos,
+        tags,
+        relocator: match host.relocator { decant.core.Relocator.TextAndBinary => "text and binary", decant.core.Relocator.TextOnly => "text only" },
+        sandbox: if probe.abi > 0 { "Landlock ABI ${probe.abi}" } else { decant.post.probe_reason(probe.errno) },
+        vars,
+    }
 }
 
 /// `5` or `6.0.33`, or `unknown`.
@@ -532,7 +579,7 @@ priv fn do_uses_installed(prefix: str, raw: Vec<str>, recursive: bool) -> u8 nee
     0
 }
 
-priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Osv, std.tasks.Tasks } {
+priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.post.Landlock, decant.post.Confined, decant.core.Registry, decant.core.Osv, std.tasks.Tasks } {
     let r = match resolve(p) { .Ok(r) => r, .Err(code) => { return code } }
     if !polls(r.cmd) { return provide { decant.core.NoInterrupt } { serve(r) } }
     watched(r)

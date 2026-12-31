@@ -1,0 +1,34 @@
+namespace decant.app
+
+// `decant prefix`, `cellar` and `cache` (docs/adr/0046): where things are, as Homebrew's `--prefix`, `--cellar` and `--cache` say. Nothing here reads the network.
+
+/// The directory downloads and formula records are kept in.
+pub fn cache_dir(prefix: str) -> str { "${prefix}/cache" }
+
+/// The schema of the ledger this decant reads and writes.
+pub fn schema_version() -> i64 { decant.db.SCHEMA_VERSION }
+
+/// `prefix` without names is the prefix; with names it is `opt/NAME` of each, wherever the formula is installed or not. With `installed_only`, only the ones that are installed
+/// (their `opt/NAME` exists) are printed, and the others are named in a note and fail the command.
+pub fn prefix_view(prefix: str, names: Vec<decant.core.ValidName>, installed_only: bool) -> Listed needs { std.sys.Fs } {
+    if names.len() == 0 { return Listed { lines: [prefix.clone()], notes: [], failed: false } }
+    let lines: Vec<str> = []
+    let missing: Vec<str> = []
+    for n in names {
+        let opt = "${prefix}/opt/${n.token()}"
+        let there = try { std.sys.Fs.exists(opt)? } catch { std.sys.IoError { .. } => false }
+        if installed_only && !there { missing.push(n.token()); continue }
+        lines.push(opt)
+    }
+    let notes: Vec<str> = []
+    if missing.len() > 0 { notes.push("the following formulae are not installed:\n${std.text.join(missing, "\n")}") }
+    Listed { lines, notes, failed: missing.len() > 0 }
+}
+
+/// `cellar` without names is the Cellar; with names, `Cellar/NAME` of each (no version directory).
+pub fn cellar_view(prefix: str, names: Vec<decant.core.ValidName>) -> Vec<str> {
+    if names.len() == 0 { return ["${prefix}/Cellar"] }
+    let out: Vec<str> = []
+    for n in names { out.push("${prefix}/Cellar/${n.token()}") }
+    out
+}
