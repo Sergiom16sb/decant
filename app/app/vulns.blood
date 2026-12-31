@@ -340,3 +340,17 @@ pub fn render_vulns_json(r: VulnReport) -> str {
     let complete = r.skipped.len() == 0 && r.stale.len() == 0
     "{\"findings\": [${std.text.join(fs, ", ")}], \"skipped_formulae\": ${json_list(r.skipped)}, \"checked\": ${r.checked}, \"complete\": ${complete}, \"outdated_without_sbom\": ${json_list(r.stale)}, \"unscanned_formulae\": {}}"
 }
+
+/// `upgrade --vulnerable` (docs/adr/0051): of the formulae that are outdated (the ones named, or all), those with an open advisory, and the scan that decided it. A formula the scan could not look at
+/// (`skipped`, `stale` in the report) is not a "no": the caller stops, as Homebrew does ("stop if any candidate cannot be reliably scanned").
+pub fn vulnerable_outdated(prefix: str, only: Vec<decant.core.ValidName>, opts: VulnsOpts, facts_of: |str| -> Option<str>) -> (Vec<decant.core.ValidName>, VulnReport) needs { decant.core.Registry, decant.core.Osv, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+    let late: Vec<decant.core.ValidName> = []
+    for o in outdated_kegs(prefix, only)? {
+        late.push(decant.core.ValidName.parse(o.name) catch { e => { fail UseError.Io { what: "a keg is named ${decant.core.printable(o.name)}" } } })
+    }
+    if late.len() == 0 { return ([], VulnReport { findings: [], checked: 0, skipped: [], stale: [], notes: [] }) }
+    let report = scan_vulns(prefix, late, opts, facts_of)?
+    let chosen: Vec<decant.core.ValidName> = []
+    for n in late { for f in report.findings { if f.name == n.token() && !contains_name(chosen, n) { chosen.push(n.clone()) } } }
+    (chosen, report)
+}

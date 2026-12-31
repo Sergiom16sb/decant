@@ -507,6 +507,7 @@ priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sy
 priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Osv, decant.core.Interrupt, std.tasks.Tasks } {
     let host = libc_host(r).with_post(r.post)
     if needs_index(r.cmd) { return serve_browse(r) }
+    match r.cmd { .Upgrade { vulnerable, .. } => { if vulnerable { return serve_vulnerable(r, host) } }, _ => {} }
     // closest to the network: a bottle is downloaded only when its attestation checks out (ADR-0036)
     if r.attest && downloads_bottles(r.cmd) { return provide { decant.app.RegistryAttested(r.github_token.clone()) } { serve_registry(r, host) } }
     serve_registry(r, host)
@@ -534,6 +535,38 @@ priv fn open_signed(r: Resolved) -> Result<decant.app.OpenedIndex, u8> needs { s
 priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let opened = match open_signed(r) { .Ok(o) => o, .Err(code) => { return code } }
     provide { decant.app.RegistrySigned(move opened.index), decant.post.PostLive } { dispatch(r.cmd, r.root, host, r.auto) }
+}
+
+/// `upgrade --vulnerable [--severity=S]` (ADR-0051): the formulae that are outdated and have an open advisory are chosen with the signed index and OSV.dev, and only they are upgraded. A candidate that cannot be scanned
+/// stops the command before anything is changed.
+priv fn serve_vulnerable(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.post.Confined, decant.core.Registry, decant.core.Osv, decant.core.Interrupt, std.tasks.Tasks } {
+    let opened = match open_signed(r) { .Ok(o) => o, .Err(code) => { return code } }
+    let asked: Vec<str> = []
+    let min: Option<decant.core.Severity> = .None
+    match r.cmd { .Upgrade { names, severity, .. } => { for n in names { asked.push(n.clone()) }; min = severity }, _ => {} }
+    let typed = match names_of(asked) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let only = match installed_names(r.root, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let opts = decant.app.VulnsOpts { min, with_deps: false, check_fixes: r.github_api, token: r.github_token.clone() }
+    let picked: Result<(Vec<decant.core.ValidName>, decant.app.VulnReport), decant.app.UseError> = provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS) } {
+        try { .Ok(decant.app.vulnerable_outdated(r.root, only, opts, |n| opened.index.formula_json(n))?) } catch { e => .Err(e) }
+    }
+    let got = match picked { .Ok(g) => g, .Err(e) => { return code_of(e) } }
+    for n in got.1.notes { err(n) }
+    if got.1.skipped.len() > 0 || got.1.stale.len() > 0 {
+        let cannot: Vec<str> = []
+        for s in got.1.skipped { cannot.push(s.clone()) }
+        for s in got.1.stale { cannot.push(s.clone()) }
+        err("not upgrading: ${std.text.join(cannot, ", ")} could not be scanned reliably (no source URL for OSV.dev, or an installed version the formula record does not describe); nothing was changed")
+        return 1
+    }
+    if got.0.len() == 0 { out("nothing to upgrade"); return 0 }
+    let chosen: Vec<str> = []
+    for n in got.0 { chosen.push(n.token()) }
+    out("vulnerable and outdated: ${std.text.join(chosen, ", ")}")
+    match r.cmd {
+        .Upgrade { post, dry_run, .. } => provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { do_upgrade(r.root, host, chosen, post, dry_run, r.auto) },
+        _ => 1,
+    }
 }
 
 /// `search` and `uses` read every formula, so they read the signed index (ADR-0033): `uses --installed` without `--include-*` needs the ledger only.
@@ -654,7 +687,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Install { names, dry_run, opts } => do_install(root, host, names, dry_run, opts, auto),
         .Uninstall { names, force, autoremove, ignore_dependencies, dry_run } => do_uninstall(root, host, names, decant.app.UninstallOpts { force, autoremove, ignore_dependencies, dry_run }),
         .Autoremove { dry_run } => do_autoremove(root, host, dry_run),
-        .Upgrade { names, post, dry_run } => do_upgrade(root, host, names, post, dry_run, auto),
+        .Upgrade { names, post, dry_run, .. } => do_upgrade(root, host, names, post, dry_run, auto),
         .Reinstall { names, post } => do_reinstall(root, host, names, post, auto),
         .Migrate { names, dry_run } => do_migrate(root, host, names, dry_run),
         .Postinstall { names } => do_postinstall(root, host, names),
