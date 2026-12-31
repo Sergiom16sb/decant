@@ -35,6 +35,8 @@ pub struct Formula {
     keg_only: bool,
     /// `keg_only` and the reason is `:versioned_formula`: Homebrew links such a formula when it is asked for and alone in its family (family.blood).
     versioned_keg_only: bool,
+    /// Why a keg-only formula is not linked, in Homebrew's words (`KegOnlyReason#to_s`): "" when it is not keg-only.
+    keg_only_why: str,
     /// The other names of the formula (`aliases` of the API: `python`, `python3` for `python@3.15`). Homebrew links `opt/<alias>` to the keg; a name
     /// that is not a plain name, or is the formula's own, is dropped (it is not an error: an alias is only a convenience).
     aliases: Vec<str>,
@@ -221,6 +223,20 @@ fn keg_only_reason(root: std.json.Value) -> str {
     s.as_str() ?? ""
 }
 
+/// `KegOnlyReason#to_s`: the explanation of the record, or the words for its reason; at most 512 bytes.
+fn keg_only_why(root: std.json.Value) -> str {
+    let r = match opt_field(root, "keg_only_reason") { .Some(v) => v, .None => { return "" } }
+    let said = if r.is_object() { match opt_field(r, "explanation") { .Some(v) => v.as_str() ?? "", .None => "" } } else { "" }
+    let reason = keg_only_reason(root)
+    let text = if said.len() > 0 { said }
+        else if reason == ":versioned_formula" { "this is an alternate version of another formula" }
+        else if reason == ":provided_by_macos" { "macOS already provides this software and installing another version in\nparallel can cause all kinds of trouble" }
+        else if reason == ":shadowed_by_macos" { "macOS provides similar software and installing this software in\nparallel can cause all kinds of trouble" }
+        else if reason.starts_with(":") { reason[1..reason.len()].clone() }
+        else { reason }
+    if text.len() > 512 { text[0..512].clone() } else { text }
+}
+
 /// Reasons that only hold on macOS: Homebrew ignores them on Linux, so the formula is linked there.
 /// The aliases of a record that can be a name under `opt/`: plain names (no tap, no slash), not the formula's own, once each, at most `MAX_ALIASES`.
 fn decode_aliases(root: std.json.Value, own: ValidName) -> Vec<str> { decode_names(root, "aliases", own) }
@@ -363,7 +379,7 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let aliases = decode_aliases(root, name)
     let oldnames = decode_names(root, "oldnames", name)
     let requirements = decode_requirements(root)
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, aliases, oldnames, requirements, pour_only_if: text_or_empty(root, "pour_bottle_only_if"), link_overwrite: decode_overwrite(root), post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
+    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, keg_only_why: if keg_only { keg_only_why(root) } else { "" }, aliases, oldnames, requirements, pour_only_if: text_or_empty(root, "pour_bottle_only_if"), link_overwrite: decode_overwrite(root), post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),

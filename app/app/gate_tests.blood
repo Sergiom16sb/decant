@@ -118,10 +118,10 @@ test "caveats: the caveats of a formula that was asked for are in the report onc
     let w = registry_of([with_caveats(published("app", "1.0", ["dep"], "APP")?, "Use $$HOMEBREW_PREFIX/opt/app/bin\\nand be happy"), with_caveats(published("dep", "1.0", [], "DEP")?, "dep caveat"), published("quiet", "1.0", [], "Q")?])
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let r = try_install(["app", "quiet"])?
-        assert match r { .Ok(rep) => rep.caveats == [("app", "Use /dt/opt/app/bin\nand be happy")], .Err(_) => false }
+        assert match r { .Ok(rep) => rep.post.caveats == [("app", "Use /dt/opt/app/bin\nand be happy")], .Err(_) => false }
         // installed again: nothing installed, nothing to say
         let again = try_install(["app"])?
-        assert match again { .Ok(rep) => rep.caveats.len() == 0, .Err(_) => false }
+        assert match again { .Ok(rep) => rep.post.caveats.len() == 0, .Err(_) => false }
     }
 }
 
@@ -129,9 +129,9 @@ test "caveats: a formula that came in as a dependency and is asked for later is 
     let w = registry_of([published("app", "1.0", ["dep"], "APP")?, with_caveats(published("dep", "1.0", [], "DEP")?, "dep caveat")])
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let first = try_install(["app"])?
-        assert match first { .Ok(rep) => rep.caveats.len() == 0, .Err(_) => false }
+        assert match first { .Ok(rep) => rep.post.caveats.len() == 0, .Err(_) => false }
         let later = try_install(["dep"])?
-        assert match later { .Ok(rep) => rep.caveats.len() == 0 && rep.already == ["dep"], .Err(_) => false }
+        assert match later { .Ok(rep) => rep.post.caveats.len() == 0 && rep.already == ["dep"], .Err(_) => false }
     }
 }
 

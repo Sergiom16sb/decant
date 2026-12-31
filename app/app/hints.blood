@@ -1,0 +1,52 @@
+namespace decant.app
+
+// The hints that go with a formula's caveats (docs/adr/0043): what the keg holds, read from disk, and the text of `decant.core.hints` for it.
+
+/// The names in `dir`, or none when it is not a directory or cannot be read.
+fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    try { for e in std.sys.Fs.list(dir)? { out.push(e.name.clone()) } } catch { std.sys.IoError { .. } => { return [] } }
+    out
+}
+
+fn has_dir(dir: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(dir)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn any_of(dir: str, want_underscore: bool) -> bool needs { std.sys.Fs } {
+    for n in names_in(dir) { if n.starts_with("_") == want_underscore { return true } }
+    false
+}
+
+/// Which directories the keg at `keg` has: what `Caveats` looks at.
+pub fn keg_dirs(keg: str, name: str) -> decant.core.KegDirs needs { std.sys.Fs } {
+    let elisp = false
+    for n in names_in("${keg}/share/emacs/site-lisp/${name}") { if n.ends_with(".el") || n.ends_with(".elc") { elisp = true } }
+    decant.core.KegDirs {
+        bin: has_dir("${keg}/bin"), sbin: has_dir("${keg}/sbin"), lib: has_dir("${keg}/lib"), include: has_dir("${keg}/include"),
+        lib_pkgconfig: has_dir("${keg}/lib/pkgconfig"), share_pkgconfig: has_dir("${keg}/share/pkgconfig"), lib_cmake: has_dir("${keg}/lib/cmake"), share_cmake: has_dir("${keg}/share/cmake"),
+        bash: names_in("${keg}/etc/bash_completion.d").len() > 0, fish: names_in("${keg}/share/fish/vendor_completions.d").len() > 0, pwsh: names_in("${keg}/share/pwsh/completions").len() > 0,
+        fish_functions: names_in("${keg}/share/fish/vendor_functions.d").len() > 0,
+        zsh: any_of("${keg}/share/zsh/site-functions", true), zsh_functions: any_of("${keg}/share/zsh/site-functions", false), elisp,
+    }
+}
+
+/// What to tell about `f` after it was installed or upgraded on request: the caveats of the formula, the keg-only explanation when it is keg-only and not linked, and the completion and
+/// Emacs Lisp lines. `dirs` is what its keg holds (none when it is not installed); `linked` is whether it is linked into the prefix.
+pub fn caveat_text(prefix: str, host: decant.core.Host, f: decant.core.Formula, dirs: decant.core.KegDirs, linked: bool) -> (str, Vec<str>) {
+    let name = f.name.token()
+    let opt = "${prefix}/opt/${name}"
+    let parts: Vec<str> = []
+    let own = f.caveats_for(prefix)
+    if own.len() > 0 { parts.push("${own}\n") }
+    if f.keg_only && !linked { parts.push(decant.core.keg_only_text(name, decant.core.printable(f.keg_only_why), prefix, dirs, host.env)) }
+    let root = if f.keg_only { opt } else { prefix.clone() }
+    (std.text.join(parts, "\n").trim_end(), decant.core.completions_and_elisp(name, prefix, root, f.keg_only, dirs, host.env))
+}
+
+/// Put what `caveat_text` says about `f` (whose keg is in the Cellar) into `lines`, the hints once each.
+pub fn add_caveats(prefix: str, host: decant.core.Host, f: decant.core.Formula, linked: bool, mut lines: PostLines) needs { std.sys.Fs } {
+    let said = caveat_text(prefix, host, f, keg_dirs(decant.store.keg_dir(prefix, f.name, f.version), f.name.token()), linked)
+    if said.0.len() > 0 { lines.caveats.push((f.name.token(), said.0.clone())) }
+    for h in said.1 { if !lines.hints.contains(h.clone()) { lines.hints.push(h.clone()) } }
+}

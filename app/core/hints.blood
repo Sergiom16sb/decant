@@ -1,0 +1,204 @@
+namespace decant.core
+
+// What Homebrew adds to a formula's caveats besides the formula's own text (`caveats.rb`, docs/adr/0043): why a keg-only formula is not linked and what to set to use it anyway,
+// and where the shell completions and Emacs Lisp files went. Pure: what the machine looks like is given in `Surroundings` and `KegDirs`.
+
+/// The user's shell and the tools the hints depend on, read once by the CLI.
+@derive(Eq, Show)
+pub struct Surroundings {
+    home: str,
+    /// `bash`, `zsh`, `fish`, `pwsh`, `ksh`, `mksh`, `sh`, `rc`, `csh`, `tcsh`, from `$SHELL` as Homebrew reads it (`zsh-5.2` is `zsh`); "" when it is none of those.
+    shell: str,
+    /// Which of `bash`, `zsh`, `fish`, `pwsh` are on the PATH.
+    shells: Vec<str>,
+    has_pkgconf: bool,
+    has_cmake: bool,
+    /// `~/.bash_profile`, the PowerShell profile and `~/.rcrc` exist (they take the place of the default profile of their shell).
+    bash_profile: bool,
+    pwsh_profile: bool,
+    rc_profile: bool,
+}
+
+pub fn Surroundings.none() -> Surroundings {
+    Surroundings { home: "", shell: "", shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false }
+}
+
+/// The shell of a path such as `$SHELL`: the file name without a `-version` suffix, if decant knows it.
+pub fn shell_of(path: str) -> str {
+    let at: u64 = 0
+    let has = false
+    for i in 0..path.len() { if path.byte(i) == 47u8 { at = i + 1; has = true } }
+    let base = if has { path[at..path.len()].clone() } else { path.clone() }
+    let cut = match std.text.find_sub_in(base, 0, base.len(), "-") { .Some(i) => base[0..i].clone(), .None => base.clone() }
+    let known: Vec<str> = ["bash", "csh", "fish", "ksh", "mksh", "pwsh", "rc", "sh", "tcsh", "zsh"]
+    if known.contains(cut) { cut } else { "" }
+}
+
+/// Which directories of a keg exist, the only facts of it the hints use.
+@derive(Eq, Show, Copy)
+pub struct KegDirs {
+    bin: bool,
+    sbin: bool,
+    lib: bool,
+    include: bool,
+    lib_pkgconfig: bool,
+    share_pkgconfig: bool,
+    lib_cmake: bool,
+    share_cmake: bool,
+    /// `etc/bash_completion.d`, `share/fish/vendor_completions.d`, `share/pwsh/completions` are not empty.
+    bash: bool,
+    fish: bool,
+    pwsh: bool,
+    /// `share/fish/vendor_functions.d` is not empty.
+    fish_functions: bool,
+    /// `share/zsh/site-functions` holds a file that starts with `_` (a completion), and one that does not (a function).
+    zsh: bool,
+    zsh_functions: bool,
+    /// `share/emacs/site-lisp/NAME` holds a `.el` or `.elc` file.
+    elisp: bool,
+}
+
+pub fn KegDirs.none() -> KegDirs {
+    KegDirs { bin: false, sbin: false, lib: false, include: false, lib_pkgconfig: false, share_pkgconfig: false, lib_cmake: false, share_cmake: false, bash: false, fish: false, pwsh: false, fish_functions: false, zsh: false, zsh_functions: false, elisp: false }
+}
+
+/// Ruby's `Shellwords.escape` with `~` left alone (`Utils::Shell.sh_quote`): every byte that is not `A-Za-z0-9_-.,:+/@~` or a newline gets a backslash (a multibyte character, one for the whole), a newline is quoted, "" is `''`.
+pub fn sh_quote(s: str) -> str {
+    if s.len() == 0 { return "''" }
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let safe = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8 || b == 46u8 || b == 44u8 || b == 58u8 || b == 43u8 || b == 47u8 || b == 64u8 || b == 126u8
+        if b == 10u8 { out.push(39u8); out.push(10u8); out.push(39u8) }
+        else if safe || (b >= 128u8 && b < 192u8) { out.push(b) }
+        else { out.push(92u8); out.push(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// PowerShell and rc: single quotes, a quote inside is doubled.
+pub fn pwsh_quote(s: str) -> str { "'${s.replace("'", "''")}'" }
+
+/// csh: as `sh_quote`, a newline needs a backslash in front of it.
+pub fn csh_quote(s: str) -> str { sh_quote(s).replace("'\n'", "'\\\n'") }
+
+/// `Utils::Shell.export_value`: the command that sets `key` in `shell`. A shell Homebrew does not know gets the POSIX form (Homebrew prints an empty line).
+pub fn export_value(key: str, value: str, shell: str) -> str {
+    match shell {
+        "fish" => "set -gx ${key} ${sh_quote(value)}",
+        "pwsh" => "$$env:${key} = ${pwsh_quote(value)}",
+        "rc" => "${key}=(${pwsh_quote(value)})",
+        "csh" => "setenv ${key} ${csh_quote(value)};",
+        "tcsh" => "setenv ${key} ${csh_quote(value)};",
+        _ => "export ${key}=${sh_quote(value)}",
+    }
+}
+
+/// The profile file of the user's shell (`Utils::Shell.profile`).
+fn profile_of(s: Surroundings) -> str {
+    let pwsh = "~/.config/powershell/Microsoft.PowerShell_profile.ps1"
+    match s.shell {
+        "bash" => if s.bash_profile { "${s.home}/.bash_profile" } else { "~/.profile" },
+        "pwsh" => if s.pwsh_profile { "${s.home}/.config/powershell/Microsoft.PowerShell_profile.ps1" } else { pwsh },
+        "rc" => if s.rc_profile { "${s.home}/.rcrc" } else { "~/.rcrc" },
+        "csh" => "~/.cshrc",
+        "fish" => "~/.config/fish/config.fish",
+        "ksh" => "~/.kshrc",
+        "mksh" => "~/.kshrc",
+        "tcsh" => "~/.tcshrc",
+        "zsh" => "~/.zshrc",
+        _ => "~/.profile",
+    }
+}
+
+fn redirect_target(s: Surroundings) -> str {
+    let target = profile_of(s)
+    match s.shell {
+        "rc" => if target.starts_with("~/") { target } else { pwsh_quote(target) },
+        "pwsh" => if target.starts_with("~/") { target } else { pwsh_quote(target) },
+        "csh" => csh_quote(target),
+        "tcsh" => csh_quote(target),
+        _ => sh_quote(target),
+    }
+}
+
+/// `Utils::Shell.prepend_path_in_profile`: the command that puts `path` first in the PATH of the user's shell from now on.
+pub fn prepend_path_in_profile(path: str, s: Surroundings) -> str {
+    let to = redirect_target(s)
+    match s.shell {
+        "fish" => "fish_add_path ${sh_quote(path)}",
+        "pwsh" => "${pwsh_quote("$$env:PATH = ${pwsh_quote(path)} + \":$$env:PATH\"")} >> ${to}",
+        "rc" => "echo ${pwsh_quote("path=(${pwsh_quote(path)} $$path)")} >> ${to}",
+        "csh" => "printf '%s\\n' ${csh_quote("setenv PATH ${csh_quote(path)}:$$PATH")} >> ${to}",
+        "tcsh" => "printf '%s\\n' ${csh_quote("setenv PATH ${csh_quote(path)}:$$PATH")} >> ${to}",
+        _ => "printf '%s\\n' ${sh_quote("export PATH=${sh_quote(path)}:$$PATH")} >> ${to}",
+    }
+}
+
+/// The lines that put the `bin` and `sbin` of the keg first in the PATH.
+fn path_hint(name: str, opt: str, d: KegDirs, s: Surroundings) -> str {
+    if !d.bin && !d.sbin { return "" }
+    let out = "\nIf you need to have ${name} first in your PATH, run:\n"
+    let bin = if d.bin { "  ${prepend_path_in_profile("${opt}/bin", s)}\n" } else { "" }
+    let sbin = if d.sbin { "  ${prepend_path_in_profile("${opt}/sbin", s)}\n" } else { "" }
+    "${out}${bin}${sbin}"
+}
+
+/// The lines for the compiler, pkgconf and cmake to find the keg: only for a keg that has libraries or headers, and for pkgconf and cmake only when they are installed.
+fn build_hint(name: str, opt: str, d: KegDirs, s: Surroundings) -> str {
+    if !d.lib && !d.include { return "" }
+    let out: Vec<str> = ["\nFor compilers to find ${name} you may need to set:\n"]
+    if d.lib { out.push("  ${export_value("LDFLAGS", "-L${opt}/lib", s.shell)}\n") }
+    if d.include { out.push("  ${export_value("CPPFLAGS", "-I${opt}/include", s.shell)}\n") }
+    if s.has_pkgconf && (d.lib_pkgconfig || d.share_pkgconfig) {
+        out.push("\nFor pkgconf to find ${name} you may need to set:\n")
+        if d.lib_pkgconfig { out.push("  ${export_value("PKG_CONFIG_PATH", "${opt}/lib/pkgconfig", s.shell)}\n") }
+        if d.share_pkgconfig { out.push("  ${export_value("PKG_CONFIG_PATH", "${opt}/share/pkgconfig", s.shell)}\n") }
+    }
+    if s.has_cmake && (d.lib_cmake || d.share_cmake) {
+        out.push("\nFor cmake to find ${name} you may need to set:\n  ${export_value("CMAKE_PREFIX_PATH", opt, s.shell)}\n")
+    }
+    std.text.join(out, "")
+}
+
+/// `Caveats#keg_only_text`, for a keg-only formula that is not linked: why, and what to set to use it. The keg is used through `<prefix>/opt/<name>`.
+pub fn keg_only_text(name: str, why: str, prefix: str, d: KegDirs, s: Surroundings) -> str {
+    let opt = "${prefix}/opt/${name}"
+    "${name} is keg-only, which means it was not symlinked into ${prefix},\nbecause ${why.trim_end()}.\n${path_hint(name, opt, d, s)}${build_hint(name, opt, d, s)}"
+}
+
+/// `Caveats#function_completion_caveats` for one shell: where its completions and functions went, or "" when there are none or the shell is not on the PATH.
+fn completion_for(shell: str, root: str, d: KegDirs, s: Surroundings) -> str {
+    if !s.shells.contains(shell) { return "" }
+    let comp = match shell { "bash" => d.bash, "fish" => d.fish, "zsh" => d.zsh, "pwsh" => d.pwsh, _ => false }
+    let funcs = match shell { "fish" => d.fish_functions, "zsh" => d.zsh_functions, _ => false }
+    if !comp && !funcs { return "" }
+    let kinds: Vec<str> = []
+    if comp { kinds.push("completions") }
+    if funcs { kinds.push("functions") }
+    let what = std.text.join(kinds, " and ")
+    match shell {
+        "bash" => "Bash completion has been installed to:\n  ${root}/etc/bash_completion.d",
+        "fish" => {
+            let t = "fish ${what} have been installed to:"
+            let t1 = if comp { "${t}\n  ${root}/share/fish/vendor_completions.d" } else { t }
+            if funcs { "${t1}\n  ${root}/share/fish/vendor_functions.d" } else { t1 }
+        },
+        "zsh" => "zsh ${what} have been installed to:\n  ${root}/share/zsh/site-functions",
+        _ => "PowerShell completion has been installed to:\n  ${root}/share/pwsh/completions",
+    }
+}
+
+/// `Caveats#completions_and_elisp`: the lines that say where completions and Emacs Lisp files went, for the user's shell (all four when it is not one of them). `root` is
+/// `<prefix>/opt/<name>` for a keg-only formula and the prefix otherwise; Emacs Lisp is not mentioned for a keg-only formula.
+pub fn completions_and_elisp(name: str, prefix: str, root: str, keg_only: bool, d: KegDirs, s: Surroundings) -> Vec<str> {
+    let valid: Vec<str> = ["bash", "zsh", "fish", "pwsh"]
+    let shells: Vec<str> = if valid.contains(s.shell.clone()) { [s.shell.clone()] } else { valid.clone() }
+    let out: Vec<str> = []
+    for sh in shells {
+        let t = completion_for(sh, root, d, s)
+        if t.len() > 0 { out.push(t) }
+    }
+    if !keg_only && d.elisp { out.push("Emacs Lisp files have been installed to:\n  ${prefix}/share/emacs/site-lisp/${name}") }
+    out
+}

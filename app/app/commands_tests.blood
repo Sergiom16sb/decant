@@ -13,7 +13,7 @@ fn try_install_with(names: Vec<str>, post: bool) -> Result<InstallReport, UseErr
     try { .Ok(install_formulae(PREFIX, h, r, post)?) } catch { e => .Err(e) }
 }
 
-fn no_report() -> InstallReport { InstallReport { installed: [], already: [], post: PostLines.empty(), keg_only: [], caveats: [], phases: Phases.zero() } }
+fn no_report() -> InstallReport { InstallReport { installed: [], already: [], post: PostLines.empty(), keg_only: [], phases: Phases.zero() } }
 
 fn report_of(r: Result<InstallReport, UseError>) -> InstallReport { match r { .Ok(x) => x.clone(), .Err(_) => no_report() } }
 
