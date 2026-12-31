@@ -1,0 +1,92 @@
+namespace decant.app
+
+// docs/adr/0036: `RegistryAttested` against a registry in memory that serves GitHub's answer for the bottle (a real one, in `decant.sig.ONIG_BUNDLE`) and a blob, on a disk that is `MemFs`.
+
+priv struct AttState { log: Vec<str> }
+
+/// A registry below the attested one: it answers the attestation question with `status` (200 for `reply`) and writes a blob for `download`; it logs what it was asked.
+pub layer AttestInner(move reply: str, move status: u16): decant.core.Registry, RegProbe needs { std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<AttState>> = std.sync.Shared.new_mutex<AttState>(AttState { log: [] })
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } { fail decant.core.NetError.Status { code: 404u16 } }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } { fail decant.core.NetError.Status { code: 404u16 } }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
+        std.sync.Shared.with_mutex<AttState, ()>(state, |mut st: AttState| -> () { st.log.push("blob") })
+        try { std.sys.Fs.write(dest, std.bytes.of_str("bottle"))? } catch { e => { fail decant.core.NetError.Io { what: e.path.clone() } } }
+        6u64
+    }
+    fn attestation(digest: str, token: str) -> str fails { decant.core.NetError } {
+        let line = "attestation ${digest} ${token}"
+        std.sync.Shared.with_mutex<AttState, ()>(state, |mut st: AttState| -> () { st.log.push(line.clone()) })
+        if status != 200u16 { fail decant.core.NetError.Status { code: status } }
+        reply.clone()
+    }
+    fn asked() -> Vec<str> {
+        std.sync.Shared.with_mutex<AttState, Vec<str>>(state, |mut st: AttState| -> Vec<str> { st.log.clone() })
+    }
+}
+
+fn answer(bundle: str) -> str { "{\"attestations\":[{\"bundle\":${bundle},\"repository_id\":52855516}]}" }
+
+fn onig() -> (decant.core.Formula, decant.core.BottleFile) fails { decant.core.FormulaError, decant.core.TagError, decant.core.DigestError } {
+    let f = decant.core.Formula.from_json(formula_text("oniguruma", "6.9.10", [], decant.sig.ONIG_DIGEST, ":any"))?
+    let file = decant.core.BottleFile { tag: decant.core.BottleTag.parse("all")?, sha256: decant.core.Digest64.parse(decant.sig.ONIG_DIGEST)?, cellar: decant.core.Cellar.Any }
+    (f, file)
+}
+
+/// What `RegistryAttested(token)` does when asked for the bottle `ONIG_DIGEST` over a registry that answers `status` with `reply`: how it ended, and what the registry below was asked.
+fn fetch_try(reply: str, status: u16, token: str) -> (str, Vec<str>, bool) needs { std.sys.Fs } fails { decant.core.FormulaError, decant.core.TagError, decant.core.DigestError } {
+    let pair = onig()?
+    std.sys.Fs.make_dir_all("/tmp") catch { std.sys.IoError { .. } => { assert false } }
+    provide { AttestInner(reply.clone(), status) } {
+        let ended = provide { RegistryAttested(token.clone()) } {
+            try { decant.core.Registry.download(pair.0, pair.1, "/tmp/att-blob")?; "downloaded" } catch { decant.core.NetError.Unattested { why } => why.clone(), e => "other: ${std.text.show(e)}" }
+        }
+        let landed = std.sys.Fs.exists("/tmp/att-blob") catch { std.sys.IoError { .. } => false }
+        (ended, RegProbe.asked(), landed)
+    }
+}
+
+fn fetch_with(reply: str, status: u16, token: str) -> (str, Vec<str>, bool) needs { std.sys.Fs } {
+    try { fetch_try(reply, status, token)? } catch { e => { let _ = dbg("the formula and the bottle of the test did not build"); ("the formula and the bottle of the test did not build", [], false) } }
+}
+
+test "a bottle whose attestation verifies is downloaded, after the registry was asked for the attestation of its digest" {
+    provide { std.sys.MemFs } {
+        let got = fetch_with(answer(decant.sig.ONIG_BUNDLE), 200u16, "tok")
+        assert got.0 == "downloaded" && got.2
+        assert got.1 == ["attestation ${decant.sig.ONIG_DIGEST} tok", "blob"]
+    }
+}
+
+test "a bottle whose attestation does not verify is not downloaded, and the refusal names the check" {
+    provide { std.sys.MemFs } {
+        let tampered = std.text.replace(decant.sig.ONIG_BUNDLE, "\"sig\":\"MEYCIQDY", "\"sig\":\"MEYCIQDZ")
+        let got = fetch_with(answer(tampered), 200u16, "")
+        assert got.0 == "invalid DSSE signature" && !got.2
+        assert got.1 == ["attestation ${decant.sig.ONIG_DIGEST} "]
+    }
+}
+
+test "no attestation, an answer that is not one, and a refusal of GitHub's API are refusals too, not downloads" {
+    provide { std.sys.MemFs } {
+        assert fetch_with("{\"attestations\":[]}", 200u16, "").0 == "no attestation was found"
+        assert fetch_with("{}", 200u16, "").0 == "the answer has no attestations"
+        assert fetch_with("nope", 200u16, "").0 == "the attestations are not JSON"
+        assert fetch_with("", 404u16, "").0 == "no attestation was found for this bottle"
+        assert fetch_with("", 401u16, "x").0 == "GitHub's API did not accept the credential in DECANT_GITHUB_TOKEN"
+        assert fetch_with("", 403u16, "").0 == RATE_LIMIT_HINT
+        assert fetch_with("", 429u16, "").0 == RATE_LIMIT_HINT
+        let down = fetch_with("", 502u16, "")
+        assert down.0 == "other: NetError.Status { code: 502 }" && !down.2
+    }
+}
+
+test "of several attestations one that verifies is enough, and the reason given is the first one's" {
+    provide { std.sys.MemFs } {
+        let broken = "{\"mediaType\":\"x\"}"
+        let two = "{\"attestations\":[{\"bundle\":${broken}},{\"bundle\":${decant.sig.ONIG_BUNDLE}}]}"
+        assert fetch_with(two, 200u16, "").0 == "downloaded"
+        let none = "{\"attestations\":[{\"bundle\":${broken}},{\"bundle\":{\"mediaType\":\"y\"}}]}"
+        assert fetch_with(none, 200u16, "").0 == "an unsupported bundle form"
+    }
+}

@@ -15,6 +15,8 @@ pub const MAX_INDEX_BYTES: u64 = 67_108_864
 pub const MAX_TOKEN_BYTES: u64 = 65_536
 /// A bottle larger than this is refused while it downloads.
 pub const MAX_BOTTLE_BYTES: u64 = 4_294_967_296
+/// The attestations of a bottle are a few KB each; this is a cap, not an expectation.
+pub const MAX_ATTEST_BYTES: u64 = 4_194_304
 pub const MAX_REDIRECTS: u64 = 10
 
 @derive(Eq, Show)
@@ -27,6 +29,8 @@ pub enum NetError {
     TooManyRedirects,
     BadToken,
     Io { what: str },
+    /// The bottle has no build provenance that checks out (docs/adr/0036); `why` names the check that failed.
+    Unattested { why: str },
 }
 
 /// What the index endpoint answered: nothing new for the `ETag` the caller holds, or the bytes (decoded, never gzip) with their `ETag`
@@ -47,4 +51,7 @@ pub shareable service Registry {
     /// size. The bytes are NOT verified here: the caller hashes the file (`decant.store.verify_blob`).
     /// On failure nothing is left at `dest`.
     fn download(f: Formula, file: BottleFile, dest: str) -> u64 fails { NetError };
+    /// GitHub's attestations of `homebrew-core` for the bottle whose SHA-256 is `digest` (`GET /repos/Homebrew/homebrew-core/attestations/sha256:<digest>`): the answer's text, which is
+    /// not checked here (`decant.sig.verify_reply`). `token` is a credential for api.github.com, or empty.
+    fn attestation(digest: str, token: str) -> str fails { NetError };
 }

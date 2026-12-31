@@ -1,0 +1,491 @@
+namespace decant.sig
+
+// A Sigstore bundle of a Homebrew bottle's build provenance, checked the way Homebrew's own verifier does (`Library/Homebrew/attestation/verifier.rb`, docs/adr/0036): the log's
+// promise and inclusion proof and checkpoint, the Fulcio certificate chain and its signed certificate timestamp, the identity of the workflow that signed, the DSSE signature, the
+// log entry and the in-toto statement, which has to name the bottle's digest. Pure: bytes in, a verdict out; the bundle comes from the network and is untrusted until the end.
+// Everything it leans on in Blood 0.0.28 is unaudited (`tls.ecdsa_verify`, `tls.DerReader`, `std.crypto`; docs/SECURITY.md S20).
+
+const BUNDLE_V03: str = "application/vnd.dev.sigstore.bundle.v0.3+json"
+const BUNDLE_V02: str = "application/vnd.dev.sigstore.bundle+json;version=0.2"
+const PAYLOAD_TYPE: str = "application/vnd.in-toto+json"
+const STATEMENT_TYPE: str = "https://in-toto.io/Statement/v1"
+const PREDICATE_TYPE: str = "https://slsa.dev/provenance/v1"
+const GITHUB_ISSUER: str = "https://token.actions.githubusercontent.com"
+const JSON_SAFE_MAX: i64 = 9_007_199_254_740_991
+
+/// Who may have built a bottle: the repository (and the ids GitHub gives it and its owner), the workflows that publish bottles, and the branches they run on, each with the time
+/// after which a signature from it is no longer accepted (`-1` for none).
+pub struct Policy { repository: str, repository_id: str, owner_id: str, workflows: Vec<str>, refs: Vec<(str, i64)> }
+
+/// Homebrew's own policy for `homebrew-core` bottles (`POLICIES` of `verifier.rb`).
+pub fn core_policy() -> Policy {
+    Policy { repository: "Homebrew/homebrew-core", repository_id: "52855516", owner_id: "1503512",
+             workflows: ["publish-commit-bottles.yml", "dispatch-build-bottle.yml", "dispatch-rebottle.yml"],
+             refs: [("refs/heads/main", -1), ("refs/heads/master", 1794268800)] }
+}
+
+/// What a bundle that verified says: when the log took it in and the statement it carries.
+@derive(Eq, Show)
+pub struct Attested { integrated_time: i64, statement: str }
+
+struct LogEntry { log_index: i64, log_id: Vec<u8>, integrated_time: i64, promise: Vec<u8>, proof_index: i64, tree_size: i64, root_hash_b64: str, hashes: Vec<Vec<u8>>, checkpoint: str, body: Vec<u8> }
+
+struct Bundle { entry: LogEntry, cert_der: Vec<u8>, payload: Vec<u8>, signature: Vec<u8> }
+
+fn b64(text: str) -> Result<Vec<u8>, str> {
+    .Ok(std.enc.base64_decode_vec_with(text, std.enc.Base64.Standard, std.enc.Base64Mode.Strict) catch { std.Malformed { .. } => { return .Err("a base64 field that does not decode") } })
+}
+
+fn b64_encode(bytes: [u8]) -> str { std.enc.base64_str(bytes, std.enc.Base64.Standard) }
+
+/// Where `needle` first occurs in `s`.
+fn find_in(s: str, needle: str) -> Option<u64> { std.text.find_sub_in(s, 0, s.len(), needle) }
+
+/// The list index a path segment names, when it is a number.
+fn segment_index(seg: str) -> Option<u64> {
+    if seg.len() == 0 || seg.byte(0) < 48u8 || seg.byte(0) > 57u8 { return Option.None }
+    try { Option.Some(std.num.parse_u64(seg)?) } catch { std.Malformed { .. } => Option.None, std.Overflow { .. } => Option.None }
+}
+
+/// The string at `path` (a segment that is a number indexes a list) below `v`.
+fn at_text(v: std.json.Value, path: Vec<str>, at: u64) -> Option<str> {
+    if at == path.len() { return v.as_str() }
+    let seg = path[at].clone()
+    match segment_index(seg) {
+        .Some(n) => { return match v.at_view(n) { .Some(x) => at_text(x, path, at + 1), .None => Option.None } },
+        .None => {},
+    }
+    match v.get_view(seg) { .Some(x) => at_text(x, path, at + 1), .None => Option.None }
+}
+
+/// How many items the list at `path` has.
+fn at_len(v: std.json.Value, path: Vec<str>, at: u64) -> Option<u64> {
+    if at == path.len() { return if v.is_array() { Option.Some(v.len()) } else { Option.None } }
+    let seg = path[at].clone()
+    match segment_index(seg) {
+        .Some(n) => { return match v.at_view(n) { .Some(x) => at_len(x, path, at + 1), .None => Option.None } },
+        .None => {},
+    }
+    match v.get_view(seg) { .Some(x) => at_len(x, path, at + 1), .None => Option.None }
+}
+
+fn need(v: std.json.Value, dotted: str) -> Result<str, str> {
+    match at_text(v, std.text.split(dotted, "."), 0) { .Some(s) => .Ok(s), .None => .Err("the bundle has no ${dotted}") }
+}
+
+/// A log integer: digits, no leading zero, at most 2^53 - 1.
+fn log_integer(text: str) -> Result<i64, str> {
+    if segment_index(text).is_none() || (text.len() > 1 && text.byte(0) == 48u8) { return .Err("invalid log integer") }
+    let n = std.num.parse_i64(text) catch { std.Malformed { .. } => { return .Err("invalid log integer") }, std.Overflow { .. } => { return .Err("log integer out of range") } }
+    if n > JSON_SAFE_MAX { return .Err("log integer out of range") }
+    .Ok(n)
+}
+
+fn parse_hashes(v: std.json.Value, base: str) -> Result<Vec<Vec<u8>>, str> {
+    let n = match at_len(v, std.text.split("${base}.hashes", "."), 0) { .Some(n) => n, .None => { return .Err("hashes is not a list") } }
+    let out: Vec<Vec<u8>> = []
+    for i in 0..n { out.push(b64(need(v, "${base}.hashes.${i}")?)?) }
+    .Ok(out)
+}
+
+fn parse_entry(v: std.json.Value) -> Result<LogEntry, str> {
+    let e = "verificationMaterial.tlogEntries.0"
+    if at_len(v, std.text.split("verificationMaterial.tlogEntries", "."), 0) != Option.Some(1u64) { return .Err("the bundle must have exactly one log entry") }
+    if need(v, "${e}.kindVersion.kind")? != "dsse" || need(v, "${e}.kindVersion.version")? != "0.0.1" { return .Err("the log entry is not a dsse 0.0.1 entry") }
+    .Ok(LogEntry {
+        log_index: log_integer(need(v, "${e}.logIndex")?)?, log_id: b64(need(v, "${e}.logId.keyId")?)?, integrated_time: log_integer(need(v, "${e}.integratedTime")?)?,
+        promise: b64(need(v, "${e}.inclusionPromise.signedEntryTimestamp")?)?, proof_index: log_integer(need(v, "${e}.inclusionProof.logIndex")?)?,
+        tree_size: log_integer(need(v, "${e}.inclusionProof.treeSize")?)?, root_hash_b64: need(v, "${e}.inclusionProof.rootHash")?,
+        hashes: parse_hashes(v, "${e}.inclusionProof")?, checkpoint: need(v, "${e}.inclusionProof.checkpoint.envelope")?, body: b64(need(v, "${e}.canonicalizedBody")?)?,
+    })
+}
+
+fn bundle_of(v: std.json.Value) -> Result<Bundle, str> {
+    let media = need(v, "mediaType")?
+    if media != BUNDLE_V03 && media != BUNDLE_V02 { return .Err("an unsupported bundle form") }
+    if need(v, "dsseEnvelope.payloadType")? != PAYLOAD_TYPE { return .Err("the payload is not an in-toto statement") }
+    if at_len(v, std.text.split("dsseEnvelope.signatures", "."), 0) != Option.Some(1u64) { return .Err("the envelope must have exactly one signature") }
+    let cert = match at_text(v, std.text.split("verificationMaterial.certificate.rawBytes", "."), 0) {
+        .Some(c) => c,
+        .None => need(v, "verificationMaterial.x509CertificateChain.certificates.0.rawBytes")?,
+    }
+    .Ok(Bundle { entry: parse_entry(v)?, cert_der: b64(cert)?, payload: b64(need(v, "dsseEnvelope.payload")?)?, signature: b64(need(v, "dsseEnvelope.signatures.0.sig")?)? })
+}
+
+// ---- the log ---------------------------------------------------------------------------------------------------------------------------------
+
+/// The key of the log that signed, when it was trusted at `time`.
+fn log_key(keys: Vec<RootKey>, log_id: Vec<u8>, time: i64) -> Result<EcKey, str> {
+    for k in keys {
+        let id = match b64(k.id) { .Ok(i) => i, .Err(_) => { continue } }
+        if id != log_id || time < k.from || (k.to >= 0 && time > k.to) { continue }
+        return key_of_spki(b64(k.spki)?)
+    }
+    .Err("no trusted log key at signing time")
+}
+
+fn hex_of(bytes: Vec<u8>) -> str { std.enc.hex_str(bytes.view_of()) }
+
+/// The promise the log made: `{"body":<base64>,"integratedTime":N,"logID":<hex>,"logIndex":N}` signed with the log's key.
+fn verify_promise(e: LogEntry, key: EcKey) -> Result<(), str> {
+    if e.integrated_time <= 0 || e.log_index < 0 { return .Err("invalid log time or index") }
+    let promise = "{\"body\":\"${b64_encode(e.body.view_of())}\",\"integratedTime\":${e.integrated_time},\"logID\":\"${hex_of(e.log_id)}\",\"logIndex\":${e.log_index}}"
+    if !verify_sha256(key, std.bytes.of_str(promise).view_of(), e.promise.view_of()) { return .Err("invalid inclusion promise") }
+    .Ok(())
+}
+
+fn node_hash(prefix: u8, a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let data: Vec<u8> = [prefix]
+    for x in a { data.push(x) }
+    for x in b { data.push(x) }
+    std.crypto.sha256(data.view_of()).to_vec()
+}
+
+/// RFC 6962 inclusion of the entry's body in the tree whose root the proof states (Homebrew's `verify_inclusion`).
+fn verify_inclusion(e: LogEntry) -> Result<(), str> {
+    let index = e.proof_index
+    let last = e.tree_size - 1
+    if index < 0 || index > last { return .Err("invalid inclusion proof index") }
+    let root = node_hash(0u8, e.body, [])
+    for sibling in e.hashes.clone() {
+        if last <= 0 || sibling.len() != 32 { return .Err("invalid inclusion proof length") }
+        if index % 2 == 1 || index == last {
+            root = node_hash(1u8, sibling, root)
+            while index > 0 && index % 2 == 0 { index = index / 2; last = last / 2 }
+        } else {
+            root = node_hash(1u8, root, sibling)
+        }
+        index = index / 2
+        last = last / 2
+    }
+    if last != 0 || root != b64(e.root_hash_b64)? { return .Err("invalid inclusion proof root") }
+    .Ok(())
+}
+
+/// The signed note (`origin\nsize\nroot\n\n— name signature\n`) that vouches for the tree head: it must say what the proof says and carry a signature of the log's key.
+fn verify_checkpoint(e: LogEntry, key: EcKey) -> Result<(), str> {
+    let split = match find_in(e.checkpoint, "\n\n") { .Some(i) => i, .None => { return .Err("invalid checkpoint note") } }
+    let note = e.checkpoint[0..split].clone()
+    let signatures = e.checkpoint[split + 2..e.checkpoint.len()].clone()
+    let lines = std.text.split(note, "\n")
+    if lines.len() != 3 || lines[0].len() == 0 || lines[1] != "${e.tree_size}" || lines[2] != e.root_hash_b64 { return .Err("checkpoint does not match inclusion proof") }
+    if !signatures.ends_with("\n") { return .Err("invalid checkpoint signatures") }
+    let dash = "\u{2014} "
+    let verified = false
+    let sig_lines = signatures[0..signatures.len() - 1].clone()
+    for line in std.text.split(sig_lines, "\n") {
+        if !line.starts_with(dash) { return .Err("invalid checkpoint signature line") }
+        let rest = line[dash.len()..line.len()].clone()
+        let sp = match find_in(rest, " ") { .Some(i) => i, .None => { return .Err("invalid checkpoint signature line") } }
+        let sig = b64(rest[sp + 1..rest.len()].clone())?
+        if sig.len() > 4 && sig[0..4] == e.log_id[0..4] && verify_sha256(key, std.bytes.of_str("${note}\n").view_of(), sig[4..sig.len()]) { verified = true }
+    }
+    if !verified { return .Err("invalid checkpoint signature") }
+    .Ok(())
+}
+
+// ---- the certificate -------------------------------------------------------------------------------------------------------------------------
+
+const OID_BASIC_CONSTRAINTS: [u8; 3] = [85u8, 29u8, 19u8]
+const OID_KEY_USAGE: [u8; 3] = [85u8, 29u8, 15u8]
+const OID_EXT_KEY_USAGE: [u8; 3] = [85u8, 29u8, 37u8]
+const OID_SAN: [u8; 3] = [85u8, 29u8, 17u8]
+const OID_SCT: [u8; 10] = [43u8, 6u8, 1u8, 4u8, 1u8, 214u8, 121u8, 2u8, 4u8, 2u8]
+const OID_CODE_SIGNING: [u8; 8] = [43u8, 6u8, 1u8, 5u8, 5u8, 7u8, 3u8, 3u8]
+
+/// `1.3.6.1.4.1.57264.1.<n>`, Fulcio's extensions.
+fn fulcio(n: u8) -> Vec<u8> { [43u8, 6u8, 1u8, 4u8, 1u8, 131u8, 191u8, 48u8, 1u8, n] }
+
+fn covers(from: i64, to: i64, time: i64) -> bool { time >= from && time <= to }
+
+/// Whether the CA certificate may sign certificates: `CA:TRUE` in a basic-constraints extension and, when there is a key usage, `keyCertSign` in it.
+fn is_ca(c: Cert) -> bool {
+    let bc = match extension(c, OID_BASIC_CONSTRAINTS) { .Some(e) => e, .None => { return false } }
+    let src = bc.value.view_of()
+    let r = tls.DerReader.new(src)
+    let seq = try { r.expect(src, 48u8)? } catch { tls.BadDer { .. } => { return false } }
+    let inner = try { tls.DerReader.new(src).enter(seq)? } catch { tls.BadDer { .. } => { return false } }
+    let is_true = try { match inner.peek(src) { .Some(t) => if t == 1u8 { tls.der_bool(src, inner.next(src)?)? } else { false }, .None => false } } catch { tls.BadDer { .. } => { return false } }
+    if !is_true { return false }
+    match extension(c, OID_KEY_USAGE) { .Some(ku) => key_usage_bit(ku.value, 5), .None => true }
+}
+
+/// Bit `n` (0 = digitalSignature, 5 = keyCertSign) of a key-usage extension value.
+fn key_usage_bit(value: Vec<u8>, n: u64) -> bool {
+    let src = value.view_of()
+    let r = tls.DerReader.new(src)
+    let item = try { r.expect(src, 3u8)? } catch { tls.BadDer { .. } => { return false } }
+    let bits = try { tls.der_bits(src, item)? } catch { tls.BadDer { .. } => { return false } }
+    if bits.bytes.len == 0u32 { return false }
+    let first = src[bits.bytes.off.to_u64()..bits.bytes.off.to_u64() + 1][0]
+    if n >= 8 { return false }
+    (first & (128u8 >> n.to_u8())) != 0u8
+}
+
+/// One authority's chain verified for `leaf` at `time`: the leaf is signed by the first CA certificate, each CA certificate by the next, the last is self-signed, and all are in their
+/// validity and are CAs. The issuer of the leaf is returned.
+fn chain_ok(leaf: Cert, chain: Vec<Cert>, time: i64) -> Option<Cert> {
+    if chain.len() == 0 || !covers(leaf.not_before, leaf.not_after, time) { return Option.None }
+    let child = leaf.clone()
+    for i in 0..chain.len() {
+        let parent = chain[i].clone()
+        if child.issuer != parent.subject || !signed_by(child, parent.key) || !is_ca(parent) || !covers(parent.not_before, parent.not_after, time) { return Option.None }
+        child = parent
+    }
+    let root = chain[chain.len() - 1].clone()
+    if root.issuer != root.subject || !signed_by(root, root.key) { return Option.None }
+    Option.Some(chain[0].clone())
+}
+
+fn parse_chain(ders: Vec<str>) -> Vec<Cert> {
+    let out: Vec<Cert> = []
+    for d in ders { match b64(d) { .Ok(der) => { match parse_cert(der) { .Ok(c) => { out.push(c) }, .Err(_) => {} } }, .Err(_) => {} } }
+    out
+}
+
+/// The Fulcio certificate chain of the leaf at `time` (OpenSSL's store with the trusted root's authorities), and the certificate that issued the leaf.
+fn verify_chain(leaf: Cert, time: i64) -> Result<Cert, str> {
+    for a in root_authorities() {
+        if time < a.from || (a.to >= 0 && time > a.to) { continue }
+        let chain = parse_chain(a.chain)
+        if chain.len() != a.chain.len() { continue }
+        match chain_ok(leaf, chain, time) { .Some(issuer) => { return .Ok(issuer) }, .None => {} }
+    }
+    .Err("invalid Fulcio certificate chain or signing time")
+}
+
+/// The leaf is a code-signing leaf: version 3, not a CA, digital signature, code signing.
+fn verify_leaf(c: Cert) -> Result<(), str> {
+    if c.version != 2u64 { return .Err("expected a leaf certificate") }
+    if extension_count(c, OID_BASIC_CONSTRAINTS) > 1 { return .Err("expected a leaf certificate") }
+    match extension(c, OID_BASIC_CONSTRAINTS) {
+        .Some(bc) => { if !bc.critical || is_ca(c) || bc.value.len() > 2 { return .Err("expected a leaf certificate") } },
+        .None => {},
+    }
+    let ku = match extension(c, OID_KEY_USAGE) { .Some(k) => k, .None => { return .Err("missing digital signature key usage") } }
+    if !key_usage_bit(ku.value, 0) { return .Err("missing digital signature key usage") }
+    if key_usage_bit(ku.value, 5) { return .Err("expected a leaf certificate") }
+    let eku = match extension(c, OID_EXT_KEY_USAGE) { .Some(k) => k, .None => { return .Err("missing code signing extended key usage") } }
+    if !oids_include(eku.value, OID_CODE_SIGNING) { return .Err("missing code signing extended key usage") }
+    .Ok(())
+}
+
+fn oids_include(value: Vec<u8>, want: [u8]) -> bool {
+    let src = value.view_of()
+    let r = tls.DerReader.new(src)
+    try {
+        let seq = r.expect(src, 48u8)?
+        let inner = tls.DerReader.new(src).enter(seq)?
+        loop {
+            if inner.done() { break }
+            let o = tls.der_oid(src, inner.expect(src, 6u8)?)?
+            let from = o.off.to_u64()
+            if src[from..from + o.len.to_u64()].to_vec() == want.to_vec() { return true }
+        }
+        false
+    } catch { tls.BadDer { .. } => false }
+}
+
+fn read_u16(b: Vec<u8>, at: u64) -> Result<u64, str> { if at + 2 > b.len() { .Err("truncated SCT") } else { .Ok(b[at].to_u64() * 256 + b[at + 1].to_u64()) } }
+
+/// One signed certificate timestamp of the list, checked against the CT log that made it (RFC 6962 section 3.2, for a precertificate).
+fn verify_one_sct(entry: Vec<u8>, c: Cert, issuer: Cert, time: i64) -> Result<(), str> {
+    if entry.len() < 1 + 32 + 8 + 2 || entry[0] != 0u8 { return .Err("unsupported SCT version") }
+    let log_id = entry[1..33].to_vec()
+    let stamp = entry[33..41].to_vec()
+    let ext_len = read_u16(entry, 41)?
+    let after_ext = 43 + ext_len
+    if after_ext + 4 > entry.len() { return .Err("truncated SCT") }
+    let extensions = entry[43..after_ext].to_vec()
+    if entry[after_ext] != 4u8 || entry[after_ext + 1] != 3u8 { return .Err("unsupported SCT signature algorithm") }
+    let sig_len = read_u16(entry, after_ext + 2)?
+    if after_ext + 4 + sig_len != entry.len() { return .Err("trailing SCT bytes") }
+    let signature = entry[after_ext + 4..entry.len()].to_vec()
+    let body = tbs_without(c, OID_SCT)
+    let signed: Vec<u8> = [0u8, 0u8]
+    for b in stamp { signed.push(b) }
+    signed.push(0u8); signed.push(1u8)
+    for b in std.crypto.sha256(issuer.spki.view_of()) { signed.push(b) }
+    signed.push((body.len() / 65536).to_u8()); signed.push(((body.len() / 256) % 256).to_u8()); signed.push((body.len() % 256).to_u8())
+    for b in body { signed.push(b) }
+    signed.push((extensions.len() / 256).to_u8()); signed.push((extensions.len() % 256).to_u8())
+    for b in extensions { signed.push(b) }
+    let key = log_key(root_ctlogs(), log_id, time)?
+    if !verify_sha256(key, signed.view_of(), signature.view_of()) { return .Err("invalid SCT signature") }
+    .Ok(())
+}
+
+/// The certificate carries at least one SCT and every one verifies (Homebrew's `verify_sct`).
+fn verify_sct(c: Cert, issuer: Cert, time: i64) -> Result<(), str> {
+    let ext = match extension(c, OID_SCT) { .Some(e) => e, .None => { return .Err("missing SCT") } }
+    let src = ext.value.view_of()
+    let list = try {
+        let r = tls.DerReader.new(src)
+        let item = r.expect(src, 4u8)?
+        r.finish()?
+        let from = item.body.off.to_u64()
+        src[from..from + item.body.len.to_u64()].to_vec()
+    } catch { tls.BadDer { .. } => { return .Err("invalid SCT list") } }
+    if read_u16(list, 0)? != list.len() - 2 { return .Err("invalid SCT list length") }
+    let at = 2u64
+    let count = 0u64
+    loop {
+        if at >= list.len() { break }
+        let n = read_u16(list, at)?
+        if at + 2 + n > list.len() { return .Err("truncated SCT") }
+        verify_one_sct(list[at + 2..at + 2 + n].to_vec(), c, issuer, time)?
+        count = count + 1
+        at = at + 2 + n
+    }
+    if count == 0 { return .Err("missing SCT") }
+    .Ok(())
+}
+
+// ---- who signed ------------------------------------------------------------------------------------------------------------------------------
+
+/// The DER of a UTF8String: what a Fulcio v2 extension holds.
+fn utf8_der(text: str) -> Vec<u8> {
+    let body = std.bytes.of_str(text)
+    let out: Vec<u8> = [12u8]
+    for b in der_length(body.len()) { out.push(b) }
+    for b in body { out.push(b) }
+    out
+}
+
+/// The extension with Fulcio OID `n` holds exactly `want`, once.
+fn claim_is(c: Cert, n: u8, want: Vec<u8>) -> bool {
+    if extension_count(c, fulcio(n).view_of()) != 1 { return false }
+    match extension(c, fulcio(n).view_of()) { .Some(e) => e.value == want, .None => false }
+}
+
+fn issuer_is_github(c: Cert) -> bool {
+    if claim_is(c, 8u8, utf8_der(GITHUB_ISSUER)) { return true }
+    match extension(c, fulcio(1u8).view_of()) { .Some(e) => e.value == std.bytes.of_str(GITHUB_ISSUER), .None => false }
+}
+
+/// The URIs of the subject alternative name: none when there is none, and none when it does not parse (so no workflow is named).
+fn san_uris(c: Cert) -> Vec<str> {
+    let ext = match extension(c, OID_SAN) { .Some(e) => e, .None => { return [] } }
+    try { uris_of(ext.value.view_of())? } catch { tls.BadDer { .. } => [] }
+}
+
+fn uris_of(src: [u8]) -> Vec<str> fails { tls.BadDer } {
+    let out: Vec<str> = []
+    let top = tls.DerReader.new(src)
+    let seq = top.expect(src, 48u8)?
+    let names = tls.DerReader.new(src).enter(seq)?
+    loop {
+        if names.done() { break }
+        let n = names.next(src)?
+        if n.tag == 134u8 { let from = n.body.off.to_u64(); out.push(std.text.from_utf8_lossy(src[from..from + n.body.len.to_u64()])) }
+    }
+    out
+}
+
+/// Homebrew's `verify_identity`: GitHub Actions on a GitHub-hosted runner, for this repository and the ids GitHub gave it and its owner, on a branch the policy trusts and not after
+/// that branch's cutoff, from a workflow the policy lists.
+fn verify_identity(c: Cert, p: Policy, time: i64) -> Result<(), str> {
+    if !issuer_is_github(c) { return .Err("OIDC issuer does not match") }
+    let repo_url = "https://github.com/${p.repository}"
+    if !claim_is(c, 11u8, utf8_der("github-hosted")) { return .Err("runner environment does not match") }
+    if !claim_is(c, 12u8, utf8_der(repo_url)) { return .Err("source repository does not match") }
+    if !claim_is(c, 15u8, utf8_der(p.repository_id)) { return .Err("source repository ID does not match") }
+    if !claim_is(c, 17u8, utf8_der(p.owner_id)) { return .Err("source repository owner ID does not match") }
+    let uris = san_uris(c)
+    for r in p.refs {
+        if !claim_is(c, 14u8, utf8_der(r.0)) { continue }
+        if r.1 >= 0 && time > r.1 { return .Err("signed after the ${r.0} cutoff") }
+        for w in p.workflows.clone() { if uris.contains("${repo_url}/.github/workflows/${w}@${r.0}") { return .Ok(()) } }
+        return .Err("SANs do not match")
+    }
+    .Err("source repository ref does not match")
+}
+
+// ---- what was signed -------------------------------------------------------------------------------------------------------------------------
+
+/// DSSE's pre-authentication encoding of the payload.
+fn pae(payload: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.of_str("DSSEv1 ${PAYLOAD_TYPE.len()} ${PAYLOAD_TYPE} ${payload.len()} ")
+    for b in payload { out.push(b) }
+    out
+}
+
+fn pem_of(der: Vec<u8>) -> str {
+    let text = b64_encode(der.view_of())
+    let lines: Vec<str> = []
+    let at = 0u64
+    while at < text.len() { let to = if at + 64 < text.len() { at + 64 } else { text.len() }; lines.push(text[at..to].clone()); at = to }
+    "-----BEGIN CERTIFICATE-----\n${std.text.join(lines, "\n")}\n-----END CERTIFICATE-----\n"
+}
+
+/// The log entry's body says what the envelope says: the hash of the payload, the signature and the certificate (Homebrew's `verify_body`).
+fn verify_body(b: Bundle) -> Result<(), str> {
+    let text = std.text.from_utf8_lossy(b.entry.body.view_of())
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => { return .Err("log body does not match envelope") } }
+    if need(v, "apiVersion")? != "0.0.1" || need(v, "kind")? != "dsse" || need(v, "spec.payloadHash.algorithm")? != "sha256" { return .Err("log body does not match envelope") }
+    if at_len(v, std.text.split("spec.signatures", "."), 0) != Option.Some(1u64) { return .Err("log body does not match envelope") }
+    let same_hash = need(v, "spec.payloadHash.value")? == std.enc.hex_str(std.crypto.sha256(b.payload.view_of()))
+    let same_sig = need(v, "spec.signatures.0.signature")? == b64_encode(b.signature.view_of())
+    let same_cert = need(v, "spec.signatures.0.verifier")? == b64_encode(std.bytes.of_str(pem_of(b.cert_der)).view_of())
+    if !(same_hash && same_sig && same_cert) { return .Err("log body does not match envelope") }
+    .Ok(())
+}
+
+/// The in-toto statement is v1 with a SLSA provenance v1 predicate and names the bottle's digest among its subjects.
+fn verify_statement(payload: Vec<u8>, digest: str) -> Result<str, str> {
+    let text = std.text.from_utf8_lossy(payload.view_of())
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => { return .Err("the statement is not JSON") } }
+    if need(v, "_type")? != STATEMENT_TYPE { return .Err("expected in-toto v1 statement") }
+    if need(v, "predicateType")? != PREDICATE_TYPE { return .Err("expected SLSA provenance v1 predicate") }
+    let n = match at_len(v, std.text.split("subject", "."), 0) { .Some(n) => n, .None => { return .Err("the statement has no subjects") } }
+    for i in 0..n {
+        match at_text(v, std.text.split("subject.${i}.digest.sha256", "."), 0) { .Some(d) => { if d == digest { return .Ok(text) } }, .None => {} }
+    }
+    .Err("None of in-toto subjects matches artifact")
+}
+
+fn is_sha256_hex(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..64 {
+        let b = text.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+    }
+    true
+}
+
+fn check_bundle(b: Bundle, digest: str, policy: Policy) -> Result<Attested, str> {
+    let time = b.entry.integrated_time
+    let key = log_key(root_tlogs(), b.entry.log_id, time)?
+    verify_promise(b.entry, key)?
+    verify_inclusion(b.entry)?
+    verify_checkpoint(b.entry, key)?
+    let leaf = parse_cert(b.cert_der)?
+    let issuer = verify_chain(leaf, time)?
+    verify_leaf(leaf)?
+    verify_sct(leaf, issuer, time)?
+    verify_identity(leaf, policy, time)?
+    if !verify_sha256(leaf.key, pae(b.payload).view_of(), b.signature.view_of()) { return .Err("invalid DSSE signature") }
+    verify_body(b)?
+    .Ok(Attested { integrated_time: time, statement: verify_statement(b.payload, digest)? })
+}
+
+/// The `i`-th attestation of the answer `v`.
+fn check_item(v: std.json.Value, i: u64, digest: str, policy: Policy) -> Result<Attested, str> {
+    let list = match v.get_view("attestations") { .Some(l) => l, .None => { return .Err("the answer has no attestations") } }
+    let item = match list.at_view(i) { .Some(x) => x, .None => { return .Err("an attestation that is not there") } }
+    let b = match item.get_view("bundle") { .Some(x) => x, .None => { return .Err("an attestation without a bundle") } }
+    check_bundle(bundle_of(b)?, digest, policy)
+}
+
+/// Check the answer of GitHub's attestations API (`{"attestations":[{"bundle":{...}}, ...]}`): one bundle that verifies is enough, as in Homebrew; when none does, the reason of the first.
+pub fn verify_reply(reply: str, digest: str, policy: Policy) -> Result<Attested, str> {
+    if !is_sha256_hex(digest) { return .Err("expected a SHA-256 digest") }
+    let v = std.json.Value.parse(reply) catch { std.json.Bad { .. } => { return .Err("the attestations are not JSON") } }
+    let n = match at_len(v, ["attestations"], 0) { .Some(n) => n, .None => { return .Err("the answer has no attestations") } }
+    if n == 0 { return .Err("no attestation was found") }
+    let first = ""
+    for i in 0..n {
+        match check_item(v, i, digest, policy) { .Ok(a) => { return .Ok(a) }, .Err(why) => { if first.len() == 0 { first = why } } }
+    }
+    .Err(first)
+}

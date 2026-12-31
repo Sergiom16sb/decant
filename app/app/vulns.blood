@@ -175,6 +175,7 @@ fn included(q: InTag, token: str, mut inc: Inclusion) -> bool needs { decant.cor
         decant.core.NetError.BadRedirect { .. } => Option.None,
         decant.core.NetError.TooManyRedirects => Option.None,
         decant.core.NetError.Io { .. } => Option.None,
+        decant.core.NetError.Unattested { .. } => Option.None,
     }
     let yes = match answer { .Some(text) => decant.core.compare_includes(text), .None => false }
     inc.known.insert(key, yes)

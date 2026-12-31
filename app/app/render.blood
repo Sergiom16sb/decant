@@ -15,6 +15,7 @@ fn net_text(e: decant.core.NetError) -> str {
         .TooManyRedirects => "too many redirects",
         .BadToken => "the registry gave no usable token",
         .Io { what } => p(what),
+        .Unattested { why } => "its attestation does not check out: ${p(why)}",
     }
 }
 
