@@ -1,0 +1,86 @@
+namespace decant.app
+
+// `decant migrate` (docs/adr/0038): a formula that was installed under a name it has since been renamed from is put in place under its new name. Homebrew moves the Cellar directory
+// and leaves symlinks behind; decant installs the formula under the new name from its bottle (everything it needs is fetched before the old keg is touched), keeps why the old one was
+// installed and whether it was pinned, makes the kegs that needed the old name need the new one, and leaves `opt/<old>` pointing at the new keg, which is what the programs that were
+// linked against the old name look for.
+
+/// One migration: the name a formula was installed under, the name it has now, and the versions that were installed.
+@derive(Eq, Show)
+pub struct Migration { old: str, new: str, versions: Vec<str> }
+
+/// The installed old names of formula `target`, each moved to it. With `dry_run` nothing changes and the result says what would. Nothing to migrate is an empty list.
+pub fn migrate_formula(prefix: str, host: decant.core.Host, target: decant.core.ValidName, dry_run: bool) -> (Vec<Migration>, PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(migrate_in(mut db, prefix, host, target, dry_run)?) } catch { e => .Err(e) })?
+}
+
+/// The installed names among the old names of `latest`.
+fn installed_olds(mut db: decant.db.State, latest: decant.core.Formula) -> Vec<decant.core.ValidName> needs { std.sys.Fs } fails { UseError } {
+    let installed = names_installed(mut db)?
+    let out: Vec<decant.core.ValidName> = []
+    for o in latest.oldnames {
+        if !installed.contains(o) { continue }
+        match decant.core.ValidName.parse(o) { .Ok(n) => { out.push(n) }, .Err(_) => {} }
+    }
+    out
+}
+
+fn migrate_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, target: decant.core.ValidName, dry_run: bool) -> (Vec<Migration>, PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let latest = load_formula(target) catch { e => { fail UseError.Catalog { why: e } } }
+    let olds = installed_olds(mut db, latest)?
+    let lines = PostLines.empty()
+    let done: Vec<Migration> = []
+    for o in olds {
+        stop_if_asked([], 0)?
+        let kegs = decant.db.kegs_named(mut db, o) catch { e => { fail UseError.Db { why: e } } }
+        let versions: Vec<str> = []
+        for k in kegs { versions.push(k.version.raw()) }
+        if !dry_run { migrate_one(mut db, prefix, host, o, target, mut lines)? }
+        done.push(Migration { old: o.token(), new: target.token(), versions })
+    }
+    (done, lines)
+}
+
+/// Put the formula that is installed as `old` in place as `target`. Everything that needs the network comes before the old keg is removed.
+fn migrate_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, old: decant.core.ValidName, target: decant.core.ValidName, mut lines: PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let kegs = decant.db.kegs_named(mut db, old) catch { e => { fail UseError.Db { why: e } } }
+    let reason = decant.core.Reason.Dependency
+    for k in kegs.clone() { if k.reason == decant.core.Reason.Direct { reason = decant.core.Reason.Direct } }
+    let pinned = is_pinned(mut db, old)?
+    let present = names_installed(mut db)?.contains(target.token())
+    if !present { fetch_ahead(mut db, prefix, host, target)? }
+    for k in kegs { uninstall_keg(mut db, prefix, k, true) catch { e => { fail UseError.Install { name: old.token(), why: e } } } }
+    let _ = decant.db.unpin(mut db, old) catch { e => { fail UseError.Db { why: e } } }
+    if present {
+        if reason == decant.core.Reason.Direct { mark_asked(mut db, [target.clone()])? }
+    } else {
+        let rep = install_in(mut db, prefix, host, [target.clone()], InstallOpts { post: true, force: false, only_deps: false }, reason)?
+        merge_post(mut lines, rep.post)
+    }
+    decant.db.rename_dep(mut db, old, target) catch { e => { fail UseError.Db { why: e } } }
+    if pinned { let _ = pin_in(mut db, [target.clone()])? }
+    link_old_name(mut db, prefix, old, target, mut lines)?
+}
+
+/// The bottles the new formula needs, into the store.
+fn fetch_ahead(mut db: decant.db.State, prefix: str, host: decant.core.Host, target: decant.core.ValidName) needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let spent = Phases.zero()
+    for s in plan_for(mut db, host, target)? { let _ = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: s.formula.name.token(), why: e } } } }
+}
+
+/// What the post-install steps of an install said, after what `lines` has.
+fn merge_post(mut lines: PostLines, more: PostLines) {
+    for d in more.done { lines.done.push(d.clone()) }
+    for d in more.failed { lines.failed.push(d.clone()) }
+    for d in more.skipped { lines.skipped.push(d.clone()) }
+    add_notes(mut lines, more.notes)
+}
+
+/// `opt/<old>` leads to the keg of `target`, as it did to the old one.
+fn link_old_name(mut db: decant.db.State, prefix: str, old: decant.core.ValidName, target: decant.core.ValidName, mut lines: PostLines) needs { std.sys.Fs } fails { UseError } {
+    let mine = decant.db.kegs_named(mut db, target) catch { e => { fail UseError.Db { why: e } } }
+    if mine.len() == 0 { return }
+    let keg = match linked_of(mine) { .Some(k) => k, .None => newest_of(mine) }
+    let skipped = link_aliases(mut db, prefix, keg, [old.token()]) catch { e => { lines.notes.push("${target.token()}: opt/${old.token()} was not linked (${std.text.show(e)})"); return } }
+    for x in skipped { lines.notes.push("${target.token()}: ${x}, so opt/${old.token()} is not linked") }
+}

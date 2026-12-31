@@ -36,6 +36,7 @@ pub fn specs() -> Vec<Spec> {
         spec("rollback", "Go back to the version a formula had before its last upgrade", [], Words.Installed),
         spec("unlink", "Remove the links of a formula from the prefix", [], Words.Installed),
         spec("link", "Link the keg of a formula into the prefix", ["--force", "-f"], Words.Installed),
+        spec("migrate", "Move formulae installed under an old name to the name they have now", ["--dry-run", "-n", "--formula", "--formulae"], Words.Installed),
         spec("pin", "Keep formulae at their version when upgrading", [], Words.Installed),
         spec("unpin", "Let pinned formulae be upgraded again", [], Words.Installed),
         spec("list", "List the installed formulae", [], Words.Nothing),

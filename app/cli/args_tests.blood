@@ -195,3 +195,13 @@ test "args: --verify-attestations works before or after the command word, and on
     assert parsed(["rollback", "--verify-attestations", "jq"]) == .Err(UsageError.NoBottles { cmd: "rollback" })
     assert parsed(["vulns", "--verify-attestations"]) == .Err(UsageError.NoBottles { cmd: "vulns" })
 }
+
+test "args: migrate takes names, -n and --dry-run, and no tap flag" {
+    assert parsed(["migrate", "oldtool"]).map({ move p => p.cmd }) == .Ok(Cmd.Migrate { names: ["oldtool"], dry_run: false })
+    assert parsed(["migrate", "-n", "a", "b"]).map({ move p => p.cmd }) == .Ok(Cmd.Migrate { names: ["a", "b"], dry_run: true })
+    assert parsed(["migrate", "--dry-run", "--formula", "a"]).map({ move p => p.cmd }) == .Ok(Cmd.Migrate { names: ["a"], dry_run: true })
+    assert parsed(["migrate"]) == .Err(UsageError.MissingName { cmd: "migrate" })
+    assert parsed(["migrate", "--force", "a"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
+    assert parsed(["--verify-attestations", "migrate", "a"]).map({ move p => p.attest }) == .Ok(true)
+    assert parsed(["--verify-index", "migrate", "a"]).map({ move p => p.verify_index }) == .Ok(true)
+}

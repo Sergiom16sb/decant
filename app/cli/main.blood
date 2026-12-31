@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--json] [--list-skipped] [NAME...] | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | commands [-q] [--include-aliases] | completions bash|zsh|fish | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
+//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | migrate [-n] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--json] [--list-skipped] [NAME...] | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | commands [-q] [--include-aliases] | completions bash|zsh|fish | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -33,7 +33,7 @@ priv fn usage_text(e: UsageError) -> str {
         .NeedsFlag { flag, needs } => "${flag} goes with ${needs}",
         .NeedsShell => "completions needs a shell: ${std.text.join(completion_shells(), ", ")}",
         .BadShell { value } => "there are no completions for ${decant.core.printable(value)} (${std.text.join(completion_shells(), ", ")})",
-        .NoBottles { cmd } => "--verify-attestations checks the build provenance of the bottles that install, upgrade and reinstall download; ${cmd} downloads none",
+        .NoBottles { cmd } => "--verify-attestations checks the build provenance of the bottles that install, upgrade, reinstall and migrate download; ${cmd} downloads none",
         .IndexNotRead { cmd } => "--verify-index checks the signed formula index that install, upgrade, postinstall and doctor --deps read; ${cmd} reads none",
     }
 }
@@ -176,6 +176,20 @@ priv fn do_reinstall(prefix: str, host: decant.core.Host, raw: Vec<str>, post: b
     for d in got.0 { out("reinstalled ${d}") }
     let status = report_post(got.1)
     auto_clean(prefix, host, got.0, auto)
+    status
+}
+
+/// `decant migrate [-n] NAME...` (ADR-0038). A name is the old or the new name of a formula; what is installed under an old name of it is moved.
+priv fn do_migrate(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let status = 0u8
+    for n in formula_names(prefix, typed) {
+        let got = try { decant.app.migrate_formula(prefix, host, n, dry_run)? } catch { e => { return code_of(e) } }
+        if got.0.len() == 0 { err("nothing to migrate for ${decant.core.printable(n.token())}") }
+        for m in got.0 { out("${if dry_run { "would migrate" } else { "migrated" }} ${m.old} ${std.text.join(m.versions, ", ")} to ${m.new}") }
+        let s = report_post(got.1)
+        if s != 0 { status = s }
+    }
     status
 }
 
@@ -375,7 +389,7 @@ priv fn dotted(v: Option<Vec<u64>>) -> str {
 
 /// The commands that plan an install. They need to know whether this machine is older than the bottles (docs/adr/0015), and say so.
 priv fn plans_installs(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Doctor { deps, .. } => deps, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Migrate { dry_run, .. } => !dry_run, .Doctor { deps, .. } => deps, _ => false }
 }
 
 /// `doctor` also asks, without saying so: it checks the loader link and the interpreters on a machine that needs the glibc formula. So does `deps`
@@ -500,6 +514,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Autoremove { dry_run } => do_autoremove(root, host, dry_run),
         .Upgrade { names, post } => do_upgrade(root, host, names, post, auto),
         .Reinstall { names, post } => do_reinstall(root, host, names, post, auto),
+        .Migrate { names, dry_run } => do_migrate(root, host, names, dry_run),
         .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
         .Unlink { names } => do_unlink(root, names),
