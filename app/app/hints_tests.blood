@@ -27,7 +27,7 @@ fn published_files(name: str, version: str, files: Vec<(str, str)>, extra: str) 
 fn keg_only_because(why: str) -> str { ",\"keg_only_reason\":{\"reason\":\"${why}\",\"explanation\":\"\"}" }
 
 fn zsh_env() -> decant.core.Surroundings {
-    decant.core.Surroundings { home: "/home/u", shell: "zsh", shells: ["zsh", "bash"], has_pkgconf: true, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false }
+    decant.core.Surroundings { home: "/home/u", shell: "zsh", shells: ["zsh", "bash"], has_pkgconf: true, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false }
 }
 
 fn bash_env() -> decant.core.Surroundings { decant.core.Surroundings { shell: "bash", ..zsh_env() } }
@@ -118,4 +118,91 @@ test "hints: info shows the keg-only explanation, with the directories of the ke
         let after = std.text.join(info_formulae(PREFIX, h, roots(["tool"])?)?, "\n")
         assert after.contains("If you need to have tool first in your PATH, run:\n  printf '%s\\n' export\\ PATH\\=/dt/opt/tool/bin:\\$$PATH >> ~/.zshrc") && !after.contains("completion")
     }
+}
+
+/// On a real directory (modes are not kept in memory): the keg `tool` 1.0 with `bin/tool`, `bin/other` and `sbin/daemon`, linked into `bin` and `sbin`, and a system directory with its own `tool`
+/// and `daemon` (executable) and an `other` that is not.
+fn shadow_fixture(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in ["bin/tool", "bin/other", "sbin/daemon"] { put_exec(root, "Cellar/tool/1.0/${f}", std.bytes.of_str("keg"))? }
+    std.sys.Fs.make_dir_all("${root}/opt")?
+    std.sys.Fs.symlink("../Cellar/tool/1.0", "${root}/opt/tool")?
+    std.sys.Fs.make_dir_all("${root}/bin")?
+    std.sys.Fs.make_dir_all("${root}/sbin")?
+    for f in ["bin/tool", "bin/other", "sbin/daemon"] { std.sys.Fs.symlink("../Cellar/tool/1.0/${f}", "${root}/${f}")? }
+    put_exec(root, "sys/tool", std.bytes.of_str("sys"))?
+    put_exec(root, "sys/daemon", std.bytes.of_str("sys"))?
+    std.sys.Fs.write("${root}/sys/other", std.bytes.of_str("plain"))?
+}
+
+test "hints: on a real directory, an executable of the keg that a command earlier in the PATH hides is found; one that comes later, is the keg's own or is not executable is not" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-k6")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        shadow_fixture(root)?
+        let found = shadowed_in(root, "tool", ["${root}/sys", "${root}/bin", "${root}/sbin"])
+        assert found.len() == 2
+        assert decant.core.shadow_text("tool", found, false).starts_with("The following tool executables are shadowed by commands in ${root}/sys:\ndaemon\ntool\n")
+        // the prefix first: nothing is hidden
+        assert shadowed_in(root, "tool", ["${root}/bin", "${root}/sbin", "${root}/sys"]).len() == 0
+        // a directory that is not there, and one that has no such command
+        assert shadowed_in(root, "tool", ["${root}/none", "${root}/Cellar", "${root}/bin"]).len() == 0
+    }
+}
+
+test "hints: the caveats of a formula carry the shadow warning unless the check is off, and leave out the hints when asked; a keg-only formula that is not linked is compared only with its family" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-k7")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        shadow_fixture(root)?
+        let f = decant.core.Formula.from_json(formula_text("tool", "1.0", [], sha_hex(std.bytes.of_str("x")), ":any_skip_relocation"))?
+        let on = decant.core.Surroundings { path: ["${root}/sys", "${root}/bin"], ..zsh_env() }
+        let lines = PostLines.empty()
+        add_caveats(root, host()?.with_env(on), f, true, mut lines)
+        assert lines.caveats.len() == 1 && lines.caveats[0].1.contains("shadowed by commands in ${root}/sys:\ndaemon\ntool\n") && lines.caveats[0].1.ends_with("`DECANT_NO_ENV_HINTS=1`.")
+        let quiet = PostLines.empty()
+        add_caveats(root, host()?.with_env(decant.core.Surroundings { no_env_hints: true, ..on.clone() }), f, true, mut quiet)
+        assert quiet.caveats.len() == 1 && quiet.caveats[0].1.ends_with("come earlier in your PATH.") && !quiet.caveats[0].1.contains("DECANT_NO")
+        let off = PostLines.empty()
+        add_caveats(root, host()?.with_env(decant.core.Surroundings { no_shadow_check: true, ..on.clone() }), f, true, mut off)
+        assert off.caveats.len() == 0
+        // keg-only and not linked: the system's own `tool` is nobody's business
+        let held = decant.core.Formula { keg_only: true, keg_only_why: "x", ..f.clone() }
+        let alone = PostLines.empty()
+        add_caveats(root, host()?.with_env(on), held, false, mut alone)
+        assert alone.caveats.len() == 1 && !alone.caveats[0].1.contains("shadowed")
+    }
+}
+
+test "hints: a command of another version of the same formula is told apart: its own block, and how to switch" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "decant-k8")?
+        defer std.r#test.TempDir.close(move tmp) catch { e => { let _ = dbg("temp dir cleanup failed") } }
+        let root = tmp.path()
+        // `tool` 1.0 is linked; `tool@2` 2.0 is the keg that was just made, and not linked
+        put_exec(root, "Cellar/tool/1.0/bin/tool", std.bytes.of_str("one"))?
+        std.sys.Fs.make_dir_all("${root}/bin")?
+        std.sys.Fs.symlink("../Cellar/tool/1.0/bin/tool", "${root}/bin/tool")?
+        put_exec(root, "Cellar/tool@2/2.0/bin/tool", std.bytes.of_str("two"))?
+        std.sys.Fs.make_dir_all("${root}/opt")?
+        std.sys.Fs.symlink("../Cellar/tool@2/2.0", "${root}/opt/tool@2")?
+        let found = shadowed_in(root, "tool@2", ["${root}/bin"])
+        assert found == [decant.core.Shadowed { name: "tool", dir: "${root}/bin", sibling: "tool" }]
+        // a keg of another formula, and a file outside the Cellar, are not siblings
+        put_exec(root, "Cellar/unrelated/1.0/bin/tool", std.bytes.of_str("x"))?
+        std.sys.Fs.make_dir_all("${root}/elsewhere")?
+        std.sys.Fs.symlink("../Cellar/unrelated/1.0/bin/tool", "${root}/elsewhere/tool")?
+        put_exec(root, "usr/tool", std.bytes.of_str("sys"))?
+        assert shadowed_in(root, "tool@2", ["${root}/elsewhere"]) == [decant.core.Shadowed { name: "tool", dir: "${root}/elsewhere", sibling: "" }]
+        assert shadowed_in(root, "tool@2", ["${root}/usr"]) == [decant.core.Shadowed { name: "tool", dir: "${root}/usr", sibling: "" }]
+    }
+}
+
+test "hints: the owner of a command is read from its path in the Cellar only, whatever the length of the path" {
+    assert sibling_of("tool@2", "/bin/x", "/a/very/long/prefix/Cellar") == ""
+    assert sibling_of("tool@2", "/p/Cellar/tool/1.0/bin/x", "/p/Cellar") == "tool"
+    assert sibling_of("tool@2", "/p/Cellar/tool@2/2.0/bin/x", "/p/Cellar") == ""
+    assert sibling_of("tool@2", "/p/Cellar/tool", "/p/Cellar") == "tool"
+    assert sibling_of("tool", "/p/Cellar", "/p/Cellar") == ""
 }

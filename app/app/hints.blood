@@ -33,20 +33,79 @@ pub fn keg_dirs(keg: str, name: str) -> decant.core.KegDirs needs { std.sys.Fs }
 
 /// What to tell about `f` after it was installed or upgraded on request: the caveats of the formula, the keg-only explanation when it is keg-only and not linked, and the completion and
 /// Emacs Lisp lines. `dirs` is what its keg holds (none when it is not installed); `linked` is whether it is linked into the prefix.
-pub fn caveat_text(prefix: str, host: decant.core.Host, f: decant.core.Formula, dirs: decant.core.KegDirs, linked: bool) -> (str, Vec<str>) {
+pub fn caveat_text(prefix: str, host: decant.core.Host, f: decant.core.Formula, dirs: decant.core.KegDirs, shadowed: Vec<decant.core.Shadowed>, linked: bool) -> (str, Vec<str>) {
     let name = f.name.token()
     let opt = "${prefix}/opt/${name}"
     let parts: Vec<str> = []
     let own = f.caveats_for(prefix)
     if own.len() > 0 { parts.push("${own}\n") }
     if f.keg_only && !linked { parts.push(decant.core.keg_only_text(name, decant.core.printable(f.keg_only_why), prefix, dirs, host.env)) }
+    // a keg-only formula that is not linked is only compared with the other versions of its family: nothing else is meant to come first
+    let seen: Vec<decant.core.Shadowed> = []
+    for s in shadowed { if !(f.keg_only && !linked) || s.sibling.len() > 0 { seen.push(s.clone()) } }
+    let shadow = decant.core.shadow_text(name, seen, !host.env.no_env_hints)
+    if shadow.len() > 0 { parts.push(shadow) }
     let root = if f.keg_only { opt } else { prefix.clone() }
     (std.text.join(parts, "\n").trim_end(), decant.core.completions_and_elisp(name, prefix, root, f.keg_only, dirs, host.env))
 }
 
+/// The shadowed executables of `name`, unless the user turned the check off.
+pub fn shadow_of(prefix: str, host: decant.core.Host, name: str) -> Vec<decant.core.Shadowed> needs { std.sys.Fs } {
+    if host.env.no_shadow_check { return [] }
+    shadowed_in(prefix, name, host.env.path)
+}
+
 /// Put what `caveat_text` says about `f` (whose keg is in the Cellar) into `lines`, the hints once each.
 pub fn add_caveats(prefix: str, host: decant.core.Host, f: decant.core.Formula, linked: bool, mut lines: PostLines) needs { std.sys.Fs } {
-    let said = caveat_text(prefix, host, f, keg_dirs(decant.store.keg_dir(prefix, f.name, f.version), f.name.token()), linked)
+    let said = caveat_text(prefix, host, f, keg_dirs(decant.store.keg_dir(prefix, f.name, f.version), f.name.token()), shadow_of(prefix, host, f.name.token()), linked)
     if said.0.len() > 0 { lines.caveats.push((f.name.token(), said.0.clone())) }
     for h in said.1 { if !lines.hints.contains(h.clone()) { lines.hints.push(h.clone()) } }
+}
+
+/// The first executable file called `name` in one of `dirs`, as its path in that directory (Homebrew's `which`). Symlinks are followed to see what it is.
+pub fn which(name: str, dirs: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for d in dirs {
+        let at = "${d}/${name}"
+        if is_executable(at) { return .Some(at) }
+    }
+    .None
+}
+
+pub fn on_path(name: str, dirs: Vec<str>) -> bool needs { std.sys.Fs } { which(name, dirs).is_some() }
+
+fn resolved(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => path.clone() }
+}
+
+/// The formula that owns the command at `real` when it is a keg of `family` in the Cellar (`real_cellar` is the Cellar with its links resolved): the name of that formula, or "".
+fn sibling_of(name: str, real: str, real_cellar: str) -> str {
+    let root = "${real_cellar}/"
+    if !real.starts_with(root) { return "" }
+    let rest = real[root.len()..real.len()].clone()
+    let owner = match std.text.find_sub_in(rest, 0, rest.len(), "/") { .Some(i) => rest[0..i].clone(), .None => rest }
+    if decant.core.same_family(name, owner) { owner } else { "" }
+}
+
+/// `Caveats#shadowed_executables`: the executables in `<prefix>/opt/<name>/bin` and `sbin` that are not what the `path` finds by their name.
+pub fn shadowed_in(prefix: str, name: str, path: Vec<str>) -> Vec<decant.core.Shadowed> needs { std.sys.Fs } {
+    let out: Vec<decant.core.Shadowed> = []
+    let real_cellar = resolved("${prefix}/Cellar")
+    for sub in ["bin", "sbin"] {
+        let dir = "${prefix}/opt/${name}/${sub}"
+        for n in names_in(dir) {
+            let child = "${dir}/${n}"
+            if !is_executable(child) { continue }
+            let found = match which(n, path) { .Some(f) => f, .None => { continue } }
+            let real_found = resolved(found)
+            if real_found == resolved(child) { continue }
+            out.push(decant.core.Shadowed { name: n.clone(), dir: decant.store.parent_of(found), sibling: sibling_of(name, real_found, real_cellar) })
+        }
+    }
+    out
+}
+
+/// Whether the file at `path` (links followed) is an executable file.
+fn is_executable(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?) } catch { std.sys.IoError { .. } => .None }
+    match st { .Some(f) => f.kind == std.sys.FileKind.File && (f.mode & 73) != 0, .None => false }
 }
