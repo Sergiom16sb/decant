@@ -38,7 +38,7 @@ shasum -a 256 -c decant-$V-$A.tar.gz.sha256
 tar xzf decant-$V-$A.tar.gz
 ```
 
-The macOS binary is neither signed nor notarized: Gatekeeper blocks it until `xattr -d com.apple.quarantine decant`. The attestation proves the workflow run and the commit that built the archive, not that decant is free of faults: it is pre-1.0 and not for production.
+The macOS binary is neither signed (beyond the ad-hoc signature of the linker) nor notarized: `spctl` rejects it, and macOS may refuse to open it after a browser download until you run `xattr -d com.apple.quarantine decant`. On a CI runner it did start with the attribute set, so what a user's Mac does is not observed. The attestation proves the workflow run and the commit that built the archive, not that decant is free of faults: it is pre-1.0 and not for production.
 
 ### From source
 
