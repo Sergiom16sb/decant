@@ -106,6 +106,12 @@ fn unlink_family(mut db: decant.db.State, prefix: str, name: decant.core.ValidNa
     }
 }
 
+fn names_of_valid(names: Vec<decant.core.ValidName>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names { out.push(n.token()) }
+    out
+}
+
 fn contains_name(names: Vec<decant.core.ValidName>, n: decant.core.ValidName) -> bool {
     for x in names { if x == n { return true } }
     false
@@ -139,9 +145,11 @@ pub struct PostLines {
     skipped: Vec<str>,
     /// What the steps said: `warn` steps and the output of programs.
     notes: Vec<str>,
+    /// `name: sentence`: a formula an `upgrade` did not touch because it is disabled, conflicts with a linked one or is forbidden (the others went on).
+    refused: Vec<str>,
 }
 
-pub fn PostLines.empty() -> PostLines { PostLines { done: [], failed: [], skipped: [], notes: [] } }
+pub fn PostLines.empty() -> PostLines { PostLines { done: [], failed: [], skipped: [], notes: [], refused: [] } }
 
 /// The lines a run of steps said, after those of the earlier ones. A note about the sandbox is the same for every formula
 /// (it is about the kernel), so it is kept once.
@@ -194,7 +202,7 @@ pub fn plan_install_with(prefix: str, host: decant.core.Host, names: Vec<decant.
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
     let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
-    let _ = gate_steps(steps, if opts.only_deps { [] } else { names }, decant.core.Reason.Direct, installed, names_present(mut db)?, opts.force)?
+    let _ = gate_steps(steps, if opts.only_deps { [] } else { names }, decant.core.Reason.Direct, installed, names_present(mut db)?, opts.force, host.deny)?
     steps
 }
 
@@ -209,15 +217,20 @@ fn dependency_steps(steps: Vec<decant.core.Step>) -> Vec<decant.core.Step> {
 
 /// Ask each formula of the plan whether it may be installed now (before any download), and return the warnings of the deprecated ones. With `force`
 /// (Homebrew's `--force`, `formula_installer.rb:331` and `:659`) a disabled formula is installed with its sentence as a warning, and a conflict is not checked.
-fn gate_steps(steps: Vec<decant.core.Step>, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, linked: Set<str>, present: Set<str>, force: bool) -> Vec<str> fails { UseError } {
+fn gate_steps(steps: Vec<decant.core.Step>, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, linked: Set<str>, present: Set<str>, force: bool, deny: decant.core.Deny) -> Vec<str> fails { UseError } {
     let notes: Vec<str> = []
+    let request = std.text.join(names_of_valid(names), ", ")
     for s in steps {
+        // an administrator's list is not a thing `--force` gets past
+        let asked_here = contains_name(names, s.formula.name)
+        let verdict = if asked_here || request.len() == 0 { s.formula.forbidden(deny, s.formula.name.token()) } else { s.formula.forbidden(deny, request) }
+        match verdict { .Err(why) => { fail UseError.Refused { name: s.formula.name.token(), why } }, .Ok(_) => {} }
         let reason = if contains_name(names, s.formula.name) { asked_as } else { decant.core.Reason.Dependency }
         let links = match decant.core.versioned_link(s.formula, reason, present) { .Link => true, _ => !s.formula.keg_only }
         match s.formula.gate(linked, links) {
             .Err(why) => {
                 if !force { fail UseError.Refused { name: s.formula.name.token(), why } }
-                match why { decant.core.Refusal.Disabled { text } => { notes.push(text.clone()) }, decant.core.Refusal.Conflicts { .. } => {} }
+                match why { decant.core.Refusal.Disabled { text } => { notes.push(text.clone()) }, _ => {} }
             },
             .Ok(warning) => { match warning { .Some(t) => { notes.push(t) }, .None => {} } },
         }
@@ -308,7 +321,7 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     // with `--only-dependencies` nothing is asked for: the dependencies of the names come in as dependencies, and the names are not installed
     let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
     let asked: Vec<decant.core.ValidName> = if opts.only_deps { [] } else { names.clone() }
-    let warnings = gate_steps(steps, asked, asked_as, installed, names_present(mut db)?, opts.force)?
+    let warnings = gate_steps(steps, asked, asked_as, installed, names_present(mut db)?, opts.force, host.deny)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
     let report = InstallReport { installed: [], already: already_of(asked, installed), post: PostLines.empty(), keg_only: [], caveats: [], phases: Phases.zero() }
     for w in warnings { report.post.notes.push(w.clone()) }
@@ -589,6 +602,18 @@ fn plan_for(mut db: decant.db.State, host: decant.core.Host, n: decant.core.Vali
     steps
 }
 
+/// Whether the steps of an upgrade of `n` may go on: what Homebrew asks of an install is asked of an upgrade, before any bottle is fetched. A refusal is said in `lines.refused` and the
+/// upgrade of the other formulae goes on; a deprecation is a note.
+fn upgrade_allowed(mut db: decant.db.State, host: decant.core.Host, n: decant.core.ValidName, cur: decant.core.Keg, steps: Vec<decant.core.Step>, mut lines: PostLines) -> bool needs { std.sys.Fs } fails { UseError } {
+    let linked = names_installed(mut db)?
+    let present = names_present(mut db)?
+    let got: Result<Vec<str>, UseError> = try { .Ok(gate_steps(steps, [n.clone()], cur.reason, linked, present, false, host.deny)?) } catch { UseError.Refused { name, why } => .Err(UseError.Refused { name, why }), e => { fail e } }
+    match got {
+        .Ok(notes) => { for w in notes { lines.notes.push(w.clone()) }; true },
+        .Err(e) => { lines.refused.push("${n.token()}: ${render_error(e)}"); false },
+    }
+}
+
 /// One formula: `Some("name old -> new")` when a newer version was installed and linked.
 fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: decant.core.ValidName, post: bool, mut lines: PostLines) -> Option<str> needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
@@ -596,6 +621,7 @@ fn upgrade_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n: 
     let cur = found.0
     let latest = found.1
     let steps = plan_for(mut db, host, n)?
+    if !upgrade_allowed(mut db, host, n, cur, steps, mut lines)? { return .None }
     if steps.len() > 0 { prepare_loader(prefix, host)? }
     for s in steps { upgrade_step(mut db, prefix, host, n, cur, s, post, mut lines)? }
     .Some("${n.token()} ${cur.version.raw()} -> ${latest.version.raw()}")
@@ -660,6 +686,7 @@ fn reinstall_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n
         fail UseError.StaleSteps { name: n.token(), installed: cur.version.raw(), served: latest.version.raw() }
     }
     let steps = plan_for(mut db, host, n)?
+    let _ = gate_steps(steps, [n.clone()], cur.reason, names_installed(mut db)?, names_present(mut db)?, false, host.deny)?
     // everything that needs the network comes before the keg is removed
     let spent = Phases.zero()
     for s in steps { let _ = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: s.formula.name.token(), why: e } } } }

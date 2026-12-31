@@ -1,0 +1,149 @@
+namespace decant.app
+
+// docs/adr/0040: the administrator's deny lists, and the gate of ADR-0024 at `upgrade`, `reinstall` and `migrate`.
+
+fn host_with(deny: decant.core.Deny) -> decant.core.Host fails { decant.core.PrefixError } { host()?.with_deny(deny) }
+
+fn install_denied(names: Vec<str>, force: bool, deny: decant.core.Deny) -> Result<InstallReport, UseError> needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { decant.core.NameError, decant.core.PrefixError, std.sys.IoError } {
+    install_denied_with(names, InstallOpts { post: true, force, only_deps: false }, deny)?
+}
+
+fn install_denied_with(names: Vec<str>, opts: InstallOpts, deny: decant.core.Deny) -> Result<InstallReport, UseError> needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { decant.core.NameError, decant.core.PrefixError, std.sys.IoError } {
+    fake_loader()?
+    let h = host_with(deny)?
+    let r = roots(names)?
+    try { .Ok(install_formulae_with(PREFIX, h, r, opts)?) } catch { e => .Err(e) }
+}
+
+fn forbidden_text(r: Result<InstallReport, UseError>) -> str {
+    match r { .Err(UseError.Refused { why: decant.core.Refusal.Forbidden { text }, .. }) => text.clone(), _ => "" }
+}
+
+test "forbidden: a formula on the list is refused before any bottle is fetched, with or without --force" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let d = decant.core.Deny.parse("tool other", "", decant.core.Owner { name: "the admin", contact: "" })
+        assert forbidden_text(install_denied(["tool"], false, d)?) == "The installation of tool was forbidden by the admin\nin `$$DECANT_FORBIDDEN_FORMULAE`."
+        assert forbidden_text(install_denied(["tool"], true, d)?) != ""
+        assert !blob_asked()
+        assert list_kegs(PREFIX)?.len() == 0
+        // a formula that is not on it is installed
+        assert match install_denied(["lib"], false, d)? { .Ok(_) => true, .Err(_) => false }
+    }
+}
+
+test "forbidden: what a requested formula needs is checked too, and the message names both" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let d = decant.core.Deny.parse("lib", "", decant.core.Owner { name: "", contact: "write to it" })
+        assert forbidden_text(install_denied(["tool"], false, d)?) == "The installation of tool has a dependency on lib\nbut the lib formula was forbidden by you in `$$DECANT_FORBIDDEN_FORMULAE`.\nwrite to it"
+        assert !blob_asked()
+        assert list_kegs(PREFIX)?.len() == 0
+    }
+}
+
+test "forbidden: a formula whose licences are all forbidden is refused, one with a choice left is not" {
+    let w = registry_of([with_fields(published("gpl", "1.0", [], "G")?, ",\"license\":\"GPL-3.0-only\""), with_fields(published("either", "1.0", [], "E")?, ",\"license\":\"GPL-3.0-only OR MIT\""), with_fields(published("both", "1.0", [], "B")?, ",\"license\":\"MIT AND GPL-3.0-or-later\"")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let d = decant.core.Deny.parse("", "GPL-3.0", decant.core.Owner { name: "", contact: "" })
+        assert forbidden_text(install_denied(["gpl"], false, d)?) == "gpl's licenses are all forbidden by you in `$$DECANT_FORBIDDEN_LICENSES`:\n  GPL-3.0-only"
+        assert forbidden_text(install_denied(["both"], false, d)?).starts_with("both's licenses are all forbidden")
+        assert forbidden_text(install_denied(["either"], false, d)?) == ""
+        assert list_kegs(PREFIX)? == ["either 1.0 linked direct"]
+    }
+}
+
+test "forbidden: with --only-dependencies the requested formula itself is not checked, its dependencies are" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let only = InstallOpts { post: true, force: false, only_deps: true }
+        assert match install_denied_with(["tool"], only, decant.core.Deny.parse("lib", "", decant.core.Owner { name: "", contact: "" }))? { .Err(UseError.Refused { name, .. }) => name == "lib", _ => false }
+        assert match install_denied_with(["tool"], only, decant.core.Deny.parse("tool", "", decant.core.Owner { name: "", contact: "" }))? { .Ok(_) => true, .Err(_) => false }
+    }
+}
+
+fn upgrade_result(deny: decant.core.Deny) -> Result<(Vec<str>, PostLines, Vec<str>), UseError> needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let h = try { host()?.with_deny(deny) } catch { e => { return .Err(UseError.Io { what: "host" }) } }
+    try { .Ok(upgrade_formulae(PREFIX, h, [], true)?) } catch { e => .Err(e) }
+}
+
+/// The result of an upgrade; an error is the text of the first list.
+fn upgrade_with(deny: decant.core.Deny) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    match upgrade_result(deny) { .Ok(r) => r, .Err(e) => ([render_error(e)], PostLines.empty(), []) }
+}
+
+fn newer_with(extra: str) -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.0", [], "LIB1")?, with_fields(published("tool", "1.1", ["lib"], "TOOL11")?, extra), published("rival", "1.0", [], "RIVAL")?])
+}
+
+test "upgrade: a formula that is disabled now is not upgraded, says why, and the others are" {
+    let w = shop()?
+    let n = registry_of([published("lib", "1.1", [], "LIB11")?, with_fields(published("tool", "1.1", ["lib"], "TOOL11")?, ",\"disabled\":true,\"disable_reason\":\"unmaintained\"")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let got = upgrade_with(decant.core.Deny.none())
+            assert got.0 == ["lib 1.0 -> 1.1"]
+            assert got.1.refused.len() == 1 && got.1.refused[0].starts_with("tool: tool has been disabled because it is not maintained upstream!")
+        }
+        assert kegs_line()? == "lib 1.0 unlinked dependency, lib 1.1 linked dependency, tool 1.0 linked direct"
+        assert read("bin/tool")? == "TOOL1"
+    }
+}
+
+test "upgrade: a deprecated formula is upgraded with its warning, and a conflict with a linked formula skips it" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.0", ["lib"], "TOOL1")?, published("rival", "1.0", [], "RIVAL")?])
+    let dep = newer_with(",\"deprecated\":true,\"deprecation_reason\":\"unsupported\"")?
+    let v12 = registry_of([published("lib", "1.0", [], "LIB1")?, with_fields(published("tool", "1.2", ["lib"], "TOOL12")?, ",\"conflicts_with\":[\"rival\"],\"conflicts_with_reasons\":[\"same bin\"]"), published("rival", "1.0", [], "RIVAL")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { match try_install(["tool", "rival"])? { .Err(e) => { assert render_error(e) == "" }, .Ok(_) => {} } }
+        provide { FakeRegistry(dep.0.clone(), dep.1.clone()) } {
+            let got = upgrade_with(decant.core.Deny.none())
+            assert std.text.join(got.0, "|") == "tool 1.0 -> 1.1"
+            assert std.text.join(got.1.notes, "|") == "tool has been deprecated because it is not supported upstream!"
+        }
+        provide { FakeRegistry(v12.0.clone(), v12.1.clone()) } {
+            let got = upgrade_with(decant.core.Deny.none())
+            assert got.0.len() == 0 && got.1.refused.len() == 1 && got.1.refused[0].contains("conflicting formulae are installed:\n  rival: same bin")
+            assert !blob_asked()
+        }
+    }
+}
+
+test "upgrade: a formula that the administrator forbids is not upgraded either" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let got = upgrade_with(decant.core.Deny.parse("tool", "", decant.core.Owner { name: "", contact: "" }))
+            assert got.0.len() == 0 && got.1.refused.len() == 1 && got.1.refused[0].starts_with("tool: The installation of tool was forbidden by you")
+            assert read("bin/tool")? == "TOOL1"
+            assert !blob_asked()
+        }
+    }
+}
+
+test "reinstall: a refusal stops it before anything is removed" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let denied: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, host_with(decant.core.Deny.parse("tool", "", decant.core.Owner { name: "", contact: "" }))?, roots(["tool"])?, true)?) } catch { UseError.Refused { name, why } => .Err(UseError.Refused { name, why }), UseError.Io { what } => .Err(UseError.Io { what }), decant.core.PrefixError.Root => .Err(UseError.Io { what: "root" }), e => .Err(UseError.Io { what: "other" }) }
+        assert match denied { .Err(UseError.Refused { name, .. }) => name == "tool", _ => false }
+        assert read("bin/tool")? == "TOOL1"
+    }
+}
+
+test "migrate: a refusal of the new formula stops it before the old keg is touched" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["oldtool"])? }
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } {
+            let m: Result<(Vec<Migration>, PostLines), UseError> = try { .Ok(migrate_formula(PREFIX, host_with(decant.core.Deny.parse("tool", "", decant.core.Owner { name: "", contact: "" }))?, decant.core.ValidName.parse("tool")?, false)?) } catch { UseError.Refused { name, why } => .Err(UseError.Refused { name, why }), UseError.Io { what } => .Err(UseError.Io { what }), decant.core.PrefixError.Root => .Err(UseError.Io { what: "root" }), e => .Err(UseError.Io { what: "other" }) }
+            assert match m { .Err(UseError.Refused { name, .. }) => name == "tool", _ => false }
+            assert read("bin/oldtool")? == "OLD1"
+            assert !blob_asked()
+        }
+    }
+}

@@ -1,0 +1,182 @@
+namespace decant.core
+
+// An administrator's deny lists (docs/adr/0040): `DECANT_FORBIDDEN_FORMULAE` and `DECANT_FORBIDDEN_LICENSES`, Homebrew's `HOMEBREW_FORBIDDEN_FORMULAE` and `HOMEBREW_FORBIDDEN_LICENSES`
+// (`formula_installer.rb:1886`, `:2000`; `utils/spdx.rb:285`). Pure: the lists are read by the caller and checked against the formulae of a plan before any download.
+
+/// What an administrator forbids, who says so, and how to reach them.
+@derive(Eq, Show)
+pub struct Deny { formulae: Vec<str>, licenses: Vec<str>, owner: str, contact: str }
+
+pub fn Deny.none() -> Deny { Deny { formulae: [], licenses: [], owner: "you", contact: "" } }
+
+fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in std.text.split(text, " ") { for v in std.text.split(w, "\n") { let t = v.trim(); if t.len() > 0 { out.push(t) } } }
+    out
+}
+
+/// `text` with the first `from` (in any case) replaced by `to`.
+fn replace_first_nocase(text: str, from: str, to: str) -> str {
+    let at = match std.text.find_sub_in(text.lower(), 0, text.len(), from) { .Some(i) => i, .None => { return text.clone() } }
+    "${text[0..at]}${to}${text[at + from.len()..text.len()]}"
+}
+
+/// Who set the lists and how to reach them (`DECANT_FORBIDDEN_OWNER`, `DECANT_FORBIDDEN_OWNER_CONTACT`), "" for what is not said.
+pub struct Owner { name: str, contact: str }
+
+/// The lists as the variables hold them (words separated by white space). The licences are read as Homebrew does: "public domain", "cannot represent" and "truncated" (any case) are its
+/// three named licences. An empty owner name is "you", as in Homebrew.
+pub fn Deny.parse(formulae: str, licenses: str, who: Owner) -> Deny {
+    let named = licenses.clone()
+    for pair in [("public domain", "public_domain"), ("cannot represent", "cannot_represent"), ("truncated", "truncated")] { named = replace_first_nocase(named, pair.0, pair.1) }
+    Deny { formulae: words_of(formulae), licenses: words_of(named), owner: if who.name.len() > 0 { who.name.clone() } else { "you" }, contact: who.contact.clone() }
+}
+
+fn contact_line(d: Deny) -> str { if d.contact.len() > 0 { "\n${printable(d.contact)}" } else { "" } }
+
+/// The refusal for a formula that is itself forbidden (Homebrew's wording), or for one a requested formula needs.
+pub fn Deny.formula_refusal(d: Deny, requested: str, name: str) -> Option<str> {
+    if !d.formulae.contains(name) { return .None }
+    if requested == name { return .Some("The installation of ${printable(name)} was forbidden by ${printable(d.owner)}\nin `$$DECANT_FORBIDDEN_FORMULAE`.${contact_line(d)}") }
+    .Some("The installation of ${printable(requested)} has a dependency on ${printable(name)}\nbut the ${printable(name)} formula was forbidden by ${printable(d.owner)} in `$$DECANT_FORBIDDEN_FORMULAE`.${contact_line(d)}")
+}
+
+/// The refusal for a formula whose licences are all forbidden (`license` is its SPDX expression, as the API gives it), or for a dependency of a requested one.
+pub fn Deny.license_refusal(d: Deny, requested: str, name: str, license: str) -> Option<str> {
+    if d.licenses.len() == 0 || license.len() == 0 || !license_forbidden(license, d.licenses) { return .None }
+    if requested == name { return .Some("${printable(name)}'s licenses are all forbidden by ${printable(d.owner)} in `$$DECANT_FORBIDDEN_LICENSES`:\n  ${printable(license)}${contact_line(d)}") }
+    .Some("The installation of ${printable(requested)} has a dependency on ${printable(name)} where all\nits licenses were forbidden by ${printable(d.owner)} in `$$DECANT_FORBIDDEN_LICENSES`:\n  ${printable(license)}${contact_line(d)}")
+}
+
+// ---- SPDX expressions ----------------------------------------------------------------------------------------------------------------------
+
+/// The words of an SPDX expression: identifiers, `AND`, `OR`, `WITH` and the two brackets.
+fn spdx_tokens(expr: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    for i in 0..expr.len() {
+        let c = expr.byte(i)
+        if c == 40u8 || c == 41u8 {
+            if cur.len() > 0 { out.push(cur.clone()); cur = "" }
+            out.push(if c == 40u8 { "(" } else { ")" })
+        } else if c == 32u8 || c == 9u8 || c == 10u8 {
+            if cur.len() > 0 { out.push(cur.clone()); cur = "" }
+        } else {
+            cur = "${cur}${expr[i..i + 1]}"
+        }
+    }
+    if cur.len() > 0 { out.push(cur) }
+    out
+}
+
+/// What Homebrew calls the three licences it names (`LicenseRef-Homebrew-public-domain` is `public_domain`), any other identifier as it is.
+fn spdx_name(id: str) -> str {
+    if !id.starts_with("LicenseRef-Homebrew-") { return id.clone() }
+    let sym = id[20..id.len()].lower().replace("-", "_")
+    if sym == "public_domain" || sym == "cannot_represent" || sym == "truncated" { sym } else { id.clone() }
+}
+
+/// Where the reading of an expression is, and whether it went wrong.
+struct Cursor { t: Vec<str>, at: u64, bad: bool }
+
+fn is_word(w: str) -> bool { w != "(" && w != ")" && w != "AND" && w != "OR" && w != "WITH" }
+
+/// `a OR b`: forbidden when every operand is (Homebrew's `any_of`).
+fn forbid_or(mut c: Cursor, forbidden: Vec<str>) -> bool {
+    let all = forbid_and(mut c, forbidden)
+    while c.at < c.t.len() && c.t[c.at] == "OR" { c.at = c.at + 1; let next = forbid_and(mut c, forbidden); all = all && next }
+    all
+}
+
+/// `a AND b`: forbidden when any operand is (`all_of`).
+fn forbid_and(mut c: Cursor, forbidden: Vec<str>) -> bool {
+    let any = forbid_atom(mut c, forbidden)
+    while c.at < c.t.len() && c.t[c.at] == "AND" { c.at = c.at + 1; let next = forbid_atom(mut c, forbidden); any = any || next }
+    any
+}
+
+/// A licence, `id WITH exception` (the exception does not matter: the key is the licence), or a bracketed expression.
+fn forbid_atom(mut c: Cursor, forbidden: Vec<str>) -> bool {
+    if c.at >= c.t.len() { c.bad = true; return false }
+    if c.t[c.at] == "(" {
+        c.at = c.at + 1
+        let inner = forbid_or(mut c, forbidden)
+        if c.at < c.t.len() && c.t[c.at] == ")" { c.at = c.at + 1 } else { c.bad = true }
+        return inner
+    }
+    if !is_word(c.t[c.at]) { c.bad = true; return false }
+    let id = c.t[c.at].clone()
+    c.at = c.at + 1
+    if c.at < c.t.len() && c.t[c.at] == "WITH" {
+        c.at = c.at + 1
+        if c.at < c.t.len() && is_word(c.t[c.at]) { c.at = c.at + 1 } else { c.bad = true }
+    }
+    licenses_include(spdx_name(id), forbidden)
+}
+
+/// Whether an SPDX expression is forbidden by `forbidden` as `HOMEBREW_FORBIDDEN_LICENSES` forbids it (`SPDX.licenses_forbid_installation?`): an `OR` only when every choice is, an `AND` when
+/// any part is. An expression that does not parse forbids nothing.
+pub fn license_forbidden(expr: str, forbidden: Vec<str>) -> bool {
+    let c = Cursor { t: spdx_tokens(expr), at: 0, bad: false }
+    let got = forbid_or(mut c, forbidden)
+    got && !c.bad && c.at == c.t.len()
+}
+
+// ---- one licence against the list -----------------------------------------------------------------------------------------------------------
+
+/// A licence split as `license_version_info` does: the name before `-<version>`, the version, and whether later versions are meant (`+` or `-or-later`). No version: the name is all of it.
+@derive(Eq, Show)
+struct VersionInfo { name: str, version: Option<str>, later: bool }
+
+fn is_version_char(c: u8) -> bool { (c >= 48u8 && c <= 57u8) || c == 46u8 }
+
+/// What follows a version: nothing, `+`, `-only` or `-or-later` (`Some(later)`), or something else (`None`).
+fn later_of(rest: str) -> Option<bool> {
+    if rest == "" || rest == "-only" { return .Some(false) }
+    if rest == "+" || rest == "-or-later" { return .Some(true) }
+    .None
+}
+
+/// The match of `/-(?<version>[0-9.]+)(?:-.*?)??(?<or_later>\+|-only|-or-later)?$/` that starts at the dash at `at`, as (end of the match's start, version, later).
+fn version_at(s: str, at: u64) -> Option<(str, bool)> {
+    let j = at + 1
+    while j < s.len() && is_version_char(s.byte(j)) { j = j + 1 }
+    if j == at + 1 { return .None }
+    let version = s[at + 1..j].clone()
+    let rest = s[j..s.len()].clone()
+    match later_of(rest) { .Some(l) => { return .Some((version, l)) }, .None => {} }
+    if !rest.starts_with("-") { return .None }
+    // the lazy `.*?` takes as little as will do
+    for k in 1..rest.len() + 1 {
+        match later_of(rest[k..rest.len()].clone()) { .Some(l) => { return .Some((version, l)) }, .None => {} }
+    }
+    .None
+}
+
+fn version_info(license: str) -> VersionInfo {
+    for i in 0..license.len() {
+        if license.byte(i) != 45u8 { continue }
+        match version_at(license, i) {
+            .Some(m) => { return VersionInfo { name: license[0..i].clone(), version: .Some(m.0.clone()), later: m.1 } },
+            .None => {},
+        }
+    }
+    VersionInfo { name: license.clone(), version: .None, later: false }
+}
+
+/// `forbidden_licenses_include?`: the licence is on the list, or the list has the same licence in a version that covers it (`GPL-2.0-or-later` covers `GPL-3.0`; `GPL-3.0` covers `GPL-3.0-only`).
+/// Versions are compared as text, as Homebrew does.
+fn licenses_include(license: str, forbidden: Vec<str>) -> bool {
+    if forbidden.contains(license) { return true }
+    let have = version_info(license)
+    for f in forbidden { if covers(version_info(f), have) { return true } }
+    false
+}
+
+/// Whether a forbidden licence `want` covers `have`: the same name, and the same version or, when later versions are meant, a version that is not newer.
+fn covers(want: VersionInfo, have: VersionInfo) -> bool {
+    if want.name != have.name { return false }
+    let wv = match want.version.clone() { .Some(v) => v, .None => { return false } }
+    let hv = match have.version.clone() { .Some(v) => v, .None => { return false } }
+    (want.later && wv <= hv) || wv == hv
+}

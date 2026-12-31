@@ -26,6 +26,8 @@ pub enum Refusal {
     Disabled { text: str },
     /// The linked formulae in the way, each with its reason.
     Conflicts { with: Vec<(str, str)> },
+    /// An administrator forbids it (`DECANT_FORBIDDEN_FORMULAE`, `DECANT_FORBIDDEN_LICENSES`; docs/adr/0040): the whole sentence. `--force` does not get past it.
+    Forbidden { text: str },
 }
 
 /// Homebrew's phrase for a reason symbol (`FORMULA_DEPRECATE_DISABLE_REASONS`); any other text is used as it is.
@@ -75,4 +77,12 @@ pub fn Formula.gate(f: Formula, linked: Set<str>, links: bool) -> Result<Option<
         if with.len() > 0 { return .Err(Refusal.Conflicts { with }) }
     }
     .Ok(f.standing_text())
+}
+
+/// Whether the deny lists of the administrator forbid `f`, asked for as `requested` (the name the user gave, or the formula itself): the formula by name, then its licences.
+pub fn Formula.forbidden(f: Formula, d: Deny, requested: str) -> Result<(), Refusal> {
+    let name = f.name.token()
+    match d.formula_refusal(requested, name) { .Some(text) => { return .Err(Refusal.Forbidden { text }) }, .None => {} }
+    match d.license_refusal(requested, name, f.about.license) { .Some(text) => { return .Err(Refusal.Forbidden { text }) }, .None => {} }
+    .Ok(())
 }
