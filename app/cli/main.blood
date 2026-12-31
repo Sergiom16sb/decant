@@ -278,6 +278,15 @@ priv fn do_list(prefix: str, raw: Vec<str>, opts: decant.app.ListOpts) -> u8 nee
     if shown.failed { 1 } else { 0 }
 }
 
+/// `fetch [--deps] NAME...` (ADR-0050).
+priv fn do_fetch(prefix: str, host: decant.core.Host, raw: Vec<str>, with_deps: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = formula_names(prefix, typed)
+    let got = try { decant.app.fetch_formulae(prefix, host, names, with_deps)? } catch { e => { return code_of(e) } }
+    lines(got)
+    0
+}
+
 priv fn do_info(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = formula_names(prefix, typed)
@@ -661,6 +670,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
         .Cleanup { dry_run, prune_days, names, autoremove } => do_cleanup(root, host, names, dry_run, prune_days, autoremove),
         .Info { names } => do_info(root, host, names),
+        .Fetch { names, deps } => do_fetch(root, host, names, deps),
         .Leaves { filter } => do_leaves(root, filter),
         .Outdated { names, show } => do_outdated(root, names, show),
         .Deps { names, opts } => do_deps(root, host, names, opts),
@@ -671,7 +681,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
 /// The commands that look at `Interrupt` between steps: the ones that download. The others are short, and a
 /// Ctrl-C ends them at once, which the design survives (docs/ARCHITECTURE.md 5.4).
 priv fn polls(cmd: Cmd) -> bool {
-    match cmd { .Install { dry_run, .. } => !dry_run, .Upgrade { .. } => true, .Reinstall { .. } => true, .Doctor { deps, .. } => deps, _ => false }
+    match cmd { .Install { dry_run, .. } => !dry_run, .Upgrade { .. } => true, .Reinstall { .. } => true, .Fetch { .. } => true, .Doctor { deps, .. } => deps, _ => false }
 }
 
 /// The command on a worker task, and this thread watching the signals: the first Ctrl-C asks the command to stop

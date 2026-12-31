@@ -34,6 +34,8 @@ pub enum Cmd {
     Cellar { names: Vec<str> },
     Cache,
     Config,
+    /// `fetch [--deps] NAME...`.
+    Fetch { names: Vec<str>, deps: bool },
     /// `desc [-s|-n|-d] TEXT...` searches (`field` is set); `desc NAME...` names formulae (`field` is none).
     Desc { words: Vec<str>, field: Option<decant.app.DescField> },
     Formulae,
@@ -86,12 +88,12 @@ fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
 
 /// The commands that read formula metadata from the registry, and so from the signed index when `--verify-index` is on.
 pub fn reads_index(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Migrate { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, .Search { .. } => true, .Desc { .. } => true, .Formulae => true, .Home { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
+    match cmd { .Install { .. } => true, .Fetch { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Migrate { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, .Search { .. } => true, .Desc { .. } => true, .Formulae => true, .Home { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
 }
 
 /// The commands that download bottles, and so can check their attestations (`--verify-attestations`, ADR-0036).
 pub fn downloads_bottles(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Migrate { .. } => true, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Migrate { .. } => true, .Fetch { .. } => true, _ => false }
 }
 
 /// `--prefix DIR`, `--verify-index` and `--verify-attestations` may come before or after the command word; every other flag belongs to a command.
@@ -365,6 +367,11 @@ fn parse_where(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             let names = split_flags(tail, flags_of("prefix"), mut found)?
             if has(found, "--installed") && names.len() == 0 { return .Err(UsageError.NeedsFlag { flag: "--installed", needs: "a formula name" }) }
             .Ok(Cmd.Prefix { names, installed: has(found, "--installed") })
+        },
+        "fetch" => {
+            let names = split_flags(tail, flags_of("fetch"), mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "fetch" }) }
+            .Ok(Cmd.Fetch { names, deps: has(found, "--deps") })
         },
         "cellar" => { let names = split_flags(tail, flags_of("cellar"), mut found)?; .Ok(Cmd.Cellar { names }) },
         "cache" => { let names = split_flags(tail, flags_of("cache"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cache" }) }; .Ok(Cmd.Cache) },

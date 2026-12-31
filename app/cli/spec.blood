@@ -54,6 +54,7 @@ pub fn specs() -> Vec<Spec> {
         spec("formulae", "List the names of all formulae", [], Words.Nothing),
         spec("home", "Print the homepage of formulae", ["--formula", "--formulae"], Words.Formula),
         spec("missing", "List installed formulae whose dependencies are not installed", ["--hide="], Words.Installed),
+        spec("fetch", "Download and verify the bottles of formulae without installing them", ["--deps", "--formula", "--formulae"], Words.Formula),
         spec("leaves", "List the installed formulae that no other installed formula needs", ["--installed-on-request", "-r", "--installed-as-dependency", "-p"], Words.Nothing),
         spec("outdated", "List the installed formulae that have a newer version", ["-q", "--quiet", "-v", "--verbose", "--json"], Words.Installed),
         spec("deps", "Show the dependencies of formulae", ["--installed", "-1", "--direct", "--union"], Words.Formula),

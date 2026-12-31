@@ -267,3 +267,12 @@ test "args: install --as-dependency, --skip-link and --force-bottle" {
     assert match listed(["install", "--as-dependency", "--skip-link", "--force-bottle", "jq"]) { .Ok(Cmd.Install { opts, .. }) => opts.as_dependency && opts.skip_link && opts.force_bottle && opts.post && !opts.force, _ => false }
     assert match listed(["install", "jq"]) { .Ok(Cmd.Install { opts, .. }) => !opts.as_dependency && !opts.skip_link && !opts.force_bottle, _ => false }
 }
+
+test "args: fetch takes names and --deps, and reads the index like the commands that install" {
+    assert listed(["fetch", "jq", "wget"]) == .Ok(Cmd.Fetch { names: ["jq", "wget"], deps: false })
+    assert listed(["fetch", "--deps", "--formula", "jq"]) == .Ok(Cmd.Fetch { names: ["jq"], deps: true })
+    assert listed(["fetch"]) == .Err(UsageError.MissingName { cmd: "fetch" })
+    assert listed(["fetch", "--force", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
+    assert parsed(["--verify-index", "fetch", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Fetch { names: ["jq"], deps: false }, verify_index: true, attest: false })
+    assert parsed(["--verify-attestations", "fetch", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Fetch { names: ["jq"], deps: false }, verify_index: false, attest: true })
+}
