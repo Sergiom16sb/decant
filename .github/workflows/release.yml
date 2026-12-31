@@ -122,7 +122,7 @@ jobs:
 
           Each archive holds the \`decant\` binary, decant's licences (MIT or Apache-2.0), and Blood's licence and third-party notices, which apply to the runtime and standard library inside the binary.
 
-          Check a download with \`shasum -a 256 -c SHA256SUMS\` (or \`sha256sum -c\`). The Linux binaries are built on Ubuntu 22.04 and need glibc 2.35 or newer. The macOS binary is neither signed nor notarized: Gatekeeper blocks it until \`xattr -d com.apple.quarantine decant\`.
+          Check a download with \`shasum -a 256 -c SHA256SUMS\` (or \`sha256sum -c\`). The Linux binaries are built on Ubuntu 22.04 (glibc 2.35). The macOS binary is neither signed nor notarized: Gatekeeper blocks it until \`xattr -d com.apple.quarantine decant\`.
 
           $(cat SHA256SUMS | sed 's/^/    /')
           EOF
