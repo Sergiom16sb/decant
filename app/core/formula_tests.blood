@@ -182,3 +182,10 @@ test "about: desc, homepage, license and the source path are read; absent, null 
     assert f.version.raw() == "1.25.0_1"
     assert f.about.stable == "1.25.0"
 }
+
+test "oldnames: plain names are kept in order; a slash, the formula's own name, a repeat, a bad character and a non-string are dropped; none is not an error" {
+    assert decode(with_aliases("\"oldnames\":[\"old\",\"older\",\"x/y\",\"python@3.15\",\"old\",\"Bad Name\",7],"))?.oldnames == ["old", "older"]
+    assert decode(with_aliases("\"oldnames\":[\"old\"],\"aliases\":[\"alias\"],"))?.aliases == ["alias"]
+    assert decode(with_aliases(""))?.oldnames == []
+    assert decode(with_aliases("\"oldnames\":null,"))?.oldnames == []
+}

@@ -1,0 +1,154 @@
+namespace decant.app
+
+// `migrate_formula` (docs/adr/0038): `oldtool` is what `tool` was called; `user` needs it.
+
+fn renamed() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.0", [], "LIB1")?, described(published("tool", "1.0", ["lib"], "TOOL1")?, "\"oldnames\":[\"oldtool\",\"ancient\"]"), published("wrapper", "1.0", ["tool"], "W1")?])
+}
+
+fn before() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.0", [], "LIB1")?, published("oldtool", "1.0", ["lib"], "OLD1")?, published("user", "1.0", ["oldtool"], "USER1")?])
+}
+
+/// The kegs of `name` and what each needs.
+fn needs_of(name: str) -> str needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    let out: Vec<str> = []
+    for k in decant.db.kegs_named(mut db, decant.core.ValidName.parse(name)?)? { out.push(std.text.join(decant.db.deps_of(mut db, k.id)?, "+")) }
+    std.text.join(out, ",")
+}
+
+/// Every keg of `who` is recorded as needing `dep` too.
+fn also_needs(who: str, dep: str) needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    for k in decant.db.kegs_named(mut db, decant.core.ValidName.parse(who)?)? { decant.db.add_deps(mut db, k.id, [decant.core.ValidName.parse(dep)?])? }
+}
+
+fn migrate(target: str, dry_run: bool) -> (Vec<Migration>, PostLines) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { decant.core.PrefixError, decant.core.NameError, UseError } {
+    migrate_formula(PREFIX, host()?, decant.core.ValidName.parse(target)?, dry_run)?
+}
+
+test "migrate: the formula is installed under its new name, what needed the old name needs the new one, and opt/<old> leads to it" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["user"])? }
+        assert kegs_line()? == "lib 1.0 linked dependency, oldtool 1.0 linked dependency, user 1.0 linked direct"
+        assert read("bin/oldtool")? == "OLD1"
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } {
+            let got = migrate("tool", false)?
+            // `ancient` is another old name of `tool`, and is not installed
+            assert got.0 == [Migration { old: "oldtool", new: "tool", versions: ["1.0"] }]
+        }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked dependency, user 1.0 linked direct"
+        assert read("bin/tool")? == "TOOL1" && !exists("bin/oldtool")? && !exists("Cellar/oldtool")?
+        assert needs_of("user")? == "tool"
+        assert std.sys.Fs.read_link("${PREFIX}/opt/oldtool")? == "../Cellar/tool/1.0"
+        assert std.sys.Fs.read_link("${PREFIX}/opt/tool")? == "../Cellar/tool/1.0"
+    }
+}
+
+test "migrate: a formula that was asked for stays asked for, and one that was pinned stays pinned" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["oldtool"])? }
+        let _ = pin_formulae(PREFIX, roots(["oldtool"])?)?
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } { let _ = migrate("tool", false)? }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        let db = open_db()?
+        defer decant.db.State.close(move db)
+        assert decant.db.pinned_version(mut db, decant.core.ValidName.parse("tool")?)? == Option.Some("1.0")
+        assert decant.db.pinned_version(mut db, decant.core.ValidName.parse("oldtool")?)?.is_none()
+    }
+}
+
+test "migrate: a dependency stays a dependency, so autoremove still takes it when nothing needs it" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["user"])? }
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } { let _ = migrate("tool", false)? }
+        let _ = uninstall_formulae(PREFIX, host()?, roots(["user"])?, false)?
+        assert autoremove_formulae(PREFIX, host()?, false)? == ["tool 1.0", "lib 1.0"]
+    }
+}
+
+test "migrate: with --dry-run nothing changes; a formula that has no installed old name has nothing to migrate" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["user"])? }
+        let was = kegs_line()?
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } {
+            let got = migrate("tool", true)?
+            assert got.0 == [Migration { old: "oldtool", new: "tool", versions: ["1.0"] }]
+            assert kegs_line()? == was
+            assert needs_of("user")? == "oldtool"
+            // `lib` is a formula with no old names
+            assert migrate("lib", false)?.0.len() == 0
+            assert kegs_line()? == was
+        }
+    }
+}
+
+test "migrate: when the new formula is installed already, the old kegs are only removed, and it keeps being asked for if the old one was" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["oldtool"])? }
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } {
+            let _ = try_install(["tool"])?
+            assert kegs_line()? == "lib 1.0 linked dependency, oldtool 1.0 linked direct, tool 1.0 linked direct"
+            // both want `lib`; `tool` and `oldtool` do not share files, so both are linked
+            let got = migrate("tool", false)?
+            assert got.0.len() == 1
+        }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        assert std.sys.Fs.read_link("${PREFIX}/opt/oldtool")? == "../Cellar/tool/1.0"
+    }
+}
+
+test "migrate: asked for under the old name, installed as a dependency under the new one: it is asked for afterwards" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["oldtool"])? }
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } {
+            let _ = try_install(["wrapper"])?
+            assert kegs_line()? == "lib 1.0 linked dependency, oldtool 1.0 linked direct, tool 1.0 linked dependency, wrapper 1.0 linked direct"
+            let _ = migrate("tool", false)?
+        }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct, wrapper 1.0 linked direct"
+    }
+}
+
+test "migrate: a keg that listed both names needs the new one once" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["user"])? }
+        also_needs("user", "tool")?
+        assert needs_of("user")? == "oldtool+tool"
+        provide { FakeRegistry(r.0.clone(), r.1.clone()) } { let _ = migrate("tool", false)? }
+        assert needs_of("user")? == "tool"
+    }
+}
+
+test "migrate: what the new formula needs is fetched before the old keg is touched, so a download that fails changes nothing" {
+    let b = before()?
+    let r = renamed()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(b.0.clone(), b.1.clone()) } { let _ = try_install(["user"])? }
+        let was = kegs_line()?
+        // the formulae are served, the bottles are not
+        provide { FakeRegistry(r.0.clone(), []) } {
+            let got: Result<(Vec<Migration>, PostLines), UseError> = try { .Ok(migrate("tool", false)?) } catch { UseError.Fetch { name, why } => .Err(UseError.Fetch { name, why }), UseError.Io { what } => .Err(UseError.Io { what }), decant.core.PrefixError.Root => .Err(UseError.Io { what: "root" }), e => .Err(UseError.Io { what: "other" }) }
+            assert match got { .Err(UseError.Fetch { name, .. }) => name == "tool", _ => false }
+        }
+        assert kegs_line()? == was
+        assert read("bin/oldtool")? == "OLD1" && needs_of("user")? == "oldtool"
+    }
+}

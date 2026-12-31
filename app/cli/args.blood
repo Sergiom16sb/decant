@@ -19,6 +19,8 @@ pub enum Cmd {
     Search { query: str, desc: bool },
     Uses { names: Vec<str>, recursive: bool, installed: bool, include: decant.app.UsesInclude },
     Unpin { names: Vec<str> },
+    /// `migrate [-n] NAME...`: formulae installed under a name they were renamed from, put in place under the new one (docs/adr/0038).
+    Migrate { names: Vec<str>, dry_run: bool },
     Link { names: Vec<str>, force: bool },
     List,
     Doctor { fix: bool, deps: bool },
@@ -71,12 +73,12 @@ fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
 
 /// The commands that read formula metadata from the registry, and so from the signed index when `--verify-index` is on.
 pub fn reads_index(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, .Search { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Migrate { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, .Search { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
 }
 
 /// The commands that download bottles, and so can check their attestations (`--verify-attestations`, ADR-0036).
 pub fn downloads_bottles(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Migrate { .. } => true, _ => false }
 }
 
 /// `--prefix DIR`, `--verify-index` and `--verify-attestations` may come before or after the command word; every other flag belongs to a command.
@@ -209,6 +211,11 @@ fn parse_keg_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             let names = split_flags(tail, flags_of("unpin"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "unpin" }) }
             .Ok(Cmd.Unpin { names })
+        },
+        "migrate" => {
+            let names = split_flags(tail, flags_of("migrate"), mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "migrate" }) }
+            .Ok(Cmd.Migrate { names, dry_run: has(found, "--dry-run") || has(found, "-n") })
         },
         "link" => {
             let names = split_flags(tail, flags_of("link"), mut found)?

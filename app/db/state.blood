@@ -196,6 +196,12 @@ pub fn all_pins(mut db: State) -> Vec<(str, str)> needs { std.sys.Fs } fails { D
     out
 }
 
+/// Every dependency row that names `old` names `new` instead (docs/adr/0038); a keg that listed both keeps one row.
+pub fn rename_dep(mut db: State, old: decant.core.ValidName, new: decant.core.ValidName) needs { std.sys.Fs } fails { DbError } {
+    let _ = run(mut db.db, "UPDATE OR IGNORE deps SET dep_name = ? WHERE dep_name = ?", [text(new.token()), text(old.token())])?
+    let _ = run(mut db.db, "DELETE FROM deps WHERE dep_name = ?", [text(old.token())])?
+}
+
 /// Every link path in the ledger, for `doctor`.
 pub fn all_link_paths(mut db: State) -> Vec<str> needs { std.sys.Fs } fails { DbError } {
     let rs = ask(mut db.db, "SELECT link_path FROM links ORDER BY id", [])?
