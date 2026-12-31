@@ -31,6 +31,7 @@ priv fn usage_text(e: UsageError) -> str {
         .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
         .Conflict { a, b } => "${a} and ${b} cannot be given together",
         .NeedsFlag { flag, needs } => "${flag} goes with ${needs}",
+        .NeedsOneName { flag } => "${flag} needs exactly one formula name",
         .NeedsShell => "completions needs a shell: ${std.text.join(completion_shells(), ", ")}",
         .BadShell { value } => "there are no completions for ${decant.core.printable(value)} (${std.text.join(completion_shells(), ", ")})",
         .NoBottles { cmd } => "--verify-attestations checks the build provenance of the bottles that install, upgrade, reinstall and migrate download; ${cmd} downloads none",
@@ -159,11 +160,22 @@ priv fn do_autoremove(prefix: str, host: decant.core.Host, dry_run: bool) -> u8 
     0
 }
 
+/// How `upgrade` was asked to run, from the parsed command; the minimum version was checked when the arguments were read.
+priv fn upgrade_run_of(cmd: Cmd) -> decant.app.UpgradeRun {
+    match cmd {
+        .Upgrade { post, dry_run, overwrite, force, minimum, .. } => {
+            let min: Option<decant.core.PkgVersion> = match minimum { .Some(v) => match decant.core.PkgVersion.parse(v) { .Ok(p) => Option.Some(p), .Err(_) => Option.None }, .None => Option.None }
+            decant.app.UpgradeRun { post, dry_run, overwrite, force, minimum: min }
+        },
+        _ => decant.app.UpgradeRun.plain(),
+    }
+}
+
 priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, run: decant.app.UpgradeRun, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let dry_run = run.dry_run
-    let got = try { if dry_run { decant.app.upgrade_preview(prefix, host, names)? } else if run.overwrite { decant.app.upgrade_overwriting(prefix, host, names, run.post)? } else { decant.app.upgrade_formulae(prefix, host, names, run.post)? } } catch { e => { return code_of(e) } }
+    let got = try { decant.app.upgrade_run(prefix, host, names, run)? } catch { e => { return code_of(e) } }
     if got.0.len() == 0 && got.2.len() == 0 { out("nothing to upgrade") }
     for d in got.0 { out("${if dry_run { "would upgrade" } else { "upgraded" }} ${d}") }
     // what Homebrew says of the pinned ones that are out of date; it fails only when they were named
@@ -177,10 +189,10 @@ priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, run: deca
     status
 }
 
-priv fn do_reinstall(prefix: str, host: decant.core.Host, raw: Vec<str>, post: bool, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+priv fn do_reinstall(prefix: str, host: decant.core.Host, raw: Vec<str>, opts: decant.app.InstallOpts, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
-    let got = try { decant.app.reinstall_formulae(prefix, host, names, post)? } catch { e => { return code_of(e) } }
+    let got = try { decant.app.reinstall_formulae(prefix, host, names, opts)? } catch { e => { return code_of(e) } }
     for d in got.0 { out("reinstalled ${d}") }
     let status = report_post(got.1)
     auto_clean(prefix, host, got.0, auto)
@@ -572,7 +584,7 @@ priv fn serve_vulnerable(r: Resolved, host: decant.core.Host) -> u8 needs { std.
     for n in got.0 { chosen.push(n.token()) }
     out("vulnerable and outdated: ${std.text.join(chosen, ", ")}")
     match r.cmd {
-        .Upgrade { post, dry_run, overwrite, .. } => provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { do_upgrade(r.root, host, chosen, decant.app.UpgradeRun { post, dry_run, overwrite }, r.auto) },
+        .Upgrade { .. } => provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { do_upgrade(r.root, host, chosen, upgrade_run_of(r.cmd), r.auto) },
         _ => 1,
     }
 }
@@ -695,8 +707,8 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Install { names, dry_run, opts } => do_install(root, host, names, dry_run, opts, auto),
         .Uninstall { names, force, autoremove, ignore_dependencies, dry_run } => do_uninstall(root, host, names, decant.app.UninstallOpts { force, autoremove, ignore_dependencies, dry_run }),
         .Autoremove { dry_run } => do_autoremove(root, host, dry_run),
-        .Upgrade { names, post, dry_run, overwrite, .. } => do_upgrade(root, host, names, decant.app.UpgradeRun { post, dry_run, overwrite }, auto),
-        .Reinstall { names, post } => do_reinstall(root, host, names, post, auto),
+        .Upgrade { names, .. } => do_upgrade(root, host, names, upgrade_run_of(cmd), auto),
+        .Reinstall { names, post, force } => do_reinstall(root, host, names, decant.app.InstallOpts { post, force, ..decant.app.InstallOpts.plain() }, auto),
         .Migrate { names, dry_run } => do_migrate(root, host, names, dry_run),
         .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),

@@ -8,8 +8,8 @@ pub enum Cmd {
     Install { names: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts },
     Uninstall { names: Vec<str>, force: bool, autoremove: bool, ignore_dependencies: bool, dry_run: bool },
     Autoremove { dry_run: bool },
-    Upgrade { names: Vec<str>, post: bool, dry_run: bool, vulnerable: bool, severity: Option<decant.core.Severity>, overwrite: bool },
-    Reinstall { names: Vec<str>, post: bool },
+    Upgrade { names: Vec<str>, post: bool, dry_run: bool, vulnerable: bool, severity: Option<decant.core.Severity>, overwrite: bool, force: bool, minimum: Option<str> },
+    Reinstall { names: Vec<str>, post: bool, force: bool },
     Postinstall { names: Vec<str> },
     Rollback { name: str },
     Unlink { names: Vec<str>, dry_run: bool },
@@ -79,6 +79,8 @@ pub enum UsageError {
     BadValue { flag: str, value: str },
     /// A flag that only means something with another (`--include-aliases` without `--quiet`).
     NeedsFlag { flag: str, needs: str },
+    /// A flag that is about one formula, given with none or several (`--minimum-version`).
+    NeedsOneName { flag: str },
     /// `completions` without a shell.
     NeedsShell,
     /// `completions SHELL` for a shell that has no script.
@@ -170,7 +172,7 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         "reinstall" => {
             let names = split_flags(tail, flags_of("reinstall"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "reinstall" }) }
-            .Ok(Cmd.Reinstall { names, post: !has(found, "--no-post-install") })
+            .Ok(Cmd.Reinstall { names, post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f") })
         },
         "postinstall" => {
             let names = split_flags(tail, flags_of("postinstall"), mut found)?
@@ -252,6 +254,8 @@ fn parse_cleanup(tail: Vec<str>) -> Result<Cmd, UsageError> {
         days = n
     }
     let names = split_flags(rest, flags_of("cleanup"), mut found)?
+    // `-s` scrubs the cache whatever its age: what `--prune=all` says (docs/adr/0056)
+    if has(found, "--scrub") || has(found, "-s") { days = 0 }
     // a cleanup of the whole prefix autoremoves, one of named formulae does not (`Cleanup#clean!`, `cleanup.rb:466`)
     .Ok(Cmd.Cleanup { dry_run: has(found, "--dry-run") || has(found, "-n"), prune_days: days, autoremove: names.len() == 0, names })
 }
@@ -438,15 +442,27 @@ fn parse_upgrade(tail: Vec<str>) -> Result<Cmd, UsageError> {
     let found: Vec<str> = []
     let rest: Vec<str> = []
     let severity: Option<decant.core.Severity> = Option.None
+    let minimum: Option<str> = Option.None
     for t in tail {
-        if !t.starts_with("--severity=") { rest.push(t.clone()); continue }
-        let v: str = t[11..t.len()].clone()
-        match decant.core.severity_named(v) { .Some(s) => { severity = .Some(s) }, .None => { return .Err(UsageError.BadValue { flag: "--severity", value: v.clone() }) } }
+        if t.starts_with("--severity=") {
+            let v: str = t[11..t.len()].clone()
+            match decant.core.severity_named(v) { .Some(s) => { severity = .Some(s) }, .None => { return .Err(UsageError.BadValue { flag: "--severity", value: v.clone() }) } }
+            continue
+        }
+        let at: u64 = if t.starts_with("--minimum-version=") { 18 } else if t.starts_with("--min-version=") { 14 } else { 0 }
+        if at > 0 {
+            let v: str = t[at..t.len()].clone()
+            match decant.core.PkgVersion.parse(v) { .Ok(_) => { minimum = .Some(v.clone()) }, .Err(_) => { return .Err(UsageError.BadValue { flag: "--minimum-version", value: v.clone() }) } }
+            continue
+        }
+        rest.push(t.clone())
     }
     let names = split_flags(rest, flags_of("upgrade"), mut found)?
     let vulnerable = has(found, "--vulnerable")
     if severity.is_some() && !vulnerable { return .Err(UsageError.NeedsFlag { flag: "--severity", needs: "--vulnerable" }) }
-    .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install"), dry_run: has(found, "--dry-run") || has(found, "-n"), vulnerable, severity, overwrite: has(found, "--overwrite") })
+    if minimum.is_some() && names.len() != 1 { return .Err(UsageError.NeedsOneName { flag: "--minimum-version" }) }
+    if minimum.is_some() && vulnerable { return .Err(UsageError.Conflict { a: "--minimum-version", b: "--vulnerable" }) }
+    .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install"), dry_run: has(found, "--dry-run") || has(found, "-n"), vulnerable, severity, overwrite: has(found, "--overwrite"), force: has(found, "--force") || has(found, "-f"), minimum })
 }
 
 /// `doctor [--fix] [--deps] [--list-checks] [CHECK...]`: the words are the names of checks (`decant doctor --list-checks`).
