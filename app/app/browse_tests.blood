@@ -12,20 +12,22 @@ fn catalog() -> Vec<decant.sig.Summary> {
      sm("jq", [], "Lightweight JSON processor", ["oniguruma"]), sm("jo", [], "JSON output from a shell", []), sm("gtk+3", [], "Toolkit", []), sm("gtk4", [], "Toolkit 4", []), sm("openssl@3", [], "Cryptography and SSL/TLS Toolkit", ["ca-certificates"])]
 }
 
+fn text(s: str) -> Query { match Query.parse(s) { .Ok(q) => q, .Err(_) => Query.Text { text: "" } } }
+
 test "search: names and aliases that contain the text, case and punctuation ignored, versions in order" {
-    assert search_names(catalog(), "PYTHON") == ["python", "python@3.9", "python@3.12", "python@3.15", "python3", "python3.12"]
-    assert search_names(catalog(), "py-thon") == ["python", "python@3.9", "python@3.12", "python@3.15", "python3", "python3.12"]
-    assert search_names(catalog(), "jq") == ["jq"]
-    assert search_names(catalog(), "nothing") == []
-    assert search_names(catalog(), "gtk+") == ["gtk+3"]
-    assert search_names(catalog(), "gtk") == ["gtk+3", "gtk4"]
-    assert search_names(catalog(), "@3") == ["openssl@3", "python@3.9", "python@3.12", "python@3.15"]
+    assert search_names(catalog(), text("PYTHON")) == ["python", "python@3.9", "python@3.12", "python@3.15", "python3", "python3.12"]
+    assert search_names(catalog(), text("py-thon")) == ["python", "python@3.9", "python@3.12", "python@3.15", "python3", "python3.12"]
+    assert search_names(catalog(), text("jq")) == ["jq"]
+    assert search_names(catalog(), text("nothing")) == []
+    assert search_names(catalog(), text("gtk+")) == ["gtk+3"]
+    assert search_names(catalog(), text("gtk")) == ["gtk+3", "gtk4"]
+    assert search_names(catalog(), text("@3")) == ["openssl@3", "python@3.9", "python@3.12", "python@3.15"]
 }
 
 test "search --desc: the formulae whose description contains the text, as name: description" {
-    assert search_descriptions(catalog(), "json") == ["jo: JSON output from a shell", "jq: Lightweight JSON processor"]
-    assert search_descriptions(catalog(), "ssl tls") == ["openssl@3: Cryptography and SSL/TLS Toolkit"]
-    assert search_descriptions(catalog(), "jq") == []
+    assert search_descriptions(catalog(), text("json")) == ["jo: JSON output from a shell", "jq: Lightweight JSON processor"]
+    assert search_descriptions(catalog(), text("ssl tls")) == ["openssl@3: Cryptography and SSL/TLS Toolkit"]
+    assert search_descriptions(catalog(), text("jq")) == []
 }
 
 fn graph() -> Vec<Node> {
@@ -62,4 +64,40 @@ test "uses --installed: the ledger says what the installed formulae need, with n
         assert dependents(installed_graph(PREFIX)?, ["lib"], true) == ["tool"]
         assert dependents(installed_graph(PREFIX)?, ["tool"], true) == []
     }
+}
+
+test "search and desc: /regex/ is matched as written (case-sensitive, anywhere), and one the engine cannot read is an error in Homebrew's words" {
+    assert search_names(catalog(), text("/^py/")) == ["pyright", "python", "python@3.9", "python@3.12", "python@3.15", "python3", "python3.12"]
+    assert search_names(catalog(), text("/^jq$/")) == ["jq"]
+    assert search_names(catalog(), text("/^JQ$/")) == []
+    assert search_names(catalog(), text("/@3\\.1[25]$/")) == ["python@3.12", "python@3.15"]
+    assert search_descriptions(catalog(), text("/^Light/")) == ["jq: Lightweight JSON processor"]
+    assert search_descriptions(catalog(), text("/light/")) == []
+    // a lone slash is text, which simplifies to nothing and so matches everything (as Homebrew's does); it must not be read as an empty pattern
+    assert search_names(catalog(), text("/")).len() > 0
+    // text that only looks like a pattern (no closing slash) is text, and text ignores the slash
+    assert search_names(catalog(), text("/jq")) == ["jq"]
+    match Query.parse("/(/") { .Err(m) => { assert m == "/(/ is not a valid regex." }, .Ok(_) => { assert false } }
+    match Query.parse("/a{2,1}/") { .Err(_) => {}, .Ok(_) => { assert false } }
+}
+
+test "desc: a name gives name: description, the names and descriptions of -n, -d and -s are searched apart, a formula without a description is left out" {
+    let es = catalog()
+    es.push(sm("nodesc", [], "", []))
+    assert describe_named(es, ["jq", "nodesc", "nope"]) == (["jq: Lightweight JSON processor"], ["nope"])
+    assert describe_matching(es, text("json"), DescField.Name) == []
+    assert describe_matching(es, text("json"), DescField.Description) == ["jo: JSON output from a shell", "jq: Lightweight JSON processor"]
+    assert describe_matching(es, text("jq"), DescField.Either) == ["jq: Lightweight JSON processor"]
+    assert describe_matching(es, text("processor"), DescField.Either) == ["jq: Lightweight JSON processor"]
+    assert describe_matching(es, text("jo"), DescField.Name) == ["jo: JSON output from a shell"]
+    assert describe_matching(es, text("nodesc"), DescField.Either) == []
+    assert describe_matching(es, text("/^p/"), DescField.Name) == ["pyright: Type checker", "python@3.9: Interpreted language", "python@3.12: Interpreted language", "python@3.15: Interpreted language"]
+}
+
+test "formulae: every name, sorted without regard to case" {
+    let es = catalog()
+    es.push(sm("Zed", [], "x", []))
+    es.push(sm("alpha", [], "x", []))
+    let got = formula_names(es)
+    assert got[0] == "alpha" && got[got.len() - 1] == "Zed" && got.len() == 11
 }

@@ -40,16 +40,37 @@ fn sort_key(name: str) -> str {
     "${base}\u{1}${std.text.join(parts, ".")}"
 }
 
-/// The names (and aliases) of `entries` that contain `query` once both are simplified, sorted as Homebrew does. A formula is listed by the name that matched.
-pub fn search_names(entries: Vec<decant.sig.Summary>, query: str) -> Vec<str> {
-    let want = simplify(query)
+/// What `search` and `desc` look for (`Search.query_regexp`): plain text, compared as Homebrew does once both sides are simplified, or `/regex/`, which is matched as it is
+/// (case-sensitive, anywhere in the text, as Ruby's `match?`). The engine is Blood's `regex` package: it does not backtrack, and its syntax is close to Ruby's but not the same.
+pub enum Query { Text { text: str }, Pattern { re: regex.Matcher } }
+
+/// `/.../` is a pattern, anything else is text. A pattern the engine refuses is an error in Homebrew's words.
+pub fn Query.parse(raw: str) -> Result<Query, str> {
+    if raw.len() >= 2 && raw.starts_with("/") && raw.ends_with("/") {
+        let body: str = raw[1..raw.len() - 1].clone()
+        let m: Result<regex.Matcher, regex.Refused> = try { .Ok(regex.Matcher.compile(body, regex.CompileOptions {})?) } catch { e => .Err(e) }
+        return match m { .Ok(re) => .Ok(Query.Pattern { re }), .Err(_) => .Err("${decant.core.printable(raw)} is not a valid regex.") }
+    }
+    .Ok(Query.Text { text: raw.clone() })
+}
+
+/// Whether `s` is what the query looks for.
+pub fn Query.hits(q: Query, s: str) -> bool {
+    match q {
+        .Text { text } => simplify(s).contains(simplify(text)),
+        .Pattern { re } => regex.is_match(re, s),
+    }
+}
+
+/// The names (and aliases) of `entries` that the query matches, sorted as Homebrew does. A formula is listed by the name that matched.
+pub fn search_names(entries: Vec<decant.sig.Summary>, query: Query) -> Vec<str> {
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
     for e in entries {
         let names: Vec<str> = [e.name.clone()]
         for a in e.aliases { names.push(a.clone()) }
         for n in names {
-            if simplify(n).contains(want) && !seen.contains(n.clone()) { seen.insert(n.clone()); out.push(n.clone()) }
+            if query.hits(n) && !seen.contains(n.clone()) { seen.insert(n.clone()); out.push(n.clone()) }
         }
     }
     out.sort_by_key(|n| sort_key(n))
@@ -57,10 +78,9 @@ pub fn search_names(entries: Vec<decant.sig.Summary>, query: str) -> Vec<str> {
 }
 
 /// `search --desc`: the formulae whose description contains `query`, as `name: description`, by name.
-pub fn search_descriptions(entries: Vec<decant.sig.Summary>, query: str) -> Vec<str> {
-    let want = simplify(query)
+pub fn search_descriptions(entries: Vec<decant.sig.Summary>, query: Query) -> Vec<str> {
     let hits: Vec<decant.sig.Summary> = []
-    for e in entries { if simplify(e.desc).contains(want) { hits.push(e.clone()) } }
+    for e in entries { if query.hits(e.desc) { hits.push(e.clone()) } }
     hits.sort_by_key(|e| sort_key(e.name))
     let out: Vec<str> = []
     for h in hits { out.push("${h.name}: ${h.desc}") }
@@ -124,5 +144,49 @@ pub fn installed_graph(prefix: str) -> Vec<Node> needs { std.sys.Fs } fails { Us
     defer decant.db.State.close(move db)
     let out: Vec<Node> = []
     for i in installed_view(mut db)? { out.push(Node { name: i.name.clone(), deps: i.deps.clone() }) }
+    out
+}
+
+/// Where `desc` looks (`-n`, `-d`, `-s`): the name, the description, or either.
+@derive(Eq, Show, Copy)
+pub enum DescField { Name, Description, Either }
+
+/// `desc -n|-d|-s QUERY`: `name: description` of the formulae whose name or description (or either) the query matches, by name. A formula without a description is left out,
+/// as `Descriptions#print` leaves out a `nil` one.
+pub fn describe_matching(entries: Vec<decant.sig.Summary>, query: Query, field: DescField) -> Vec<str> {
+    let hits: Vec<decant.sig.Summary> = []
+    for e in entries {
+        if e.desc.len() == 0 { continue }
+        let by_name = query.hits(e.name)
+        let by_desc = query.hits(e.desc)
+        let ok = match field { DescField.Name => by_name, DescField.Description => by_desc, DescField.Either => by_name || by_desc }
+        if ok { hits.push(e.clone()) }
+    }
+    hits.sort_by_key(|e| sort_key(e.name))
+    let out: Vec<str> = []
+    for h in hits { out.push("${h.name}: ${h.desc}") }
+    out
+}
+
+/// `desc NAME...`: `name: description` of each formula named, by name; the names the index does not know are returned apart.
+pub fn describe_named(entries: Vec<decant.sig.Summary>, names: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let hits: Vec<decant.sig.Summary> = []
+    let unknown: Vec<str> = []
+    for n in names {
+        let found = false
+        for e in entries { if e.name == n { found = true; if e.desc.len() > 0 { hits.push(e.clone()) } } }
+        if !found { unknown.push(n.clone()) }
+    }
+    hits.sort_by_key(|e| sort_key(e.name))
+    let out: Vec<str> = []
+    for h in hits { out.push("${h.name}: ${h.desc}") }
+    (out, unknown)
+}
+
+/// `formulae`: the name of every formula of the index, sorted without regard to case (`sort -uf`).
+pub fn formula_names(entries: Vec<decant.sig.Summary>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries { out.push(e.name.clone()) }
+    out.sort_by_key(|n| n.lower())
     out
 }

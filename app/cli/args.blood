@@ -34,6 +34,12 @@ pub enum Cmd {
     Cellar { names: Vec<str> },
     Cache,
     Config,
+    /// `desc [-s|-n|-d] TEXT...` searches (`field` is set); `desc NAME...` names formulae (`field` is none).
+    Desc { words: Vec<str>, field: Option<decant.app.DescField> },
+    Formulae,
+    Home { names: Vec<str> },
+    /// `missing [--hide=A,B] [NAME...]`.
+    Missing { names: Vec<str>, hide: Vec<str> },
     Info { names: Vec<str> },
     /// `leaves [--installed-on-request] [--installed-as-dependency]`.
     Leaves { filter: decant.app.LeafFilter },
@@ -80,7 +86,7 @@ fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
 
 /// The commands that read formula metadata from the registry, and so from the signed index when `--verify-index` is on.
 pub fn reads_index(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Migrate { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, .Search { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Migrate { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, .Search { .. } => true, .Desc { .. } => true, .Formulae => true, .Home { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
 }
 
 /// The commands that download bottles, and so can check their attestations (`--verify-attestations`, ADR-0036).
@@ -293,14 +299,6 @@ fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         },
         "outdated" => parse_outdated(tail),
         "deps" => parse_deps(tail),
-        "prefix" => {
-            let names = split_flags(tail, flags_of("prefix"), mut found)?
-            if has(found, "--installed") && names.len() == 0 { return .Err(UsageError.NeedsFlag { flag: "--installed", needs: "a formula name" }) }
-            .Ok(Cmd.Prefix { names, installed: has(found, "--installed") })
-        },
-        "cellar" => { let names = split_flags(tail, flags_of("cellar"), mut found)?; .Ok(Cmd.Cellar { names }) },
-        "cache" => { let names = split_flags(tail, flags_of("cache"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cache" }) }; .Ok(Cmd.Cache) },
-        "config" => { let names = split_flags(tail, flags_of("config"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "config" }) }; .Ok(Cmd.Config) },
         "shellenv" => {
             let names = split_flags(tail, flags_of("shellenv"), mut found)?
             if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "shellenv" }) }
@@ -328,7 +326,7 @@ fn parse_meta(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             if !completion_shells().contains(names[0]) { return .Err(UsageError.BadShell { value: names[0].clone() }) }
             .Ok(Cmd.Completions { shell: names[0].clone() })
         },
-        _ => .Err(UsageError.UnknownCommand { word: word.clone() }),
+        _ => parse_where(word, tail),
     }
 }
 
@@ -361,6 +359,66 @@ fn parse_list(tail: Vec<str>) -> Result<Cmd, UsageError> {
         for f in ["--installed-on-request", "--no-installed-on-request", "--poured-from-bottle", "--built-from-source"] { if has(found, f) { return .Err(UsageError.Conflict { a: f.clone(), b: "a formula name" }) } }
     }
     .Ok(Cmd.List { names, opts: o })
+}
+
+/// The commands that say where things are: `prefix`, `cellar`, `cache`, `config`.
+fn parse_where(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    match word {
+        "prefix" => {
+            let names = split_flags(tail, flags_of("prefix"), mut found)?
+            if has(found, "--installed") && names.len() == 0 { return .Err(UsageError.NeedsFlag { flag: "--installed", needs: "a formula name" }) }
+            .Ok(Cmd.Prefix { names, installed: has(found, "--installed") })
+        },
+        "cellar" => { let names = split_flags(tail, flags_of("cellar"), mut found)?; .Ok(Cmd.Cellar { names }) },
+        "cache" => { let names = split_flags(tail, flags_of("cache"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cache" }) }; .Ok(Cmd.Cache) },
+        "config" => { let names = split_flags(tail, flags_of("config"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "config" }) }; .Ok(Cmd.Config) },
+        _ => parse_describe(word, tail),
+    }
+}
+
+/// `desc`, `formulae`, `home` and `missing`.
+fn parse_describe(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    match word {
+        "desc" => parse_desc(tail),
+        "formulae" => { let names = split_flags(tail, flags_of("formulae"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "formulae" }) }; .Ok(Cmd.Formulae) },
+        "home" => {
+            let names = split_flags(tail, flags_of("home"), mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "home" }) }
+            .Ok(Cmd.Home { names })
+        },
+        "missing" => parse_missing(tail),
+        _ => .Err(UsageError.UnknownCommand { word: word.clone() }),
+    }
+}
+
+/// `desc [-s|-n|-d] TEXT...` or `desc NAME...`.
+fn parse_desc(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let words = split_flags(tail, flags_of("desc"), mut found)?
+    if words.len() == 0 { return .Err(UsageError.MissingName { cmd: "desc" }) }
+    let modes: Vec<str> = []
+    if has(found, "-s") || has(found, "--search") { modes.push("--search") }
+    if has(found, "-n") || has(found, "--name") { modes.push("--name") }
+    if has(found, "-d") || has(found, "--description") { modes.push("--description") }
+    if modes.len() > 1 { return .Err(UsageError.Conflict { a: modes[0].clone(), b: modes[1].clone() }) }
+    let field: Option<decant.app.DescField> = if modes.len() == 0 { .None } else if modes[0] == "--search" { .Some(decant.app.DescField.Either) } else if modes[0] == "--name" { .Some(decant.app.DescField.Name) } else { .Some(decant.app.DescField.Description) }
+    .Ok(Cmd.Desc { words, field })
+
+}
+
+/// `missing [--hide=A,B] [NAME...]`.
+fn parse_missing(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let hide: Vec<str> = []
+    let rest: Vec<str> = []
+    for t in tail {
+        if t.starts_with("--hide=") { for h in std.text.split(t[7..t.len()].clone(), ",") { if h.len() > 0 { hide.push(h.clone()) } } } else { rest.push(t.clone()) }
+    }
+    let names = split_flags(rest, flags_of("missing"), mut found)?
+    .Ok(Cmd.Missing { names, hide })
+
 }
 
 fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {

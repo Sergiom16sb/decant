@@ -20,4 +20,4 @@ On the index of 2026-12-30: `search python` 47 names, the count of names and ali
 
 ## Not done
 
-`/REGEX/`, fuzzy search, `desc` as a command of its own (`search --desc` covers it), `uses --missing`, `--skip-recommended`, and `--include-implicit`.
+fuzzy search (`/REGEX/` and `desc` came with [ADR-0047](0047-desc-home-missing-formulae-regex.md)), `uses --missing`, `--skip-recommended`, and `--include-implicit`.

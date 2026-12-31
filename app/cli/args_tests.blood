@@ -237,3 +237,18 @@ test "args: prefix, cellar, cache and config" {
     assert listed(["config"]) == .Ok(Cmd.Config)
     assert listed(["config", "--env"]) == .Err(UsageError.UnknownFlag { flag: "--env" })
 }
+
+test "args: desc, formulae, home and missing" {
+    assert listed(["desc", "jq", "wget"]) == .Ok(Cmd.Desc { words: ["jq", "wget"], field: .None })
+    assert listed(["desc", "-s", "json", "processor"]) == .Ok(Cmd.Desc { words: ["json", "processor"], field: .Some(decant.app.DescField.Either) })
+    assert listed(["desc", "--name", "jq"]) == .Ok(Cmd.Desc { words: ["jq"], field: .Some(decant.app.DescField.Name) })
+    assert listed(["desc", "-d", "json"]) == .Ok(Cmd.Desc { words: ["json"], field: .Some(decant.app.DescField.Description) })
+    assert listed(["desc"]) == .Err(UsageError.MissingName { cmd: "desc" })
+    assert listed(["desc", "-n", "-d", "x"]) == .Err(UsageError.Conflict { a: "--name", b: "--description" })
+    assert listed(["formulae"]) == .Ok(Cmd.Formulae)
+    assert listed(["formulae", "x"]) == .Err(UsageError.TooManyNames { cmd: "formulae" })
+    assert listed(["home", "jq"]) == .Ok(Cmd.Home { names: ["jq"] })
+    assert listed(["home"]) == .Err(UsageError.MissingName { cmd: "home" })
+    assert listed(["missing"]) == .Ok(Cmd.Missing { names: [], hide: [] })
+    assert listed(["missing", "--hide=a,b", "jq"]) == .Ok(Cmd.Missing { names: ["jq"], hide: ["a", "b"] })
+}

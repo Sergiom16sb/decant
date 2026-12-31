@@ -391,6 +391,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
         .Prefix { names, installed } => { return .Err(do_prefix(prefix.path(), names, installed)) },
         .Cellar { names } => { return .Err(do_cellar(prefix.path(), names)) },
         .Cache => { out(decant.app.cache_dir(prefix.path())); return .Err(0) },
+        .Missing { names, hide } => { return .Err(do_missing(prefix.path(), names, hide)) },
         _ => {},
     }
     let arch = match std.os.host_arch() { .Some(a) => a, .None => { err("could not tell which CPU this is; decant supports x86_64 and aarch64 Linux"); return .Err(1) } }
@@ -523,7 +524,7 @@ priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.
 
 /// `search` and `uses` read every formula, so they read the signed index (ADR-0033): `uses --installed` without `--include-*` needs the ledger only.
 priv fn needs_index(cmd: Cmd) -> bool {
-    match cmd { .Search { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
+    match cmd { .Search { .. } => true, .Desc { .. } => true, .Formulae => true, .Home { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
 }
 
 priv fn serve_browse(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Osv, std.tasks.Tasks } {
@@ -531,6 +532,9 @@ priv fn serve_browse(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let entries = match r.cmd { .Vulns { .. } => [], _ => match opened.index.summaries() { .Ok(es) => es, .Err(why) => { err("the formula index is not readable: ${why.text()}"); return 2 } } }
     match r.cmd {
         .Search { query, desc } => do_search(entries, query, desc),
+        .Desc { words, field } => do_desc(entries, words, field),
+        .Formulae => { lines(decant.app.formula_names(entries)); 0 },
+        .Home { names } => do_home(opened.index, names),
         .Vulns { names, min, with_deps, json, list_skipped, max_summary } => do_vulns(opened.index, r.root, names, decant.app.VulnsOpts { min, with_deps, check_fixes: r.github_api, token: r.github_token.clone() }, json, list_skipped, max_summary),
         .Uses { names, recursive, include, .. } => do_uses(opened.index, entries, names, recursive, include),
         _ => 1,
@@ -540,11 +544,57 @@ priv fn serve_browse(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
 /// `search`: names (and aliases) that contain the text, or with `--desc` the formulae whose description does. Nothing found is a failure, as in Homebrew. Regular expressions
 /// (`/text/`) need an engine Blood's std does not have: they are refused.
 priv fn do_search(entries: Vec<decant.sig.Summary>, query: str, desc: bool) -> u8 needs { std.sys.Stdio } {
-    if query.len() > 1 && query.starts_with("/") && query.ends_with("/") { err("search does not take a regular expression (/.../) yet"); return 2 }
-    let found = if desc { decant.app.search_descriptions(entries, query) } else { decant.app.search_names(entries, query) }
+    let q = match decant.app.Query.parse(query) { .Ok(q) => q, .Err(m) => { err(m); return 2 } }
+    let found = if desc { decant.app.search_descriptions(entries, q) } else { decant.app.search_names(entries, q) }
     if found.len() == 0 { err("no formulae found for \"${query}\""); return 1 }
     lines(found)
     0
+}
+
+/// `desc`: `NAME...` gives each formula's description (a name that is neither a formula nor an alias is refused, as `brew desc` does); with `-s`, `-n` or `-d` the words are the query.
+priv fn do_desc(entries: Vec<decant.sig.Summary>, words: Vec<str>, field: Option<decant.app.DescField>) -> u8 needs { std.sys.Stdio } {
+    match field {
+        .Some(f) => {
+            let q = match decant.app.Query.parse(std.text.join(words, " ")) { .Ok(q) => q, .Err(m) => { err(m); return 2 } }
+            let found = decant.app.describe_matching(entries, q, f)
+            lines(found)
+            if found.len() == 0 { 1 } else { 0 }
+        },
+        .None => {
+            let got = decant.app.describe_named(entries, words)
+            lines(got.0)
+            for u in got.1 { err("no available formula with the name \"${decant.core.printable(u)}\"") }
+            if got.1.len() > 0 { 1 } else { 0 }
+        },
+    }
+}
+
+/// `home NAME...`: the homepage of each formula, one URL per line (decant opens no browser). Only `http` and `https` are printed.
+priv fn do_home(index: decant.sig.SignedIndex, raw: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    let code = 0u8
+    for n in raw {
+        let real: Option<str> = if index.formula_json(n).is_some() { Option.Some(n.clone()) } else { index.resolve(n) }
+        let json = match real { .Some(r) => index.formula_json(r), .None => { err("no available formula with the name \"${decant.core.printable(n)}\""); code = 1; continue } }
+        let f = match json { .Some(j) => decant.core.Formula.from_json(j), .None => { err("no available formula with the name \"${decant.core.printable(n)}\""); code = 1; continue } }
+        match f {
+            .Ok(formula) => {
+                let url = formula.about.homepage.clone()
+                if url.starts_with("https://") || url.starts_with("http://") { out(decant.core.printable(url)) } else { err("${decant.core.printable(n)} has no homepage decant will print"); code = 1 }
+            },
+            .Err(_) => { err("the record of ${decant.core.printable(n)} is not readable"); code = 1 },
+        }
+    }
+    code
+}
+
+/// `missing [--hide=A,B] [NAME...]`.
+priv fn do_missing(prefix: str, raw: Vec<str>, hide: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let shown = try { decant.app.missing_view(prefix, names, hide)? } catch { e => { return code_of(e) } }
+    lines(shown.lines)
+    for n in shown.notes { err(n) }
+    if shown.failed { 1 } else { 0 }
 }
 
 /// `uses NAME...`: from the index, or with `--installed` (and no `--include-*`) from the ledger. A name that is neither a formula nor an alias is refused.

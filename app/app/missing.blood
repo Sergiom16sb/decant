@@ -1,0 +1,51 @@
+namespace decant.app
+
+// `decant missing` (docs/adr/0047): the installed formulae whose recorded dependencies are not installed, from the ledger, as Homebrew's `missing` (`Formula#missing_dependencies`).
+
+/// For each formula asked for (all the installed ones without names), `name: dep dep` when one of the dependencies its keg recorded has no keg in the ledger, or is named in `hide`
+/// (Homebrew's `--hide`: "act as if none of the specified are installed"). The names are shown only when more than one formula is looked at. Fails when anything is missing.
+pub fn missing_view(prefix: str, names: Vec<decant.core.ValidName>, hide: Vec<str>) -> Listed needs { std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let installed: Set<str> = Set.new()
+    for k in kegs { installed.insert(k.name.token()) }
+    let asked = asked_names(kegs, installed, names)?
+    let lines: Vec<str> = []
+    let every: Vec<str> = []
+    for n in asked {
+        let gone = gone_for(mut db, kegs, installed, hide, n)?
+        if gone.len() == 0 { continue }
+        for d in gone { if !every.contains(d.clone()) { every.push(d.clone()) } }
+        lines.push(if asked.len() > 1 { "${n}: ${std.text.join(gone, " ")}" } else { std.text.join(gone, " ") })
+    }
+    every.sort()
+    let notes: Vec<str> = []
+    if every.len() > 0 && hide.len() == 0 { notes.push("You should `decant install` the missing dependencies:\n  decant install ${std.text.join(every, " ")}") }
+    Listed { lines, notes, failed: lines.len() > 0 }
+}
+
+/// The formulae to look at: those named (each must be installed), or all the installed ones; by name.
+fn asked_names(kegs: Vec<decant.core.Keg>, installed: Set<str>, names: Vec<decant.core.ValidName>) -> Vec<str> fails { UseError } {
+    let asked: Vec<str> = []
+    if names.len() == 0 { for k in kegs { if !asked.contains(k.name.token()) { asked.push(k.name.token()) } } } else {
+        for n in names {
+            if !installed.contains(n.token()) { fail UseError.NotInstalled { name: n.token() } }
+            if !asked.contains(n.token()) { asked.push(n.token()) }
+        }
+    }
+    asked.sort()
+    asked
+}
+
+/// The dependencies recorded by the linked keg of `name` that are not installed or that `hide` names, in the order the ledger has them.
+fn gone_for(mut db: decant.db.State, kegs: Vec<decant.core.Keg>, installed: Set<str>, hide: Vec<str>, name: str) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let gone: Vec<str> = []
+    for k in kegs {
+        if k.name.token() != name || k.state != decant.core.KegState.Linked { continue }
+        for d in decant.db.deps_of(mut db, k.id) catch { e => { fail UseError.Db { why: e } } } {
+            if (hide.contains(d.clone()) || !installed.contains(d.clone())) && !gone.contains(d.clone()) { gone.push(d.clone()) }
+        }
+    }
+    gone
+}
