@@ -1,0 +1,90 @@
+# Checks a PUBLISHED release the way a user would (docs/adr/0058): download the archives with the gh CLI, verify the sums and the build-provenance
+# attestation, run the binary on machines that did not build it (the oldest Ubuntu of each architecture, the current Ubuntu, macOS on Apple silicon),
+# install a formula and run the prefix checks of `doctor`. Run it by hand after a release: `gh workflow run verify-release.yml -f tag=v0.1.0`.
+# Needs no secrets and no repository files; the token is read-only.
+name: verify-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to check, for example v0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04,     archive: linux-x86_64 }
+          - { runner: ubuntu-22.04-arm, archive: linux-arm64 }
+          - { runner: ubuntu-24.04,     archive: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, archive: linux-arm64 }
+          - { runner: macos-15,         archive: macos-arm64 }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Download the release
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rel" && cd "$RUNNER_TEMP/rel"
+          V="${TAG#v}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "decant-$V-${{ matrix.archive }}.tar.gz*" --pattern SHA256SUMS
+          ls -l
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+      - name: The sums
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/rel"
+          shasum -a 256 -c "decant-$VERSION-${{ matrix.archive }}.tar.gz.sha256"
+          # the archive's line in the release's own SHA256SUMS is the same
+          grep "decant-$VERSION-${{ matrix.archive }}.tar.gz" SHA256SUMS | shasum -a 256 -c -
+      - name: The build-provenance attestation
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/rel"
+          a="decant-$VERSION-${{ matrix.archive }}.tar.gz"
+          gh attestation verify "$a" --repo "$GITHUB_REPOSITORY"
+          # what it says, for the log (not an assertion)
+          gh attestation verify "$a" --repo "$GITHUB_REPOSITORY" --format json | jq -r '.[0].verificationResult.signature.certificate | "built by: \(.sourceRepositoryURI) at \(.sourceRepositoryDigest) via \(.buildSignerURI)"' || true
+      - name: Unpack and run
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/rel"
+          tar xzf "decant-$VERSION-${{ matrix.archive }}.tar.gz"
+          d="$PWD/decant-$VERSION-${{ matrix.archive }}/decant"
+          ls "decant-$VERSION-${{ matrix.archive }}"
+          got=$("$d" version | awk '{print $2}')
+          [ "$got" = "$VERSION" ] || { echo "the binary says $got, the tag says $VERSION" >&2; exit 1; }
+          echo "D=$d" >> "$GITHUB_ENV"
+      - name: Install a formula and check the prefix
+        run: |
+          set -euo pipefail
+          export DECANT_NO_INSTALL_CLEANUP=1
+          p=/tmp/dv
+          "$D" --prefix "$p" install jq
+          "$p/bin/jq" --version
+          "$D" --prefix "$p" list
+          "$D" --prefix "$p" doctor check_ledger check_loader_link check_for_broken_symlinks check_missing_deps check_for_unlinked_but_not_keg_only check_for_stray_files
+      - name: macOS with the quarantine attribute that a browser download has
+        if: runner.os == 'macOS'
+        run: |
+          # An observation of what this runner does with the attribute, not a claim about Gatekeeper on a user's Mac. What is asserted is that the command in
+          # the release notes removes the attribute and that the binary runs afterwards.
+          set -x
+          cp "$D" /tmp/decant-q
+          xattr -w com.apple.quarantine "0081;00000000;Safari;" /tmp/decant-q
+          xattr -l /tmp/decant-q
+          if /tmp/decant-q version; then echo "OBSERVED: it starts with the quarantine attribute"; else echo "OBSERVED: it does not start with the quarantine attribute (exit $?)"; fi
+          spctl --assess --type execute -vv /tmp/decant-q || true
+          xattr -d com.apple.quarantine /tmp/decant-q
+          /tmp/decant-q version
+          codesign -dv "$D" 2>&1 || true
