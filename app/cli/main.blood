@@ -264,10 +264,13 @@ priv fn do_cleanup(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
     0
 }
 
-priv fn do_list(prefix: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    let ls = try { decant.app.list_kegs(prefix)? } catch { e => { return code_of(e) } }
-    lines(ls)
-    0
+priv fn do_list(prefix: str, raw: Vec<str>, opts: decant.app.ListOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    let shown = try { decant.app.list_view(prefix, names, opts)? } catch { e => { return code_of(e) } }
+    lines(shown.lines)
+    for n in shown.notes { err(n) }
+    if shown.failed { 1 } else { 0 }
 }
 
 priv fn do_info(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
@@ -552,7 +555,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Pin { names } => do_pin(root, names, true),
         .Unpin { names } => do_pin(root, names, false),
         .Link { names, force } => do_link(root, host.built_for, names, force),
-        .List => do_list(root),
+        .List { names, opts } => do_list(root, names, opts),
         .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
         .Cleanup { dry_run, prune_days, names, autoremove } => do_cleanup(root, host, names, dry_run, prune_days, autoremove),
         .Info { names } => do_info(root, host, names),

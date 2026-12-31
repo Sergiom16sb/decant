@@ -2,13 +2,19 @@ namespace decant.cli
 
 fn parsed(a: Vec<str>) -> Result<Parsed, UsageError> { parse_args(a) }
 
+fn bare_list() -> Cmd { Cmd.List { names: [], opts: decant.app.ListOpts.none() } }
+
+fn listed(a: Vec<str>) -> Result<Cmd, UsageError> {
+    match parse_args(a) { .Ok(p) => .Ok(p.cmd), .Err(e) => .Err(e) }
+}
+
 test "args: each command and its flags" {
     assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false } }, verify_index: false, attest: false })
     assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false } }, verify_index: false, attest: false })
     assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true, autoremove: true }, verify_index: false, attest: false })
     assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true }, verify_index: false, attest: false })
     assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" }, verify_index: false, attest: false })
-    assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.List, verify_index: false, attest: false })
+    assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: bare_list(), verify_index: false, attest: false })
     assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false }, verify_index: false, attest: false })
     assert parsed(["doctor", "--deps", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: true }, verify_index: false, attest: false })
     assert parsed(["cleanup"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup { dry_run: false, prune_days: 120, names: [], autoremove: true }, verify_index: false, attest: false })
@@ -17,8 +23,8 @@ test "args: each command and its flags" {
 }
 
 test "args: --prefix works before or after the command" {
-    assert parsed(["--prefix", "/tmp/dt", "list"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.List, verify_index: false, attest: false })
-    assert parsed(["list", "--prefix", "/tmp/dt"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: Cmd.List, verify_index: false, attest: false })
+    assert parsed(["--prefix", "/tmp/dt", "list"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: bare_list(), verify_index: false, attest: false })
+    assert parsed(["list", "--prefix", "/tmp/dt"]) == .Ok(Parsed { prefix: .Some("/tmp/dt"), cmd: bare_list(), verify_index: false, attest: false })
     assert parsed(["list", "--prefix"]) == .Err(UsageError.MissingValue { flag: "--prefix" })
 }
 
@@ -28,8 +34,7 @@ test "args: misuse is named" {
     assert parsed(["install"]) == .Err(UsageError.MissingName { cmd: "install" })
     assert parsed(["install", "--frobnicate", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--frobnicate" })
     assert parsed(["rollback", "a", "b"]) == .Err(UsageError.TooManyNames { cmd: "rollback" })
-    assert parsed(["list", "x"]) == .Err(UsageError.TooManyNames { cmd: "list" })
-    assert parsed(["doctor", "--dry-run"]) == .Err(UsageError.UnknownFlag { flag: "--dry-run" })
+        assert parsed(["doctor", "--dry-run"]) == .Err(UsageError.UnknownFlag { flag: "--dry-run" })
 }
 
 test "args: a name that looks like a flag is never taken as a name" {
@@ -204,4 +209,20 @@ test "args: migrate takes names, -n and --dry-run, and no tap flag" {
     assert parsed(["migrate", "--force", "a"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
     assert parsed(["--verify-attestations", "migrate", "a"]).map({ move p => p.attest }) == .Ok(true)
     assert parsed(["--verify-index", "migrate", "a"]).map({ move p => p.verify_index }) == .Ok(true)
+}
+
+test "args: list takes the flags of brew list and refuses the combinations it refuses" {
+    let none = decant.app.ListOpts.none()
+    assert listed(["list", "jq"]) == .Ok(Cmd.List { names: ["jq"], opts: none })
+    assert listed(["list", "--versions", "jq"]) == .Ok(Cmd.List { names: ["jq"], opts: decant.app.ListOpts { versions: true, ..none } })
+    assert listed(["list", "--multiple"]) == .Ok(Cmd.List { names: [], opts: decant.app.ListOpts { versions: true, multiple: true, ..none } })
+    assert listed(["list", "--versions", "--json"]) == .Ok(Cmd.List { names: [], opts: decant.app.ListOpts { versions: true, json: true, ..none } })
+    assert listed(["list", "-1", "-r", "-t"]) == .Ok(Cmd.List { names: [], opts: decant.app.ListOpts { plain: true, reverse: true, by_time: true, ..none } })
+    assert listed(["list", "--json"]) == .Err(UsageError.NeedsFlag { flag: "--json", needs: "--versions" })
+    assert listed(["list", "--versions", "--json", "jq"]) == .Err(UsageError.Conflict { a: "--json", b: "a formula name" })
+    assert listed(["list", "--versions", "--json", "-r"]) == .Err(UsageError.Conflict { a: "--json", b: "-r" })
+    assert listed(["list", "--pinned", "--multiple"]) == .Err(UsageError.Conflict { a: "--pinned", b: "--multiple" })
+    assert listed(["list", "--installed-on-request", "jq"]) == .Err(UsageError.Conflict { a: "--installed-on-request", b: "a formula name" })
+    assert listed(["list", "-l"]) == .Err(UsageError.UnknownFlag { flag: "-l" })
+    assert listed(["list", "--cask"]) == .Err(UsageError.UnknownFlag { flag: "--cask" })
 }
