@@ -137,6 +137,15 @@ test "args: search joins its words, uses takes names and the flags of Homebrew's
     assert parsed(["uses", "--verify-index", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uses { names: ["a"], recursive: false, installed: false, include: decant.app.UsesInclude { build: false, tests: false, optional: false } }, verify_index: true })
 }
 
+test "args: vulns takes names, --deps, --severity=, --max-summary=, --json and --list-skipped" {
+    assert parsed(["vulns"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Vulns { names: [], min: .None, with_deps: false, json: false, list_skipped: false, max_summary: 60 }, verify_index: false })
+    assert parsed(["vulns", "-d", "--json", "--list-skipped", "--severity=High", "--max-summary=0", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Vulns { names: ["a", "b"], min: .Some(decant.core.Severity.High), with_deps: true, json: true, list_skipped: true, max_summary: 0 }, verify_index: false })
+    assert parsed(["vulns", "--deps", "-j", "x"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Vulns { names: ["x"], min: .None, with_deps: true, json: true, list_skipped: false, max_summary: 60 }, verify_index: false })
+    assert parsed(["vulns", "--severity=urgent"]) == .Err(UsageError.BadValue { flag: "--severity", value: "urgent" })
+    assert parsed(["vulns", "--max-summary=x"]) == .Err(UsageError.BadValue { flag: "--max-summary", value: "x" })
+    assert parsed(["vulns", "--fix-available"]) == .Err(UsageError.UnknownFlag { flag: "--fix-available" })
+}
+
 test "args: pin and unpin take names and no flags" {
     assert parsed(["pin", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Pin { names: ["a", "b"] }, verify_index: false })
     assert parsed(["unpin", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Unpin { names: ["a"] }, verify_index: false })

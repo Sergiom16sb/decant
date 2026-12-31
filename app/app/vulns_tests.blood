@@ -1,0 +1,191 @@
+namespace decant.app
+
+// `decant vulns` (docs/adr/0035) against an OSV.dev in memory: the answers to `querybatch` in the order they are asked, and the records by id.
+
+pub shareable service OsvProbe {
+    /// `batch <body>` and `vuln <id>`, in call order.
+    fn asked() -> Vec<str>;
+}
+
+priv struct OsvState { log: Vec<str>, calls: u64 }
+
+pub layer FakeOsv(move replies: Vec<str>, move records: Vec<(str, str)>): decant.core.Osv, OsvProbe {
+    let state: std.sync.Shared<std.sync.Mutex<OsvState>> = std.sync.Shared.new_mutex<OsvState>(OsvState { log: [], calls: 0 })
+    fn query_batch(body: str) -> str fails { decant.core.NetError } {
+        let at = std.sync.Shared.with_mutex<OsvState, u64>(state, |mut st: OsvState| -> u64 { st.log.push("batch ${body}"); st.calls = st.calls + 1; st.calls - 1 })
+        if at >= replies.len() { fail decant.core.NetError.Status { code: 500u16 } }
+        replies[at].clone()
+    }
+    fn vulnerability(id: str) -> str fails { decant.core.NetError } {
+        std.sync.Shared.with_mutex<OsvState, ()>(state, |mut st: OsvState| -> () { st.log.push("vuln ${id}") })
+        for r in records { if r.0 == id { return r.1.clone() } }
+        fail decant.core.NetError.Status { code: 404u16 }
+    }
+    fn asked() -> Vec<str> {
+        std.sync.Shared.with_mutex<OsvState, Vec<str>>(state, |mut st: OsvState| -> Vec<str> { st.log.clone() })
+    }
+}
+
+/// The formula records of the fake index: `lib` is on GitHub at a tag, `tool` has no source URL a forge knows.
+fn facts_json(name: str) -> Option<str> {
+    if name == "lib" { return .Some("{\"urls\":{\"stable\":{\"url\":\"https://github.com/o/lib/archive/refs/tags/v1.0.0.tar.gz\"}},\"versions\":{\"stable\":\"1.0\"}}") }
+    if name == "tool" { return .Some("{\"urls\":{\"stable\":{\"url\":\"https://example.org/tool-1.0.tar.gz\"}},\"versions\":{\"stable\":\"1.0\"}}") }
+    .None
+}
+
+/// The record of `lib` after a newer version was published, and one where both formulae are on a forge.
+fn facts_newer(n: str) -> Option<str> { if n == "lib" { Option.Some("{\"urls\":{\"stable\":{\"url\":\"https://github.com/o/lib/archive/refs/tags/v1.1.0.tar.gz\"}},\"versions\":{\"stable\":\"1.1\"}}") } else { Option.None } }
+
+fn facts_both(n: str) -> Option<str> { if n == "lib" || n == "tool" { Option.Some("{\"urls\":{\"stable\":{\"url\":\"https://github.com/o/${n}/archive/refs/tags/v1.tar.gz\"}},\"versions\":{\"stable\":\"1.0\"}}") } else { Option.None } }
+
+fn record_of(id: str, severity: str, ranges: str, summary: str) -> (str, str) {
+    (id.clone(), "{\"id\":\"${id}\",\"summary\":\"${summary}\",\"aliases\":[\"ALIAS-${id}\"],${severity}\"affected\":[{\"ranges\":[${ranges}]}]}")
+}
+
+fn semver_range(from: str, fixed: str) -> str { "{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"${from}\"},{\"fixed\":\"${fixed}\"}]}" }
+
+fn high() -> str { "\"database_specific\":{\"severity\":\"HIGH\"}," }
+
+fn one_hit(ids: Vec<str>) -> str {
+    let items: Vec<str> = []
+    for i in ids { items.push("{\"id\":\"${i}\"}") }
+    "{\"results\":[{\"vulns\":[${std.text.join(items, ",")}]}]}"
+}
+
+fn no_opts() -> VulnsOpts { VulnsOpts { min: .None, with_deps: false } }
+
+test "vulns: a formula on a forge is looked up by repository and tag, advisories that do not reach its tag are dropped, what has no source is skipped" {
+    let w = shop()?
+    let records: Vec<(str, str)> = [record_of("CVE-1", high(), semver_range("0", "2.0.0"), "Overflow"), record_of("CVE-2", high(), semver_range("5.0.0", "6.0.0"), "Later")]
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        provide { FakeOsv([one_hit(["CVE-1", "CVE-2"])], records.clone()) } {
+            let r = scan_vulns(PREFIX, [], no_opts(), |n| facts_json(n))?
+            assert r.checked == 1 && r.skipped == ["tool"] && r.stale == []
+            assert r.findings.len() == 1 && r.findings[0].name == "lib" && r.findings[0].tag == "v1.0.0" && r.findings[0].repo_url == "https://github.com/o/lib"
+            assert r.findings[0].open.len() == 1 && r.findings[0].open[0].id == "CVE-1" && r.findings[0].open[0].fixed == ["2.0.0"]
+            assert OsvProbe.asked() == ["batch {\"queries\":[{\"package\":{\"name\":\"https://github.com/o/lib\",\"ecosystem\":\"GIT\"},\"version\":\"v1.0.0\"}]}", "vuln CVE-1", "vuln CVE-2"]
+        }
+    }
+}
+
+test "vulns: --severity keeps the advisories at or above it, and one with no severity is below any" {
+    let w = shop()?
+    let records: Vec<(str, str)> = [record_of("CVE-1", high(), semver_range("0", "2.0.0"), "A"), record_of("CVE-3", "", semver_range("0", "2.0.0"), "B")]
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        provide { FakeOsv([one_hit(["CVE-1", "CVE-3"]), one_hit(["CVE-1", "CVE-3"]), one_hit(["CVE-1", "CVE-3"])], records.clone()) } {
+            assert scan_vulns(PREFIX, [], no_opts(), |n| facts_json(n))?.findings[0].open.len() == 2
+            assert scan_vulns(PREFIX, [], VulnsOpts { min: .Some(decant.core.Severity.High), with_deps: false }, |n| facts_json(n))?.findings[0].open.len() == 1
+            assert scan_vulns(PREFIX, [], VulnsOpts { min: .Some(decant.core.Severity.Critical), with_deps: false }, |n| facts_json(n))?.findings.len() == 0
+        }
+    }
+}
+
+test "vulns: a name that is not installed is refused before anything is asked" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        provide { FakeOsv([], []) } {
+            let nope = roots(["nope"])?
+            let r: Result<VulnReport, UseError> = try { .Ok(scan_vulns(PREFIX, nope, no_opts(), |n| facts_json(n))?) } catch { e => .Err(e) }
+            assert match r { .Err(UseError.NotInstalled { name }) => name == "nope", _ => false }
+            assert OsvProbe.asked() == []
+        }
+    }
+}
+
+test "vulns: the next page of a batch is asked for with its token, and an id that two pages list counts once" {
+    let w = shop()?
+    let records: Vec<(str, str)> = [record_of("A-1", high(), semver_range("0", "2.0.0"), "a"), record_of("B-2", high(), semver_range("0", "2.0.0"), "b")]
+    let first = "{\"results\":[{\"vulns\":[{\"id\":\"A-1\"}],\"next_page_token\":\"tok2\"}]}"
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        provide { FakeOsv([first, one_hit(["B-2", "A-1"])], records.clone()) } {
+            let r = scan_vulns(PREFIX, [], no_opts(), |n| facts_json(n))?
+            let ids: Vec<str> = []
+            for v in r.findings[0].open { ids.push(v.id.clone()) }
+            assert ids == ["A-1", "B-2"]
+            let asked = OsvProbe.asked()
+            assert asked.len() == 4 && asked[0].contains("\"version\":\"v1.0.0\"}]}") && asked[1].contains("\"page_token\":\"tok2\"")
+        }
+    }
+}
+
+test "vulns: the keg's SBOM names what was installed, and without it a record for another version is stale" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        provide { FakeOsv([one_hit([]), one_hit([])], []) } {
+            let r = scan_vulns(PREFIX, [], no_opts(), |n| facts_newer(n))?
+            assert r.stale == ["lib"] && r.checked == 1
+            assert OsvProbe.asked()[0].contains("\"version\":\"v1.1.0\"")
+            std.sys.Fs.write_atomic("${PREFIX}/Cellar/lib/1.0/sbom.spdx.json", std.bytes.of_str("{\"packages\":[{\"SPDXID\":\"SPDXRef-Archive-lib-src\",\"downloadLocation\":\"https://github.com/o/lib/archive/refs/tags/v0.9.0.tar.gz\",\"versionInfo\":\"1.0\"}]}"))?
+            let again = scan_vulns(PREFIX, [], no_opts(), |n| facts_newer(n))?
+            assert again.stale == [] && OsvProbe.asked()[1].contains("\"version\":\"v0.9.0\"")
+        }
+    }
+}
+
+test "vulns: --deps adds what the named formulae need, and naming one formula scans that one" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        provide { FakeOsv(["{\"results\":[{},{}]}", "{\"results\":[{}]}"], []) } {
+            let tool = roots(["tool"])?
+            let with = scan_vulns(PREFIX, tool.clone(), VulnsOpts { min: .None, with_deps: true }, |n| facts_both(n))?
+            assert with.checked == 2
+            let alone = scan_vulns(PREFIX, tool, no_opts(), |n| facts_both(n))?
+            assert alone.checked == 1
+        }
+    }
+}
+
+test "vulns: a network that fails, or an answer that is not what was asked, ends the scan with the reason" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        provide { FakeOsv([], []) } {
+            let r: Result<VulnReport, UseError> = try { .Ok(scan_vulns(PREFIX, [], no_opts(), |n| facts_json(n))?) } catch { e => .Err(e) }
+            assert match r { .Err(UseError.Io { what }) => what.starts_with("OSV.dev"), _ => false }
+        }
+        provide { FakeOsv(["{\"results\":[]}"], []) } {
+            let r: Result<VulnReport, UseError> = try { .Ok(scan_vulns(PREFIX, [], no_opts(), |n| facts_json(n))?) } catch { e => .Err(e) }
+            assert match r { .Err(UseError.Io { what }) => what.contains("not what was asked"), _ => false }
+        }
+        // a record that cannot be fetched is a failure too: a scan that skipped it would say "nothing found" about it
+        provide { FakeOsv([one_hit(["CVE-9"])], []) } {
+            let r: Result<VulnReport, UseError> = try { .Ok(scan_vulns(PREFIX, [], no_opts(), |n| facts_json(n))?) } catch { e => .Err(e) }
+            assert match r { .Err(UseError.Io { .. }) => true, _ => false }
+        }
+    }
+}
+
+fn finding(name: str, vulns: Vec<decant.core.Vuln>) -> VulnFinding { VulnFinding { name: name.clone(), version: "1.0", tag: "v1.0", repo_url: "https://github.com/o/n", open: vulns.clone() } }
+
+fn vuln(id: str, sev: Option<decant.core.Severity>, summary: Option<str>, fixed: Vec<str>) -> decant.core.Vuln {
+    decant.core.Vuln { id: id.clone(), summary: summary.clone(), aliases: ["X"], severity: sev, fixed: fixed.clone(), affected: [] }
+}
+
+test "vulns: the text puts the worst formula and advisory first, cuts long summaries, shows where it is fixed, and escapes what the network said" {
+    let low = vuln("CVE-LOW", .Some(decant.core.Severity.Low), .Some("short"), [])
+    let crit = vuln("CVE-CRIT", .Some(decant.core.Severity.Critical), .Some("a very long summary that goes on and on past any sensible width of a line"), ["2.0.0", "abc"])
+    let unk = vuln("CVE-UNK", .None, .None, [])
+    let r = VulnReport { findings: [finding("alpha", [low.clone()]), finding("beta", [unk, crit])], checked: 3, skipped: ["zed"], stale: [] }
+    let got = render_vulns(r, 20, false)
+    assert got == ["Checking 3 packages for vulnerabilities...", "(1 package skipped - no supported source URL)", "", "beta (1.0)", "  CVE-CRIT (CRITICAL) - a very long summary ...", "    Fixed in: 2.0.0, abc", "  CVE-UNK (UNKNOWN)", "", "alpha (1.0)", "  CVE-LOW (LOW) - short", "", "Found 3 vulnerabilities in 2 packages"]
+    assert render_vulns(r, 0, false)[4] == "  CVE-CRIT (CRITICAL) - a very long summary that goes on and on past any sensible width of a line"
+    assert render_vulns(r, 0, true)[1] == "(1 package skipped - no supported source URL):" && render_vulns(r, 0, true)[2] == "  zed"
+    let nasty = vuln("CVE-\u{1b}[31m", .None, .Some("x\u{1b}]0;title\u{7}y"), [])
+    let shown = render_vulns(VulnReport { findings: [finding("f", [nasty])], checked: 1, skipped: [], stale: [] }, 60, false)
+    assert shown[3] == "  CVE-\\x1b[31m (UNKNOWN) - x\\x1b]0;title\\x07y"
+    assert render_vulns(VulnReport { findings: [], checked: 1, skipped: [], stale: [] }, 60, false) == ["Checking 1 package for vulnerabilities...", "", "No vulnerabilities found."]
+}
+
+test "vulns: the json has Homebrew's keys, and is complete only when nothing was skipped or stale" {
+    let v = vuln("CVE-1", .Some(decant.core.Severity.High), .Some("quote \" and slash \\"), ["1.2"])
+    let r = VulnReport { findings: [finding("lib", [v])], checked: 2, skipped: [], stale: [] }
+    assert render_vulns_json(r) == "{\"findings\": [{\"formula\": \"lib\", \"version\": \"1.0\", \"tag\": \"v1.0\", \"repo_url\": \"https://github.com/o/n\", \"vulnerabilities\": [{\"id\": \"CVE-1\", \"severity\": \"HIGH\", \"summary\": \"quote \\\" and slash \\\\\", \"aliases\": [\"X\"], \"fixed_versions\": [\"1.2\"]}], \"patched\": []}], \"skipped_formulae\": [], \"checked\": 2, \"complete\": true, \"outdated_without_sbom\": [], \"unscanned_formulae\": {}}"
+    assert render_vulns_json(VulnReport { findings: [], checked: 0, skipped: ["a"], stale: [] }).contains("\"complete\": false")
+    assert render_vulns_json(VulnReport { findings: [], checked: 0, skipped: [], stale: ["a"] }).contains("\"complete\": false")
+}
