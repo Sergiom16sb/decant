@@ -1,0 +1,65 @@
+namespace decant.app
+
+// Retries (docs/adr/0053): a request that failed for a reason that passes is asked again, a bounded number of times with a growing wait, as Homebrew's `--retry` of curl does (`HOMEBREW_CURL_RETRIES`).
+// Everything else (a 404, a bad URL, a digest that does not match, an attestation that does not check out) is final at once.
+
+/// How many more attempts are made after the first when nothing is said (`DECANT_CURL_RETRIES`).
+pub const DEFAULT_RETRIES: u64 = 3
+
+/// The most retries that can be asked for: a typo does not make the command wait for an hour.
+pub const MAX_RETRIES: u64 = 10
+
+/// A failure that may not happen again: the connection broke or could not be made, the server is busy (429, 408), or it failed itself (5xx).
+pub fn is_transient(e: decant.core.NetError) -> bool {
+    match e {
+        .Transport { .. } => true,
+        .Status { code } => code == 408u16 || code == 429u16 || (code >= 500u16 && code <= 599u16),
+        _ => false,
+    }
+}
+
+/// The seconds to wait before attempt `n` (0 is the first retry): 1, 2, 4, 8, ... at most 30.
+pub fn backoff_seconds(n: u64) -> i64 {
+    let s = 1i64
+    for _ in 0..n { if s < 30 { s = s * 2 } }
+    if s > 30 { 30 } else { s }
+}
+
+/// Whether to ask again after failure `e` at retry number `n` of `retries`, having waited if so.
+fn again(e: decant.core.NetError, n: u64, retries: u64) -> bool needs { std.sys.Clock } {
+    if n >= retries || !is_transient(e) { return false }
+    std.time.sleep(std.time.seconds(backoff_seconds(n)))
+    true
+}
+
+/// The registry, asking again when a request fails in a way that passes. `retries` is the number of extra attempts; 0 turns it off.
+pub layer RegistryRetrying(move retries: u64): decant.core.Registry needs { decant.core.Registry, std.sys.Clock } {
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
+        let n = 0u64
+        loop {
+            let r: Result<str, decant.core.NetError> = try { .Ok(decant.core.Registry.formula_json(name)?) } catch { e => .Err(e) }
+            match r { .Ok(v) => { return v }, .Err(e) => { if !again(e, n, retries) { fail e }; n = n + 1 } }
+        }
+    }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } {
+        let n = 0u64
+        loop {
+            let r: Result<decant.core.IndexReply, decant.core.NetError> = try { .Ok(decant.core.Registry.index(known_etag)?) } catch { e => .Err(e) }
+            match r { .Ok(v) => { return v }, .Err(e) => { if !again(e, n, retries) { fail e }; n = n + 1 } }
+        }
+    }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
+        let n = 0u64
+        loop {
+            let r: Result<u64, decant.core.NetError> = try { .Ok(decant.core.Registry.download(f, file, dest)?) } catch { e => .Err(e) }
+            match r { .Ok(v) => { return v }, .Err(e) => { if !again(e, n, retries) { fail e }; n = n + 1 } }
+        }
+    }
+    fn attestation(digest: str, token: str) -> str fails { decant.core.NetError } {
+        let n = 0u64
+        loop {
+            let r: Result<str, decant.core.NetError> = try { .Ok(decant.core.Registry.attestation(digest, token)?) } catch { e => .Err(e) }
+            match r { .Ok(v) => { return v }, .Err(e) => { if !again(e, n, retries) { fail e }; n = n + 1 } }
+        }
+    }
+}

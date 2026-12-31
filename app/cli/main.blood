@@ -754,11 +754,18 @@ priv fn work(r: Resolved, done: std.tasks.CancelSource) -> u8 needs { std.sys.St
     code
 }
 
+/// `DECANT_CURL_RETRIES` (Homebrew's `HOMEBREW_CURL_RETRIES`): the retries after a request fails in a way that passes, 3 when it is not set or is not a number, never more than `MAX_RETRIES`; 0 turns them off.
+priv fn retries_setting() -> u64 needs { std.sys.Env } {
+    let raw = std.sys.Env.var("DECANT_CURL_RETRIES") ?? ""
+    let n = try { std.num.parse_u64(raw)? } catch { std.Malformed { .. } => decant.app.DEFAULT_RETRIES, std.Overflow { .. } => decant.app.MAX_RETRIES }
+    if n > decant.app.MAX_RETRIES { decant.app.MAX_RETRIES } else { n }
+}
+
 pub fn main() -> u8 {
     provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host, decant.net.RegistryLive, decant.net.OsvLive, decant.post.Landlock, decant.post.ConfinedLive, std.sys.Threads.Live } {
         let args = std.os.args()
         match parse_args(args) {
-            .Ok(p) => run(p),
+            .Ok(p) => provide { decant.app.RegistryRetrying(retries_setting()) } { run(p) },
             .Err(e) => { err(usage_text(e)); usage() },
         }
     }
