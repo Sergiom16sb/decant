@@ -5,7 +5,7 @@ namespace decant.app
 fn host_with(deny: decant.core.Deny) -> decant.core.Host fails { decant.core.PrefixError } { host()?.with_deny(deny) }
 
 fn install_denied(names: Vec<str>, force: bool, deny: decant.core.Deny) -> Result<InstallReport, UseError> needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { decant.core.NameError, decant.core.PrefixError, std.sys.IoError } {
-    install_denied_with(names, InstallOpts { post: true, force, only_deps: false }, deny)?
+    install_denied_with(names, InstallOpts { post: true, force, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false }, deny)?
 }
 
 fn install_denied_with(names: Vec<str>, opts: InstallOpts, deny: decant.core.Deny) -> Result<InstallReport, UseError> needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { decant.core.NameError, decant.core.PrefixError, std.sys.IoError } {
@@ -56,7 +56,7 @@ test "forbidden: a formula whose licences are all forbidden is refused, one with
 test "forbidden: with --only-dependencies the requested formula itself is not checked, its dependencies are" {
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
-        let only = InstallOpts { post: true, force: false, only_deps: true }
+        let only = InstallOpts { post: true, force: false, only_deps: true, as_dependency: false, skip_link: false, force_bottle: false }
         assert match install_denied_with(["tool"], only, decant.core.Deny.parse("lib", "", decant.core.Owner { name: "", contact: "" }))? { .Err(UseError.Refused { name, .. }) => name == "lib", _ => false }
         assert match install_denied_with(["tool"], only, decant.core.Deny.parse("tool", "", decant.core.Owner { name: "", contact: "" }))? { .Ok(_) => true, .Err(_) => false }
     }

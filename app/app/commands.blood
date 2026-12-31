@@ -204,7 +204,7 @@ pub fn plan_install_with(prefix: str, host: decant.core.Host, names: Vec<decant.
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
     let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
-    let _ = gate_steps(steps, if opts.only_deps { [] } else { names }, decant.core.Reason.Direct, installed, names_present(mut db)?, opts.force, host)?
+    let _ = gate_steps(steps, if opts.only_deps { [] } else { names }, if opts.as_dependency { decant.core.Reason.Dependency } else { decant.core.Reason.Direct }, installed, names_present(mut db)?, opts, host)?
     steps
 }
 
@@ -219,7 +219,7 @@ fn dependency_steps(steps: Vec<decant.core.Step>) -> Vec<decant.core.Step> {
 
 /// Ask each formula of the plan whether it may be installed now (before any download), and return the warnings of the deprecated ones. With `force`
 /// (Homebrew's `--force`, `formula_installer.rb:331` and `:659`) a disabled formula is installed with its sentence as a warning, and a conflict is not checked.
-fn gate_steps(steps: Vec<decant.core.Step>, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, linked: Set<str>, present: Set<str>, force: bool, host: decant.core.Host) -> Vec<str> fails { UseError } {
+fn gate_steps(steps: Vec<decant.core.Step>, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, linked: Set<str>, present: Set<str>, opts: InstallOpts, host: decant.core.Host) -> Vec<str> fails { UseError } {
     let notes: Vec<str> = []
     let request = std.text.join(names_of_valid(names), ", ")
     for s in steps {
@@ -228,12 +228,14 @@ fn gate_steps(steps: Vec<decant.core.Step>, names: Vec<decant.core.ValidName>, a
         let verdict = if asked_here || request.len() == 0 { s.formula.forbidden(host.deny, s.formula.name.token()) } else { s.formula.forbidden(host.deny, request) }
         match verdict { .Err(why) => { fail UseError.Refused { name: s.formula.name.token(), why } }, .Ok(_) => {} }
         // what the machine lacks is not something `--force` supplies either
-        match s.formula.unmet(host, s.file.tag.name() == "all") { .Err(why) => { fail UseError.Refused { name: s.formula.name.token(), why } }, .Ok(_) => {} }
+        // `--force-bottle` is Homebrew's `force_bottle?`: the formula's `pour_bottle_only_if` is not asked, what the machine lacks still is
+        let lacking = if opts.force_bottle { s.formula.unmet_requirements(host, s.file.tag.name() == "all") } else { s.formula.unmet(host, s.file.tag.name() == "all") }
+        match lacking { .Err(why) => { fail UseError.Refused { name: s.formula.name.token(), why } }, .Ok(_) => {} }
         let reason = if contains_name(names, s.formula.name) { asked_as } else { decant.core.Reason.Dependency }
         let links = match decant.core.versioned_link(s.formula, reason, present) { .Link => true, _ => !s.formula.keg_only }
         match s.formula.gate(linked, links) {
             .Err(why) => {
-                if !force { fail UseError.Refused { name: s.formula.name.token(), why } }
+                if !opts.force { fail UseError.Refused { name: s.formula.name.token(), why } }
                 match why { decant.core.Refusal.Disabled { text } => { notes.push(text.clone()) }, _ => {} }
             },
             .Ok(warning) => { match warning { .Some(t) => { notes.push(t) }, .None => {} } },
@@ -301,13 +303,17 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
     body(mut db)?
 }
 
-/// What an install is asked to do beyond the names: run the post-install steps, `force` is `install --force` (`gate_steps`), and `only_deps` is `install --only-dependencies`.
+/// What an install is asked to do beyond the names: run the post-install steps, `force` is `install --force` (`gate_steps`), `only_deps` is `install --only-dependencies`, `as_dependency` records the
+/// names as dependencies, `skip_link` leaves them unlinked (`opt/` stays), and `force_bottle` is `install --force-bottle` (a formula's `pour_bottle_only_if` is not a refusal).
 @derive(Copy, Eq, Show)
-pub struct InstallOpts { post: bool, force: bool, only_deps: bool }
+pub struct InstallOpts { post: bool, force: bool, only_deps: bool, as_dependency: bool, skip_link: bool, force_bottle: bool }
+
+/// What the other commands ask of the gate and the planner: post-install steps on, and no flag.
+pub fn InstallOpts.plain() -> InstallOpts { InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false } }
 
 /// `install_formulae` with `InstallOpts`.
 pub fn install_formulae_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
-    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names, opts, decant.core.Reason.Direct)?) } catch { e => .Err(e) })?
+    locked(prefix, |mut db| try { .Ok(install_in(mut db, prefix, host, names, opts, if opts.as_dependency { decant.core.Reason.Dependency } else { decant.core.Reason.Direct })?) } catch { e => .Err(e) })?
 }
 
 /// Stop the command, between two steps, if the user asked to. `done` is what it finished, `left` the steps it has not started.
@@ -325,7 +331,7 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     // with `--only-dependencies` nothing is asked for: the dependencies of the names come in as dependencies, and the names are not installed
     let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
     let asked: Vec<decant.core.ValidName> = if opts.only_deps { [] } else { names.clone() }
-    let warnings = gate_steps(steps, asked, asked_as, installed, names_present(mut db)?, opts.force, host)?
+    let warnings = gate_steps(steps, asked, asked_as, installed, names_present(mut db)?, opts, host)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
     let report = InstallReport { installed: [], already: already_of(asked, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero() }
     for w in warnings { report.post.notes.push(w.clone()) }
@@ -355,13 +361,13 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
         stop_if_asked(report.installed, total - at)?
         let got = ready[at].clone()
         at = at + 1
-        keg_step(mut db, prefix, host, asked, asked_as, s, got, opts.post, mut report)?
+        keg_step(mut db, prefix, host, asked, asked_as, s, got, opts, mut report)?
     }
     report
 }
 
 /// Make one keg of the plan and add what it cost to the report.
-fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, s: decant.core.Step, got: Fetched, post: bool, mut report: InstallReport) needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, s: decant.core.Step, got: Fetched, opts: InstallOpts, mut report: InstallReport) needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let name = s.formula.name.token()
     let digest = got.digest.clone()
     report.phases.download = report.phases.download + got.phases.download
@@ -383,13 +389,23 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     own_interpreters(prefix, host, s.formula, mut report.post)
     etc_var(prefix, s.formula)?
     link_runtime(prefix, host, mut report.post)?
-    post_for(mut db, prefix, host, s.formula, post, mut report.post)
+    post_for(mut db, prefix, host, s.formula, opts.post, mut report.post)
     if keg_only { report.keg_only.push(name.clone()) }
+    if opts.skip_link && !keg_only && contains_name(names, s.formula.name) { skip_link(mut db, prefix, staged.id, mut report.post)? }
     match family {
         .Kept { because } => { report.post.notes.push("${name} is not linked because ${std.text.join(because, ", ")} ${if because.len() == 1 { "is" } else { "are" }} installed, as in Homebrew: it stays in opt/${name}") },
         _ => {},
     }
     report.phases.keg = report.phases.keg + (std.sys.Clock.now() - k0)
+}
+
+/// `install --skip-link` (docs/adr/0049): the keg that was just made is unlinked, as `unlink` would, and `opt/NAME` stays. A keg-only formula needs nothing: it is not linked anyway.
+fn skip_link(mut db: decant.db.State, prefix: str, id: i64, mut post: PostLines) needs { std.sys.Fs } fails { UseError } {
+    let keg = match decant.db.keg_by_id(mut db, id) catch { e => { fail UseError.Db { why: e } } } { .Some(k) => k, .None => { fail UseError.Io { what: "the keg that was just made is not in the ledger" } } }
+    let dirs = empty_dirs_of(prefix, keg) catch { e => { fail UseError.Io { what: "${e.path}: ${std.text.show(e.kind)}" } } }
+    let _ = unlink_keg(mut db, prefix, keg) catch { e => { fail UseError.Install { name: keg.name.token(), why: InstallError.Link { why: e } } } }
+    remove_empty_dirs(prefix, dirs) catch { e => { fail UseError.Install { name: keg.name.token(), why: InstallError.Link { why: e } } } }
+    post.notes.push("${keg.name.token()} was not linked into the prefix (--skip-link); it is in opt/${keg.name.token()}, and `decant link ${keg.name.token()}` links it")
 }
 
 /// Remove every installed version of each name.
@@ -684,7 +700,7 @@ fn plan_for(mut db: decant.db.State, host: decant.core.Host, n: decant.core.Vali
 fn upgrade_allowed(mut db: decant.db.State, host: decant.core.Host, n: decant.core.ValidName, cur: decant.core.Keg, steps: Vec<decant.core.Step>, mut lines: PostLines) -> bool needs { std.sys.Fs } fails { UseError } {
     let linked = names_installed(mut db)?
     let present = names_present(mut db)?
-    let got: Result<Vec<str>, UseError> = try { .Ok(gate_steps(steps, [n.clone()], cur.reason, linked, present, false, host)?) } catch { UseError.Refused { name, why } => .Err(UseError.Refused { name, why }), e => { fail e } }
+    let got: Result<Vec<str>, UseError> = try { .Ok(gate_steps(steps, [n.clone()], cur.reason, linked, present, InstallOpts.plain(), host)?) } catch { UseError.Refused { name, why } => .Err(UseError.Refused { name, why }), e => { fail e } }
     match got {
         .Ok(notes) => { for w in notes { lines.notes.push(w.clone()) }; true },
         .Err(e) => { let text = render_error(e); lines.refused.push(if text.starts_with("${n.token()}: ") { text } else { "${n.token()}: ${text}" }); false },
@@ -766,7 +782,7 @@ fn reinstall_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, n
         fail UseError.StaleSteps { name: n.token(), installed: cur.version.raw(), served: latest.version.raw() }
     }
     let steps = plan_for(mut db, host, n)?
-    let _ = gate_steps(steps, [n.clone()], cur.reason, names_installed(mut db)?, names_present(mut db)?, false, host)?
+    let _ = gate_steps(steps, [n.clone()], cur.reason, names_installed(mut db)?, names_present(mut db)?, InstallOpts.plain(), host)?
     // everything that needs the network comes before the keg is removed
     let spent = Phases.zero()
     for s in steps { let _ = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: s.formula.name.token(), why: e } } } }
@@ -872,7 +888,7 @@ fn audit_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, fix: b
     let gaps = decant.core.dep_gaps(recorded, cat, host)
     if !fix { return gaps }
     for g in gaps {
-        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false, only_deps: false }, decant.core.Reason.Dependency)? }
+        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false }, decant.core.Reason.Dependency)? }
         for k in linked {
             if k.name != g.name { continue }
             decant.db.add_deps(mut db, k.id, g.absent) catch { e => { fail UseError.Db { why: e } } }
