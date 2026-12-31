@@ -28,6 +28,8 @@ pub struct Formula {
     deps: Vec<ValidName>,
     /// `build_dependencies`: not installed, but part of the tree that keeps `gcc` and `glibc` from depending on themselves (libc.blood).
     build_deps: Vec<ValidName>,
+    /// `test_dependencies`: installed only for `install --include-test` and only for the formulae named (docs/adr/0057).
+    test_deps: Vec<ValidName>,
     /// `uses_from_macos` (sysdeps.blood): on Linux, dependencies like the others.
     system_deps: Vec<SystemDep>,
     linux_deps: Vec<(BottleTag, Vec<ValidName>)>,
@@ -370,6 +372,7 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let version = decode_version(root)?
     let deps: Vec<ValidName> = match opt_field(root, "dependencies") { .Some(l) => names_of(l, "dependencies")?, .None => [] }
     let build_deps: Vec<ValidName> = match opt_field(root, "build_dependencies") { .Some(l) => names_of(l, "build_dependencies")?, .None => [] }
+    let test_deps: Vec<ValidName> = match opt_field(root, "test_dependencies") { .Some(l) => names_of(l, "test_dependencies")?, .None => [] }
     let keg_only = opt_bool(root, "keg_only")? && !macos_only_reason(keg_only_reason(root))
     let versioned_keg_only = keg_only && keg_only_reason(root) == ":versioned_formula"
     let post_install = decode_post_install(root)?
@@ -379,7 +382,7 @@ pub fn Formula.from_json(text: str) -> Result<Formula, FormulaError> {
     let aliases = decode_aliases(root, name)
     let oldnames = decode_names(root, "oldnames", name)
     let requirements = decode_requirements(root)
-    .Ok(Formula { name, version, deps, build_deps, system_deps, linux_deps, keg_only, versioned_keg_only, keg_only_why: if keg_only { keg_only_why(root) } else { "" }, aliases, oldnames, requirements, pour_only_if: text_or_empty(root, "pour_bottle_only_if"), link_overwrite: decode_overwrite(root), post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
+    .Ok(Formula { name, version, deps, build_deps, test_deps, system_deps, linux_deps, keg_only, versioned_keg_only, keg_only_why: if keg_only { keg_only_why(root) } else { "" }, aliases, oldnames, requirements, pour_only_if: text_or_empty(root, "pour_bottle_only_if"), link_overwrite: decode_overwrite(root), post_install, version_scheme: decode_scheme(root)?, caveats: decode_caveats(root), standing: decode_standing(root), conflicts: decode_conflicts(root), about: decode_about(root), image: got.0, files: got.1 })
 }
 
 /// `post_install_steps` when the record has them, `Ruby` when it only says `post_install_defined` (decant cannot run Ruby),
