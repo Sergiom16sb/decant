@@ -24,7 +24,7 @@ Counts of the **187** rows:
 
 | Section | rows | have | will | won't | unknown |
 |---|---|---|---|---|---|
-| Commands and flags | 70 | 20 | 34 | 10 | 6 |
+| Commands and flags | 70 | 21 | 33 | 10 | 6 |
 | Environment variables | 26 | 5 | 11 | 9 | 1 |
 | Install pipeline | 25 | 12 | 7 | 2 | 4 |
 | Linking, keg-only and the prefix layout | 12 | 7 | 4 | 0 | 1 |
@@ -101,7 +101,7 @@ Counts of the **187** rows:
 | C51 | `unlink [-n] NAME` | `cmd/unlink.rb:30` | **have** in part (`unlink [-n|--dry-run] NAME...`) | `unlink_formulae`, `unlink_keg` (`app/app/link.blood`), `app/app/link_tests.blood`, ADR-0026, [ADR-0048](adr/0048-dry-runs-and-ignore-dependencies.md) |
 | C52 | `pin`, `unpin`: hold a formula back from upgrade, uninstall and autoremove | `cmd/pin.rb:32`, `cmd/unpin.rb:28` | **have** (`pin`, `unpin`: a table `pins` in schema 5; no `--formula`, there are no casks) | `app/app/pin_tests.blood`, `pin_formulae` in `app/app/commands.blood`, [ADR-0031](adr/0031-pin.md) |
 | C53 | `autoremove [-n]`: uninstall formulae that were only installed as dependencies and are no longer needed | `cmd/autoremove.rb:21` | **have** (`autoremove [-n]`; `uninstall` runs it by default, `--no-autoremove` and `DECANT_NO_AUTOREMOVE` turn that off) | `decant.core.removable` (`app/core/autoremove.blood`), `autoremove_formulae` (`app/app/commands.blood`), `app/core/autoremove_tests.blood`, `app/app/autoremove_tests.blood`, [ADR-0028](adr/0028-autoremove.md) |
-| C54 | `fetch [--deps --retry --force --os --arch --bottle-tag --all-platforms] NAME`: download and verify without installing | `cmd/fetch.rb:82` | **will** [#18](https://github.com/Sergiom16sb/decant/issues/18) | [#18](https://github.com/Sergiom16sb/decant/issues/18) (listed). `fetch_step` (`app/app/fetch.blood:51`) is the engine; `--os/--arch/--bottle-tag` would need the host to be a parameter |
+| C54 | `fetch [--deps --retry --force --os --arch --bottle-tag --all-platforms] NAME`: download and verify without installing | `cmd/fetch.rb:82` | **have** in part (`fetch [--deps] NAME...`; no `--force` (the store holds the extracted bottle), `--retry` ([#30](https://github.com/Sergiom16sb/decant/issues/30)), `--os/--arch/--bottle-tag/--all-platforms`) | [ADR-0050](adr/0050-fetch.md); `app/app/fetch_cmd_tests.blood` |
 | C60 | `cleanup`: remove stale downloads, old kegs, broken links; sweeps `tmp` | `cmd/cleanup.rb:34` | **have** in part (the store, unknown keg directories, `tmp`, old kegs, stale cache files; not broken links of the prefix) | `cleanup` (`app/app/commands.blood`), `app/app/commands_tests.blood`, `app/app/cleanup_tests.blood`, ADR-0029 |
 | C61 | `cleanup`: remove old versions of installed formulae (`eligible_kegs_for_cleanup`), prune the cache older than 120 days, prune broken links and empty directories of the prefix, autoremove | `cleanup.rb:559`, `cleanup.rb:944`, `cleanup.rb:22` | **have** (all but the newest keg, never a linked one; no download cache or prefix pruning; a cleanup of the whole prefix autoremoves) | `cleanup`, `old_kegs` (`app/app/commands.blood`), `app/app/cleanup_tests.blood`, [ADR-0029](adr/0029-cleanup.md) |
 | C62 | `cleanup -n/--dry-run`, `--prune=DAYS\|all`, `-s/--scrub`, `--prune-prefix` | `cmd/cleanup.rb:21`, `cmd/cleanup.rb:18` | **have** in part (`-n/--dry-run` and `--prune=DAYS\|all`; no `-s`, no `--prune-prefix`) | `app/cli/args.blood`, `app/cli/args_tests.blood`, ADR-0029 |

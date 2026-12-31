@@ -408,6 +408,33 @@ fn skip_link(mut db: decant.db.State, prefix: str, id: i64, mut post: PostLines)
     post.notes.push("${keg.name.token()} was not linked into the prefix (--skip-link); it is in opt/${keg.name.token()}, and `decant link ${keg.name.token()}` links it")
 }
 
+/// `decant fetch [--deps] NAME...` (docs/adr/0050): the bottles of the named formulae (and with `with_deps` of everything they need, installed or not) are put in the store, verified, and nothing is
+/// installed. One line each: `NAME VERSION: fetched`, or `NAME VERSION: already in the store`.
+pub fn fetch_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, with_deps: bool) -> Vec<str> needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    locked(prefix, |_db| try { .Ok(fetch_in(prefix, host, names, with_deps)?) } catch { e => .Err(e) })?
+}
+
+fn fetch_in(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, with_deps: bool) -> Vec<str> needs { decant.core.Registry, decant.core.Interrupt, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let none: Set<str> = Set.new()
+    let cat = load_catalog(names, host, none) catch { e => { fail UseError.Catalog { why: e } } }
+    let planned = decant.core.make_plan(names, cat, host, none) catch { e => { fail UseError.Plan { why: e } } }
+    let steps: Vec<decant.core.Step> = []
+    for s in planned { if with_deps || contains_name(names, s.formula.name) { steps.push(s.clone()) } }
+    let store = decant.store.Store.at(prefix)
+    let had: Vec<bool> = []
+    for s in steps { had.push(try { store.has(s.file.sha256)? } catch { e => { fail uio(e) } }) }
+    let got = fetch_all(prefix, steps, FETCH_AT_ONCE)
+    let out: Vec<str> = []
+    for i in 0..steps.len() {
+        let label = "${steps[i].formula.name.token()} ${steps[i].formula.version.raw()}"
+        match got[i].clone() {
+            .Ok(_) => { out.push("${label}: ${if had[i] { "already in the store" } else { "fetched" }}") },
+            .Err(e) => { if e == FetchError.Interrupted { fail UseError.Interrupted { installed: out, left: steps.len() - i } }; fail UseError.Fetch { name: steps[i].formula.name.token(), why: e } },
+        }
+    }
+    out
+}
+
 /// Remove every installed version of each name.
 pub fn uninstall_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, o: UninstallOpts) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
     locked(prefix, |mut db| try { .Ok(uninstall_in(mut db, prefix, host, names, o)?) } catch { e => .Err(e) })?

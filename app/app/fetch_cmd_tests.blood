@@ -1,0 +1,25 @@
+namespace decant.app
+
+// `fetch` (docs/adr/0050): the bottles go into the store, nothing is installed.
+
+fn blob_count() -> u64 needs { RegProbe } {
+    let n = 0u64
+    for l in RegProbe.asked() { if l.starts_with("blob ") { n = n + 1 } }
+    n
+}
+
+test "fetch: the named bottle is put in the store and nothing is installed; --deps adds what it needs; a second run says so" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        assert fetch_formulae(PREFIX, host()?, roots(["tool"])?, false)? == ["tool 1.0: fetched"]
+        assert list_kegs(PREFIX)?.len() == 0
+        assert fetch_formulae(PREFIX, host()?, roots(["tool"])?, false)? == ["tool 1.0: already in the store"]
+        assert fetch_formulae(PREFIX, host()?, roots(["tool"])?, true)? == ["lib 1.0: fetched", "tool 1.0: already in the store"]
+        assert list_kegs(PREFIX)?.len() == 0
+        // what was fetched is what install then uses: no second download
+        let before = blob_count()
+        let _ = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts.plain())?
+        assert blob_count() == before && list_kegs(PREFIX)?.len() == 2
+    }
+}
