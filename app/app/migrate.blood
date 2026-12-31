@@ -48,7 +48,7 @@ fn migrate_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, old
     for k in kegs.clone() { if k.reason == decant.core.Reason.Direct { reason = decant.core.Reason.Direct } }
     let pinned = is_pinned(mut db, old)?
     let present = names_installed(mut db)?.contains(target.token())
-    if !present { fetch_ahead(mut db, prefix, host, target)? }
+    if !present { fetch_ahead(mut db, prefix, host, old, target, reason, mut lines)? }
     for k in kegs { uninstall_keg(mut db, prefix, k, true) catch { e => { fail UseError.Install { name: old.token(), why: e } } } }
     let _ = decant.db.unpin(mut db, old) catch { e => { fail UseError.Db { why: e } } }
     if present {
@@ -63,9 +63,14 @@ fn migrate_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, old
 }
 
 /// The bottles the new formula needs, into the store.
-fn fetch_ahead(mut db: decant.db.State, prefix: str, host: decant.core.Host, target: decant.core.ValidName) needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+fn fetch_ahead(mut db: decant.db.State, prefix: str, host: decant.core.Host, old: decant.core.ValidName, target: decant.core.ValidName, reason: decant.core.Reason, mut lines: PostLines) needs { decant.core.Registry, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let spent = Phases.zero()
-    for s in plan_for(mut db, host, target)? { let _ = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: s.formula.name.token(), why: e } } } }
+    let steps = plan_for(mut db, host, target)?
+    // the old name is going away: a conflict with it is not one
+    let linked: Set<str> = Set.new()
+    for x in names_installed(mut db)?.items_view() { if x != old.token() { linked.insert(x.clone()) } }
+    for w in gate_steps(steps, [target.clone()], reason, linked, names_present(mut db)?, false, host.deny)? { lines.notes.push(w.clone()) }
+    for s in steps { let _ = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: s.formula.name.token(), why: e } } } }
 }
 
 /// What the post-install steps of an install said, after what `lines` has.
@@ -73,6 +78,7 @@ fn merge_post(mut lines: PostLines, more: PostLines) {
     for d in more.done { lines.done.push(d.clone()) }
     for d in more.failed { lines.failed.push(d.clone()) }
     for d in more.skipped { lines.skipped.push(d.clone()) }
+    for d in more.refused { lines.refused.push(d.clone()) }
     add_notes(mut lines, more.notes)
 }
 

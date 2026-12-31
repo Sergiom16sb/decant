@@ -1,0 +1,69 @@
+namespace decant.core
+
+// docs/adr/0040: the deny lists and `HOMEBREW_FORBIDDEN_LICENSES`'s reading of an SPDX expression.
+
+fn banned(expr: str, list: str) -> bool { license_forbidden(expr, Deny.parse("", list, Owner { name: "", contact: "" }).licenses) }
+
+test "licenses: a licence is forbidden when the list names it, or names a version of it that covers it" {
+    assert banned("GPL-3.0-only", "GPL-3.0-only")
+    assert banned("GPL-3.0-only", "GPL-3.0")
+    assert banned("GPL-3.0-or-later", "GPL-3.0")
+    assert banned("GPL-3.0-only", "GPL-2.0-or-later")
+    assert banned("GPL-3.0-only", "GPL-3.0+")
+    assert !banned("GPL-2.0-only", "GPL-3.0")
+    assert !banned("GPL-2.0-only", "GPL-3.0-only")
+    assert !banned("LGPL-3.0-only", "GPL-3.0")
+    assert !banned("MIT", "GPL-3.0")
+    assert !banned("MIT", "")
+    // a name without a version is the name only
+    assert banned("Intel-ACPI", "Intel-ACPI") && !banned("Intel-ACPI", "Intel")
+    // the version is read after the last dash that starts one, with what trails it
+    assert banned("BSD-3-Clause", "BSD-3-Clause") && banned("BSD-3-Clause", "BSD-3") && !banned("BSD-2-Clause", "BSD-3")
+    assert banned("CC-BY-SA-3.0", "CC-BY-SA-3.0") && banned("CC-BY-SA-4.0", "CC-BY-SA-3.0+") && !banned("CC-BY-SA-4.0", "CC-BY-SA-3.0")
+}
+
+test "licenses: an OR is forbidden only when every choice is, an AND when any part is, WITH counts as its licence, brackets group" {
+    assert !banned("MIT OR GPL-3.0-only", "GPL-3.0")
+    assert banned("GPL-3.0-only OR GPL-2.0-only", "GPL-3.0 GPL-2.0")
+    assert banned("MIT AND GPL-3.0-only", "GPL-3.0")
+    assert !banned("MIT AND BSD-3-Clause", "GPL-3.0")
+    assert banned("GPL-3.0-or-later WITH GCC-exception-3.1", "GPL-3.0")
+    assert !banned("GPL-3.0-or-later WITH GCC-exception-3.1", "GCC-exception-3.1x")
+    assert banned("BSD-3-Clause AND (GPL-2.0-or-later WITH cryptsetup-OpenSSL-exception)", "GPL-2.0")
+    assert !banned("GPL-3.0-only AND (MIT OR Apache-2.0)", "MIT")
+    assert banned("GPL-3.0-only AND (MIT OR Apache-2.0)", "MIT Apache-2.0")
+    assert banned("(GPL-3.0-only OR MIT) AND Zlib", "Zlib")
+    // AND binds tighter than OR
+    assert !banned("MIT OR GPL-3.0-only AND Zlib", "Zlib")
+    assert banned("MIT OR GPL-3.0-only AND Zlib", "Zlib MIT")
+}
+
+test "licenses: Homebrew's named licences are read from the variable and from LicenseRef-Homebrew-" {
+    assert banned("LicenseRef-Homebrew-public-domain", "public domain")
+    assert banned("BSD-4-Clause AND LicenseRef-Homebrew-public-domain", "Public Domain")
+    assert banned("LicenseRef-Homebrew-cannot-represent", "cannot represent")
+    assert !banned("LicenseRef-Homebrew-public-domain", "truncated")
+    assert !banned("LicenseRef-Something-else", "public domain")
+}
+
+test "licenses: an expression that does not parse forbids nothing" {
+    assert !banned("", "MIT")
+    assert !banned("(", "MIT")
+    assert !banned("MIT AND", "MIT")
+    assert !banned("MIT OR OR Zlib", "MIT")
+    assert !banned("GPL-3.0-only )", "GPL-3.0")
+}
+
+test "deny: the lists are words, the owner is you unless said, and the sentences are Homebrew's" {
+    let d = Deny.parse("  foo\nbar  baz ", "GPL-3.0", Owner { name: "", contact: "" })
+    assert d.formulae == ["foo", "bar", "baz"] && d.owner == "you" && d.contact == ""
+    assert d.formula_refusal("foo", "foo") == .Some("The installation of foo was forbidden by you\nin `$$DECANT_FORBIDDEN_FORMULAE`.")
+    assert d.formula_refusal("app", "baz") == .Some("The installation of app has a dependency on baz\nbut the baz formula was forbidden by you in `$$DECANT_FORBIDDEN_FORMULAE`.")
+    assert d.formula_refusal("app", "app").is_none() && d.formula_refusal("fooo", "fooo").is_none()
+    let c = Deny.parse("foo", "GPL-3.0", Owner { name: "the security team", contact: "mail sec@example.org" })
+    assert c.formula_refusal("foo", "foo") == .Some("The installation of foo was forbidden by the security team\nin `$$DECANT_FORBIDDEN_FORMULAE`.\nmail sec@example.org")
+    assert c.license_refusal("foo", "foo", "GPL-3.0-only") == .Some("foo's licenses are all forbidden by the security team in `$$DECANT_FORBIDDEN_LICENSES`:\n  GPL-3.0-only\nmail sec@example.org")
+    assert c.license_refusal("app", "dep", "GPL-3.0-only") == .Some("The installation of app has a dependency on dep where all\nits licenses were forbidden by the security team in `$$DECANT_FORBIDDEN_LICENSES`:\n  GPL-3.0-only\nmail sec@example.org")
+    assert c.license_refusal("foo", "foo", "MIT").is_none() && c.license_refusal("foo", "foo", "").is_none()
+    assert Deny.none().formula_refusal("foo", "foo").is_none() && Deny.none().license_refusal("foo", "foo", "GPL-3.0-only").is_none()
+}

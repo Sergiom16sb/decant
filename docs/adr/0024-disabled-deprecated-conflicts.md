@@ -24,7 +24,7 @@ clashing file, after the download.
 - Homebrew takes `--force` to install a disabled formula or to skip the conflict check, and so does `decant install --force` (`-f`, [#55](https://github.com/Sergiom16sb/decant/issues/55)): a disabled formula is installed with its sentence as a warning, and the conflict check is not made. The refusal says so. Other ways out of a conflict: uninstall the formula in the way (decant has no `unlink` yet, [#18](https://github.com/Sergiom16sb/decant/issues/18)).
 - Homebrew says when a deprecated formula *will* be disabled using an estimate it computes from `deprecation_date` (a window of 12 months). decant says it only when the API gives `disable_date`.
 - `install --dry-run` refuses what `install` refuses but does not print the deprecation warnings (the plan has no place for them yet).
-- Only a formula that is **installed** is checked: `upgrade` does not ask the gate yet, so an upgrade to a version that is newly disabled goes through. The gate is a pure function; `upgrade` is the next caller ([#27](https://github.com/Sergiom16sb/decant/issues/27) has the other upgrade behaviour).
+- (Done in [ADR-0040](0040-forbidden-and-upgrade-gate.md): `upgrade`, `reinstall` and `migrate` ask the gate too.)
 - A conflict between two formulae of the same plan is not checked (Homebrew does not either: it asks about linked kegs); the clash of files at link time still refuses (S16).
 
 ## Not done in this ADR
