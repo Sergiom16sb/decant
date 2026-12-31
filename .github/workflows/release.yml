@@ -1,0 +1,133 @@
+# Release binaries (docs/adr/0054). A tag `vX.Y.Z` builds decant on the oldest machines the project tests on (Ubuntu 22.04 on x86_64 and arm64, so the
+# glibc it needs is 2.35; macOS 15 on Apple silicon), packs each with the licences and notices, writes SHA-256 sums and opens a DRAFT release: nothing
+# is public until the owner publishes it. `workflow_dispatch` builds and uploads the same files as workflow artifacts and creates no release.
+# Everything fetched is pinned as in ci.yml: actions by commit, the Blood compiler and bandage by SHA-256. No secrets; the token is read-only except in
+# the one job that opens the draft.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BANDAGE_VERSION: "0.2.0"
+
+jobs:
+  build:
+    name: build (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: x86_64, runner: ubuntu-22.04,     blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b }
+          - { os: linux, arch: arm64,  runner: ubuntu-22.04-arm, blood_sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce }
+          - { os: macos, arch: arm64,  runner: macos-15,         blood_sha: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Clang 18 (Ubuntu 22.04 has 15, Blood needs 16)
+        if: matrix.os == 'linux'
+        run: .github/install-clang.sh
+      - name: Install Blood (SHA-256 checked)
+        run: DECANT_OS=${{ matrix.os }} .github/install-tools.sh "$BLOOD_VERSION" "$BANDAGE_VERSION" "${{ matrix.arch }}" "${{ matrix.blood_sha }}" "-"
+      - name: Fetch dependencies (hash-locked by package.lock)
+        working-directory: app
+        run: blood pkg fetch
+      - name: Build
+        working-directory: app/cli
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          blood build -o "$RUNNER_TEMP/out/decant"
+      - name: The version in the binary is the one in the tag
+        run: |
+          set -euo pipefail
+          got=$("$RUNNER_TEMP/out/decant" version | awk '{print $2}')
+          echo "binary says: $got"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${got}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match version ${got} in decant.core.DECANT_VERSION" >&2
+            exit 1
+          fi
+          # the package manifests carry the same number
+          for f in app/*/package.blood; do
+            v=$(grep -m1 'version:' "$f" | sed -E 's/.*"(.*)".*/\1/' || true)
+            if [ -n "$v" ] && [ "$v" != "$got" ]; then echo "$f says version $v, the binary says $got" >&2; exit 1; fi
+          done
+          echo "VERSION=${got}" >> "$GITHUB_ENV"
+      - name: The binary runs
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/out/decant"
+          "$d" version
+          "$d" commands -q | head -3
+          "$d" --prefix /tmp/dr config | head -4
+          case "$(uname -s)" in
+            Linux) ldd "$d" | sed 's/^/  /'; objdump -T "$d" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | sed 's/^/highest glibc symbol: /' ;;
+            Darwin) otool -L "$d" | sed 's/^/  /' ;;
+          esac
+      - name: Pack with the licences and notices
+        run: |
+          set -euo pipefail
+          name="decant-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}"
+          dir="$RUNNER_TEMP/pack/$name"
+          mkdir -p "$dir"
+          cp "$RUNNER_TEMP/out/decant" "$dir/decant"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE README.md "$dir/"
+          # Blood's own licence and notices travel with a binary that contains its runtime and standard library (ADR-0012, ADR-0054)
+          tc="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          cp "$tc/LICENSE" "$dir/BLOOD-LICENSE"
+          cp "$tc/THIRD-PARTY-NOTICES.md" "$dir/BLOOD-THIRD-PARTY-NOTICES.md"
+          cp "$tc/UNICODE-LICENSE.txt" "$dir/BLOOD-UNICODE-LICENSE.txt"
+          mkdir -p "$RUNNER_TEMP/dist"
+          tar -C "$RUNNER_TEMP/pack" -czf "$RUNNER_TEMP/dist/$name.tar.gz" "$name"
+          (cd "$RUNNER_TEMP/dist" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          ls -l "$RUNNER_TEMP/dist"
+          cat "$RUNNER_TEMP/dist/$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decant-${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  draft:
+    # Only for a tag. A draft: the owner reads the notes and the sums and publishes it.
+    name: draft release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sums and notes
+        run: |
+          set -euo pipefail
+          cd dist
+          cat ./*.sha256 | sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat > ../notes.md <<EOF
+          decant ${GITHUB_REF_NAME} is **pre-1.0 and not for production**: read the README and SECURITY.md before using it for anything that matters.
+
+          Each archive holds the \`decant\` binary, decant's licences (MIT or Apache-2.0), and Blood's licence and third-party notices, which apply to the runtime and standard library inside the binary.
+
+          Check a download with \`shasum -a 256 -c SHA256SUMS\` (or \`sha256sum -c\`). The Linux binaries are built on Ubuntu 22.04 and need glibc 2.35 or newer. The macOS binary is neither signed nor notarized: Gatekeeper blocks it until \`xattr -d com.apple.quarantine decant\`.
+
+          $(cat SHA256SUMS | sed 's/^/    /')
+          EOF
+      - name: Open the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "decant $GITHUB_REF_NAME" --notes-file notes.md

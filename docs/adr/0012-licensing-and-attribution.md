@@ -19,4 +19,4 @@ Upstream licences: zerobrew Apache-2.0 or MIT, malt MIT, nanobrew Apache-2.0, Ho
 
 - The 65 copies were in the history until the commit that stopped tracking them. **Decided 2026-12-29: the history was rewritten with `git filter-repo --path reference --invert-paths` before the repository was made public**, so no commit carries them; the trees of every commit are otherwise the same, and the commit hashes that the documents cite were changed to the new ones. The copyright holder line stays the GitHub handle `Sergiom16sb`.
 - Before it is public, review the history for private data (client names, hosts, tokens), which this ADR does not cover.
-- Which Blood notices a binary needs depends on what is linked; that is settled when there are release binaries.
+- Which Blood notices a binary needs depends on what is linked; [ADR-0054](0054-release-process.md) ships the whole notices file with each release archive until that is read more closely.
