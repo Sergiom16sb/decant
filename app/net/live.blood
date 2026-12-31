@@ -167,7 +167,32 @@ fn osv_text(req: http.ClientRequest) -> str needs { http.Client } fails { decant
     try { r.text()? } catch { e => { fail describe(e) } }
 }
 
+/// A request to api.github.com, with the headers its API asks for and the credential when there is one.
+fn github_request(url: str, token: str) -> http.ClientRequest fails { decant.core.NetError } {
+    let bad = decant.core.NetError.Transport { what: "a header of the GitHub request was refused" }
+    let base = http.ClientRequest.get(url).with_max_response_bytes(decant.core.MAX_OSV_BYTES)
+    let named = try { base.with_header("Accept", "application/vnd.github+json")? } catch { e => { fail bad } }
+    let agent = try { named.with_header("User-Agent", "decant")? } catch { e => { fail bad } }
+    if token.len() == 0 { return agent }
+    try { agent.with_bearer(token)? } catch { e => { fail decant.core.NetError.BadToken } }
+}
+
 pub layer OsvLive: decant.core.Osv needs { http.Client } {
+    fn repo_refs(repo_url: str) -> str fails { decant.core.NetError } {
+        if !decant.core.on_known_forge(repo_url) { fail decant.core.NetError.Transport { what: "refs are asked of known forges only" } }
+        let url = "${repo_url}.git/info/refs?service=git-upload-pack"
+        url_ok(url)?
+        osv_text(http.ClientRequest.get(url).with_max_response_bytes(decant.core.MAX_REFS_BYTES))?
+    }
+
+    fn github_compare(repo: str, base: str, head: str, token: str) -> str fails { decant.core.NetError } {
+        if decant.core.github_repo("https://github.com/${repo}").is_none() || !decant.core.valid_tag(head) { fail decant.core.NetError.Transport { what: "a comparison that is not one" } }
+        for i in 0..base.len() { if !((base.byte(i) >= 48u8 && base.byte(i) <= 57u8) || (base.byte(i) >= 97u8 && base.byte(i) <= 102u8) || (base.byte(i) >= 65u8 && base.byte(i) <= 70u8)) { fail decant.core.NetError.Transport { what: "a comparison that is not one" } } }
+        let url = "https://api.github.com/repos/${repo}/compare/${base}...${head}?per_page=1"
+        url_ok(url)?
+        osv_text(github_request(url, token)?)?
+    }
+
     fn query_batch(body: str) -> str fails { decant.core.NetError } {
         let url = "${decant.core.OSV_API}querybatch"
         url_ok(url)?

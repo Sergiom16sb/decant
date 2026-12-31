@@ -6,9 +6,10 @@ namespace decant.core
 
 // ---- where a formula's source lives -------------------------------------------------------------------------------------------------------
 
-/// The key OSV.dev is asked about: the upstream repository (ecosystem `GIT`) and the tag that was built.
+/// The key OSV.dev is asked about: the upstream repository (ecosystem `GIT`) and the tag that was built. `named` says the tag is in the source URL or the formula's spec, so it is a real tag of the
+/// repository; otherwise it is the version, which may or may not be one (`release_tag` looks for the real one).
 @derive(Eq, Show)
-pub struct Target { repo_url: str, tag: str, version: str }
+pub struct Target { repo_url: str, tag: str, version: str, named: bool }
 
 /// The hosts whose URLs name a repository, and whether the repository path may have more than two segments (GitLab subgroups).
 fn forge_nested(host: str) -> Option<bool> {
@@ -74,6 +75,13 @@ fn repo_of(host: str, path: str, nested: bool) -> Option<str> {
     let name = if joined.ends_with(".git") { joined[0..joined.len() - 4].clone() } else { joined.clone() }
     let name = if host == "github.com" { name.lower() } else { name }
     Option.Some("https://${host}/${name}")
+}
+
+/// Whether `repo_url` is on one of the forges whose URLs `repo_url` reads (the refs of a repository are asked of those only).
+pub fn on_known_forge(repo_url: str) -> bool {
+    let rest = match after_scheme(repo_url) { .Some(r) => r, .None => { return false } }
+    let slash = match find_at(rest, "/", 0) { .Some(i) => i, .None => { return false } }
+    forge_nested(rest[0..slash].clone()).is_some()
 }
 
 /// The repository URL a source URL belongs to: `https://github.com/owner/name` (lower case for GitHub, as OSV.dev indexes it), or the GitLab path up to its `/-/` marker.
@@ -195,16 +203,18 @@ pub fn sbom_source(sbom_json: str) -> Option<(Option<str>, Option<str>)> {
 fn target_from_sbom(facts: SourceFacts, src: (Option<str>, Option<str>), installed: str) -> Option<Target> {
     let repo = match target_repo(src.0, facts.head, facts.homepage) { .Some(r) => r, .None => { return Option.None } }
     let from_url: Option<str> = match src.0.clone() { .Some(u) => tag_of(u), .None => Option.None }
+    let named = from_url.is_some()
     let tag: str = match from_url { .Some(t) => t, .None => match src.1.clone() { .Some(v) => v, .None => { if installed.len() == 0 { return Option.None } else { installed.clone() } } } }
-    Option.Some(Target { repo_url: repo, tag, version: installed.clone() })
+    Option.Some(Target { repo_url: repo, tag, version: installed.clone(), named })
 }
 
 /// The target of the formula record: the repository of its source URL, and the tag of that URL, else the spec's tag, else the stable version.
 fn target_from_record(facts: SourceFacts, installed: str) -> Option<Target> {
     let repo = match target_repo(facts.url, facts.head, facts.homepage) { .Some(r) => r, .None => { return Option.None } }
     let from_url: Option<str> = match facts.url.clone() { .Some(u) => tag_of(u), .None => Option.None }
+    let named = from_url.is_some() || facts.spec_tag.is_some()
     let tag: str = match from_url { .Some(t) => t, .None => match facts.spec_tag.clone() { .Some(t) => t, .None => match facts.stable.clone() { .Some(v) => v, .None => { return Option.None } } } }
-    Option.Some(Target { repo_url: repo, tag, version: installed.clone() })
+    Option.Some(Target { repo_url: repo, tag, version: installed.clone(), named })
 }
 
 /// The key to ask OSV.dev about one installed formula (Homebrew's `Scanner#build_target`). `installed` is the version of the keg. With the keg's SBOM source the target is
@@ -369,7 +379,7 @@ pub fn cvss_severity(vector: str) -> Option<Severity> {
 pub struct RangeEvent { kind: str, value: str }
 
 @derive(Eq, Show)
-pub struct AffectedRange { kind: str, events: Vec<RangeEvent> }
+pub struct AffectedRange { kind: str, repo: str, events: Vec<RangeEvent> }
 
 /// One `affected[]` entry: the versions it lists and its ranges.
 @derive(Eq, Show)
@@ -408,7 +418,7 @@ fn parse_ranges(e: std.json.Value) -> Vec<AffectedRange> {
     if !rs.is_array() { return ranges }
     for j in 0..rs.len() {
         let r = match rs.at_view(j) { .Some(x) => x, .None => { continue } }
-        ranges.push(AffectedRange { kind: match str_field(r, "type") { .Some(k) => k, .None => "" }, events: parse_events(r) })
+        ranges.push(AffectedRange { kind: match str_field(r, "type") { .Some(k) => k, .None => "" }, repo: match str_field(r, "repo") { .Some(x) => x, .None => "" }, events: parse_events(r) })
     }
     ranges
 }
@@ -600,4 +610,123 @@ pub fn valid_vuln_id(id: str) -> bool {
         if !((b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 95u8 || b == 46u8) { return false }
     }
     true
+}
+
+// ---- is the fix already in the release? ----------------------------------------------------------------------------------------------------
+
+fn is_hex40(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)) { return false }
+    }
+    true
+}
+
+/// `https://host/x.git/` and `https://host/x` are the same repository, in any case.
+fn same_repo(a: str, b: str) -> bool {
+    let x = a.lower()
+    let y = b.lower()
+    let x = if x.ends_with("/") { x[0..x.len() - 1].clone() } else { x.clone() }
+    let y = if y.ends_with("/") { y[0..y.len() - 1].clone() } else { y.clone() }
+    let x = if x.ends_with(".git") { x[0..x.len() - 4].clone() } else { x.clone() }
+    let y = if y.ends_with(".git") { y[0..y.len() - 4].clone() } else { y.clone() }
+    x == y
+}
+
+/// The commits that fix one GIT range: it must start at exactly one `introduced`, have at least one `fixed`, and every `fixed` must be a full commit hash.
+fn range_fixes(r: AffectedRange, repo_url: str) -> Option<Vec<str>> {
+    if r.kind != "GIT" || !same_repo(r.repo, repo_url) { return Option.None }
+    let introduced = 0u64
+    let fixes: Vec<str> = []
+    for e in r.events { if e.kind == "introduced" { introduced = introduced + 1 } else if e.kind == "fixed" { fixes.push(e.value.clone()) } }
+    if introduced != 1 || fixes.len() == 0 { return Option.None }
+    for f in fixes.clone() { if !is_hex40(f) { return Option.None } }
+    Option.Some(fixes)
+}
+
+/// Homebrew's `Vulnerability#git_fix_commits`: for each GIT range, the commits that fix it (alternatives: cherry-picks onto other branches). Empty unless every range of every entry
+/// is a GIT range of `repo_url` that can be read like that, so a record that is also fixed some other way is never judged by its commits alone.
+pub fn git_fix_commits(v: Vuln, repo_url: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for a in v.affected {
+        if a.ranges.len() == 0 { return [] }
+        for r in a.ranges {
+            match range_fixes(r, repo_url) { .Some(fixes) => { out.push(fixes) }, .None => { return [] } }
+        }
+    }
+    out
+}
+
+/// Whether the record names any of `versions` in an `affected[].versions` list.
+pub fn lists_version(v: Vuln, versions: Vec<str>) -> bool {
+    let wanted: Vec<str> = []
+    for w in versions { wanted.push(normalize_version(w)) }
+    for a in v.affected {
+        for x in a.versions { if wanted.contains(normalize_version(x)) { return true } }
+    }
+    false
+}
+
+fn repo_char(b: u8) -> bool { (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8 || b == 46u8 }
+
+/// `owner/name` of `https://github.com/owner/name`, with the characters GitHub allows in them and nothing after.
+pub fn github_repo(repo_url: str) -> Option<str> {
+    let prefix = "https://github.com/"
+    if !repo_url.starts_with(prefix) { return Option.None }
+    let rest = repo_url[prefix.len()..repo_url.len()].clone()
+    let parts = std.text.split(rest, "/")
+    if parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 { return Option.None }
+    for part in parts.clone() { for i in 0..part.len() { if !repo_char(part.byte(i)) { return Option.None } } }
+    Option.Some(rest)
+}
+
+/// A tag is put in a URL path: letters, digits and `._+-`, and `/` inside it, at a sane length.
+pub fn valid_tag(tag: str) -> bool {
+    if tag.len() == 0 || tag.len() > 128 || tag.starts_with("/") || tag.ends_with("/") || tag.contains("..") || tag.contains("//") { return false }
+    for i in 0..tag.len() {
+        let b = tag.byte(i)
+        if !(repo_char(b) || b == 43u8 || b == 47u8) { return false }
+    }
+    true
+}
+
+/// The tag names in the answer to `GET <repo>.git/info/refs?service=git-upload-pack` (pkt-lines: four hex digits of length, then the line; `0000` is a flush): `refs/tags/NAME` lines
+/// without the peeled `^{}` ones, each once.
+pub fn tags_of_refs(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = 0u64
+    loop {
+        if at + 4 > text.len() { break }
+        let n = match std.num.parse_u64_radix(text[at..at + 4], 16u8) catch { std.Malformed { .. } => { return out }, std.Overflow { .. } => { return out } } { n => n }
+        if n == 0 { at = at + 4; continue }
+        if n < 4 || at + n > text.len() { break }
+        let line = text[at + 4..at + n].clone()
+        at = at + n
+        let sp = match find_at(line, " ", 0) { .Some(i) => i, .None => { continue } }
+        let rest = line[sp + 1..line.len()].clone()
+        let stop = match find_at(rest, "\0", 0) { .Some(i) => i, .None => rest.len() }
+        let name = rest[0..stop].trim()
+        let marker = "refs/tags/"
+        if !name.starts_with(marker) || name.ends_with("^{}") { continue }
+        let tag = name[marker.len()..name.len()].clone()
+        if tag.len() > 0 && !out.contains(tag.clone()) { out.push(tag) }
+    }
+    out
+}
+
+/// Homebrew's `Target#release_tag` for a tag that is only a version: the real tag, when exactly one of `tag`, `v<tag>`, `n<tag>` and `<repository name>-<tag>` is a tag of the repository.
+pub fn release_tag(repo_url: str, tag: str, tags: Vec<str>) -> Option<str> {
+    let segs = std.text.split(repo_url, "/")
+    let name: str = if segs.len() > 0 { segs[segs.len() - 1].clone() } else { "" }
+    let candidates: Vec<str> = [tag.clone(), "v${tag}", "n${tag}", "${name}-${tag}"]
+    let found: Vec<str> = []
+    for c in candidates { if tags.contains(c.clone()) && !found.contains(c.clone()) { found.push(c.clone()) } }
+    if found.len() == 1 { Option.Some(found[0].clone()) } else { Option.None }
+}
+
+/// GitHub's answer to a comparison `<fix>...<tag>`: the fix is in the tag when the tag is ahead of it or the same.
+pub fn compare_includes(text: str) -> bool {
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => { return false } }
+    match str_field(v, "status") { .Some(s) => s == "ahead" || s == "identical", .None => false }
 }

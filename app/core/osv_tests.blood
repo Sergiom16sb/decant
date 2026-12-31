@@ -54,29 +54,29 @@ fn jq_facts() -> SourceFacts {
 }
 
 test "target_for: the repository and tag come from the keg's SBOM when it has one, else from the formula record, which is stale when it is for another version" {
-    let t = Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.8.2", version: "1.8.2" }
+    let t = Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.8.2", version: "1.8.2", named: true }
     assert target_for(jq_facts(), .None, "1.8.2") == .Some((t, false))
     // another installed version: the record's tag is not the one installed
-    assert target_for(jq_facts(), .None, "1.7.1") == .Some((Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.8.2", version: "1.7.1" }, true))
+    assert target_for(jq_facts(), .None, "1.7.1") == .Some((Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.8.2", version: "1.7.1", named: true }, true))
     // the SBOM names what was installed
     let sbom: Option<(Option<str>, Option<str>)> = .Some((.Some("https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-1.7.1.tar.gz"), .Some("1.7.1")))
-    assert target_for(jq_facts(), sbom, "1.7.1") == .Some((Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.7.1", version: "1.7.1" }, false))
+    assert target_for(jq_facts(), sbom, "1.7.1") == .Some((Target { repo_url: "https://github.com/jqlang/jq", tag: "jq-1.7.1", version: "1.7.1", named: true }, false))
     // no tag in the SBOM URL: its version, then the installed one
     let plain: Option<(Option<str>, Option<str>)> = .Some((.Some("https://github.com/o/n/x.tar.gz"), .Some("9.9")))
-    assert target_for(jq_facts(), plain, "1.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "9.9", version: "1.0" }, false))
+    assert target_for(jq_facts(), plain, "1.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "9.9", version: "1.0", named: false }, false))
     let no_version: Option<(Option<str>, Option<str>)> = .Some((.Some("https://github.com/o/n/x.tar.gz"), .None))
-    assert target_for(jq_facts(), no_version, "1.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "1.0", version: "1.0" }, false))
+    assert target_for(jq_facts(), no_version, "1.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "1.0", version: "1.0", named: false }, false))
     // an archive that is not on a forge, with no head or homepage on one either: nothing to ask about
     let off = SourceFacts { url: .Some("https://example.org/n-1.0.tar.gz"), spec_tag: .None, head: .None, homepage: .Some("https://example.org"), stable: .Some("1.0") }
     assert target_for(off, .None, "1.0") == .None
     // the spec's tag, then the stable version, when the URL has none
     let spec = SourceFacts { url: .Some("https://github.com/o/n/x.tar.gz"), spec_tag: .Some("rel-3"), head: .None, homepage: .None, stable: .Some("3.0") }
-    assert target_for(spec, .None, "3.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "rel-3", version: "3.0" }, false))
+    assert target_for(spec, .None, "3.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "rel-3", version: "3.0", named: true }, false))
     let bare = SourceFacts { url: .Some("https://github.com/o/n/x.tar.gz"), spec_tag: .None, head: .None, homepage: .None, stable: .Some("3.0") }
-    assert target_for(bare, .None, "3.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "3.0", version: "3.0" }, false))
+    assert target_for(bare, .None, "3.0") == .Some((Target { repo_url: "https://github.com/o/n", tag: "3.0", version: "3.0", named: false }, false))
     // a tag in a URL that is not a forge's is still a repository, as Homebrew's `target_repo_url` says
     let odd = SourceFacts { url: .Some("https://example.org/n/archive/v1.tar.gz"), spec_tag: .None, head: .None, homepage: .None, stable: .Some("1") }
-    assert target_for(odd, .None, "1") == .Some((Target { repo_url: "https://example.org/n/archive/v1.tar.gz", tag: "v1", version: "1" }, false))
+    assert target_for(odd, .None, "1") == .Some((Target { repo_url: "https://example.org/n/archive/v1.tar.gz", tag: "v1", version: "1", named: true }, false))
 }
 
 test "semver_compare: Semver's order, prereleases before releases, build ignored, and anything that is not a.b.c uncomparable" {
@@ -191,8 +191,8 @@ test "json_quote: quotes, backslashes and control bytes are escaped, UTF-8 is no
 }
 
 test "batch_body: one GIT query per target, with a page token only where there is one" {
-    let a = Target { repo_url: "https://github.com/o/a", tag: "v1", version: "1" }
-    let b = Target { repo_url: "https://github.com/o/\"b", tag: "v2", version: "2" }
+    let a = Target { repo_url: "https://github.com/o/a", tag: "v1", version: "1", named: true }
+    let b = Target { repo_url: "https://github.com/o/\"b", tag: "v2", version: "2", named: true }
     assert batch_body([(a, ""), (b, "tok")]) == "{\"queries\":[{\"package\":{\"name\":\"https://github.com/o/a\",\"ecosystem\":\"GIT\"},\"version\":\"v1\"},{\"package\":{\"name\":\"https://github.com/o/\\\"b\",\"ecosystem\":\"GIT\"},\"version\":\"v2\",\"page_token\":\"tok\"}]}"
     assert batch_body([]) == "{\"queries\":[]}"
 }
@@ -211,4 +211,63 @@ test "valid_vuln_id: letters, digits, dash, underscore and dot, and not a path o
     assert !valid_vuln_id("")
     assert !valid_vuln_id("a/b") && !valid_vuln_id("a?b") && !valid_vuln_id("a b") && !valid_vuln_id("a#b") && !valid_vuln_id("a%2f")
     assert !valid_vuln_id(std.text.repeat("a", 65)) && valid_vuln_id(std.text.repeat("a", 64))
+}
+
+test "tags_of_refs: the tags of a ref advertisement, without the peeled lines, and what is not pkt-lines gives what was read before it" {
+    let refs = "001e# service=git-upload-pack\n00000046aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HEAD\u{0}multi_ack thin-pack\n003daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\n0046bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/libssh2-1.11.0\n0049cccccccccccccccccccccccccccccccccccccccc refs/tags/libssh2-1.11.0^{}\n0046bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/libssh2-1.11.1\n003abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/v2\n0000"
+    assert tags_of_refs(refs) == ["libssh2-1.11.0", "libssh2-1.11.1", "v2"]
+    assert tags_of_refs("") == []
+    assert tags_of_refs("zzzz") == []
+    assert tags_of_refs("0000") == []
+    assert tags_of_refs("0003x") == []
+    assert tags_of_refs("00ffshort") == []
+}
+
+test "release_tag: the one tag that is the version, v+version, n+version or name-version, and none when none or several are" {
+    let tags: Vec<str> = ["libssh2-1.11.0", "libssh2-1.11.1", "v2", "release-9"]
+    assert release_tag("https://github.com/libssh2/libssh2", "1.11.1", tags) == .Some("libssh2-1.11.1")
+    assert release_tag("https://github.com/o/n", "2", tags) == .Some("v2")
+    assert release_tag("https://github.com/o/n", "9", tags) == .None
+    assert release_tag("https://github.com/o/n", "libssh2-1.11.1", tags) == .Some("libssh2-1.11.1")
+    // two of the shapes are tags: ambiguous
+    let both: Vec<str> = ["3", "v3"]
+    assert release_tag("https://github.com/o/n", "3", both) == .None
+    let n3: Vec<str> = ["n3"]
+    assert release_tag("https://github.com/o/n", "3", n3) == .Some("n3")
+    let none: Vec<str> = []
+    assert release_tag("https://github.com/o/n", "1", none) == .None
+}
+
+fn git_vuln(ranges: str) -> Vuln { match parse_vuln("{\"id\":\"X\",\"affected\":[{\"ranges\":[${ranges}]}]}") { .Some(v) => v, .None => Vuln { id: "", summary: .None, aliases: [], severity: .None, fixed: [], affected: [] } } }
+
+fn git_range(repo: str, events: str) -> str { "{\"type\":\"GIT\",\"repo\":\"${repo}\",\"events\":[${events}]}" }
+
+test "git_fix_commits: the fixes of each GIT range of the repository, and nothing when any range is another kind, another repository, has no single introduction or a fix that is not a commit" {
+    let a = std.text.repeat("a", 40)
+    let b = std.text.repeat("b", 40)
+    let n = "https://github.com/o/n"
+    let ok = git_range("https://github.com/o/n.git", "{\"introduced\":\"${a}\"},{\"fixed\":\"${b}\"}")
+    assert git_fix_commits(git_vuln(ok), n) == [[b.clone()]]
+    assert git_fix_commits(git_vuln(git_range("https://GitHub.com/O/N/", "{\"introduced\":\"0\"},{\"fixed\":\"${a}\"},{\"fixed\":\"${b}\"}")), n) == [[a.clone(), b.clone()]]
+    let second = git_range("https://github.com/o/n", "{\"introduced\":\"0\"},{\"fixed\":\"${a}\"}")
+    assert git_fix_commits(git_vuln("${ok},${second}"), n) == [[b.clone()], [a.clone()]]
+    assert git_fix_commits(git_vuln(ok), "https://github.com/o/other") == []
+    assert git_fix_commits(git_vuln("${ok},{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"0\"},{\"fixed\":\"2.0.0\"}]}"), n) == []
+    assert git_fix_commits(git_vuln(git_range("https://github.com/o/n", "{\"introduced\":\"0\"},{\"introduced\":\"1\"},{\"fixed\":\"${b}\"}")), n) == []
+    assert git_fix_commits(git_vuln(git_range("https://github.com/o/n", "{\"introduced\":\"0\"}")), n) == []
+    assert git_fix_commits(git_vuln(git_range("https://github.com/o/n", "{\"introduced\":\"0\"},{\"fixed\":\"abc\"}")), n) == []
+    assert git_fix_commits(git_vuln(""), n) == []
+}
+
+test "lists_version, github_repo, valid_tag and compare_includes" {
+    let v = match parse_vuln("{\"id\":\"X\",\"affected\":[{\"versions\":[\"v1.0\",\"2.0\"]}]}") { .Some(x) => x, .None => { fail std.NotFound {} } }
+    let none: Vec<str> = []
+    assert lists_version(v, ["1.0"]) && lists_version(v, ["9", "2.0"]) && !lists_version(v, ["3.0"]) && !lists_version(v, none)
+    assert github_repo("https://github.com/o/n") == .Some("o/n")
+    assert github_repo("https://github.com/o/n.js-x_y") == .Some("o/n.js-x_y")
+    assert github_repo("https://gitlab.com/o/n") == .None && github_repo("https://github.com/o") == .None && github_repo("https://github.com/o/n/x") == .None && github_repo("https://github.com/o/n?x") == .None
+    assert valid_tag("v1.2.3") && valid_tag("libssh2-1.11.1") && valid_tag("rel/1.0+b2")
+    assert !valid_tag("") && !valid_tag("a b") && !valid_tag("a?b") && !valid_tag("../x") && !valid_tag("/x") && !valid_tag("a%2f") && !valid_tag("a#b")
+    assert compare_includes("{\"status\":\"ahead\",\"ahead_by\":3}") && compare_includes("{\"status\":\"identical\"}")
+    assert !compare_includes("{\"status\":\"behind\"}") && !compare_includes("{\"status\":\"diverged\"}") && !compare_includes("{}") && !compare_includes("nope")
 }
