@@ -1,0 +1,83 @@
+namespace decant.app
+
+// `list` (docs/adr/0045): a prefix with `lib` (a dependency) and `tool` (asked for) in two versions, the old one kept for rollback and pinned.
+
+fn two_versions() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>, Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    let a = shop()?
+    let b = newer()?
+    (a.0.clone(), a.1.clone(), b.0.clone(), b.1.clone())
+}
+
+fn shown(names: Vec<str>, o: ListOpts) -> Listed needs { std.sys.Fs } fails { UseError, decant.core.NameError } {
+    list_view(PREFIX, roots(names)?, o)?
+}
+
+test "list: the flags print what brew list prints for them, from the ledger" {
+    let w = two_versions()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(w.2.clone(), w.3.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        pin_at("tool", "1.0")?
+        let none = ListOpts.none()
+        // no flag: decant's own line per keg
+        assert shown([], none)?.lines == list_kegs(PREFIX)?
+        assert shown([], ListOpts { versions: true, ..none })?.lines == ["lib 1.0", "tool 1.0 1.1"]
+        assert shown([], ListOpts { versions: true, multiple: true, ..none })?.lines == ["tool 1.0 1.1"]
+        assert shown(["lib"], ListOpts { versions: true, ..none })?.lines == ["lib 1.0"]
+        assert shown([], ListOpts { full_name: true, ..none })?.lines == ["lib", "tool"]
+        assert shown([], ListOpts { plain: true, ..none })?.lines == ["lib", "tool"]
+        assert shown([], ListOpts { reverse: true, ..none })?.lines == ["tool", "lib"]
+        // the ones that were asked for, the ones that came in as dependencies
+        assert shown([], ListOpts { on_request: true, ..none })?.lines == ["tool"]
+        assert shown([], ListOpts { not_on_request: true, ..none })?.lines == ["lib"]
+        assert shown([], ListOpts { poured: true, ..none })?.lines == ["lib", "tool"]
+        assert shown([], ListOpts { built: true, ..none })?.lines == []
+        assert shown([], ListOpts { on_request: true, poured: true, ..none })?.lines == ["lib: poured from bottle", "tool: installed on request, poured from bottle"]
+        assert shown([], ListOpts { on_request: true, reverse: true, poured: true, ..none })?.lines == ["tool: installed on request, poured from bottle", "lib: poured from bottle"]
+        // pinned
+        assert shown([], ListOpts { pinned: true, ..none })?.lines == ["tool"]
+        assert shown([], ListOpts { pinned: true, versions: true, ..none })?.lines == ["tool 1.0"]
+        let two = shown(["lib", "tool"], ListOpts { pinned: true, ..none })?
+        assert two.lines == ["tool"] && two.notes == ["lib not pinned"] && !two.failed
+        // the same record as JSON, with the keys of Homebrew's
+        assert shown([], ListOpts { versions: true, json: true, ..none })?.lines == ["{\"formulae\":[{\"name\":\"lib\",\"versions\":[\"1.0\"],\"linked_version\":\"1.0\",\"optlinked_version\":\"1.0\",\"pinned_version\":null},{\"name\":\"tool\",\"versions\":[\"1.0\",\"1.1\"],\"linked_version\":\"1.1\",\"optlinked_version\":\"1.1\",\"pinned_version\":\"1.0\"}],\"casks\":[]}"]
+    }
+}
+
+test "list: a name prints the files of its keg, one per line and no directories, and a name that is not installed fails" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let files = shown(["tool"], ListOpts.none())?
+        assert files.lines == ["/dt/Cellar/tool/1.0/bin/tool"] && !files.failed
+        // `-1`, `-r` and `-t` have no effect when a name is given
+        assert shown(["tool"], ListOpts { plain: true, reverse: true, ..ListOpts.none() })?.lines == files.lines
+        let nope = shown(["tool", "nope"], ListOpts.none())?
+        assert nope.lines == files.lines && nope.failed && nope.notes == ["No such keg: /dt/Cellar/nope"]
+        let v = shown(["nope"], ListOpts { versions: true, ..ListOpts.none() })?
+        assert v.lines == [] && v.failed
+    }
+}
+
+test "list: after a rollback the files and the linked version are the old keg's, and --full-name does not hide the other modes" {
+    let w = two_versions()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(w.2.clone(), w.3.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
+        let _ = rollback_formula(PREFIX, host()?.built_for, roots(["tool"])?[0].clone())?
+        assert shown(["tool"], ListOpts.none())?.lines == ["/dt/Cellar/tool/1.0/bin/tool"]
+        assert shown(["tool"], ListOpts { versions: true, json: true, ..ListOpts.none() })?.lines.len() == 1
+        assert shown([], ListOpts { versions: true, json: true, ..ListOpts.none() })?.lines[0].contains("\"name\":\"tool\",\"versions\":[\"1.0\",\"1.1\"],\"linked_version\":\"1.0\"")
+        assert shown([], ListOpts { full_name: true, versions: true, ..ListOpts.none() })?.lines == ["lib 1.0", "tool 1.0 1.1"]
+        assert shown([], ListOpts { full_name: true, on_request: true, ..ListOpts.none() })?.lines == ["tool"]
+    }
+}
+
+test "list: a keg-only formula is optlinked and not linked, in the JSON" {
+    let w = registry_of([published_files("tool", "1.0", [("bin/tool", "T")], keg_only_because("x"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = install_as(bash_env(), ["tool"])?
+        let o = ListOpts { versions: true, json: true, ..ListOpts.none() }
+        assert shown([], o)?.lines == ["{\"formulae\":[{\"name\":\"tool\",\"versions\":[\"1.0\"],\"linked_version\":null,\"optlinked_version\":\"1.0\",\"pinned_version\":null}],\"casks\":[]}"]
+    }
+}

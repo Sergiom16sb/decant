@@ -39,7 +39,7 @@ pub fn specs() -> Vec<Spec> {
         spec("migrate", "Move formulae installed under an old name to the name they have now", ["--dry-run", "-n", "--formula", "--formulae"], Words.Installed),
         spec("pin", "Keep formulae at their version when upgrading", [], Words.Installed),
         spec("unpin", "Let pinned formulae be upgraded again", [], Words.Installed),
-        spec("list", "List the installed formulae", [], Words.Nothing),
+        spec("list", "List the installed formulae, their versions or the files of a keg", ["--versions", "--multiple", "--pinned", "--json", "--full-name", "--installed-on-request", "--no-installed-on-request", "--poured-from-bottle", "--built-from-source", "--formula", "--formulae", "-1", "-r", "-t"], Words.Installed),
         spec("doctor", "Check the prefix for problems", ["--fix", "--deps"], Words.Nothing),
         spec("cleanup", "Remove old versions and cached downloads", ["--dry-run", "-n", "--prune="], Words.Installed),
         spec("vulns", "Check installed formulae against known vulnerabilities", ["--deps", "-d", "--json", "-j", "--list-skipped", "--severity=", "--max-summary="], Words.Installed),

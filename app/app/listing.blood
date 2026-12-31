@@ -1,0 +1,245 @@
+namespace decant.app
+
+// `decant list` (docs/adr/0045): what Homebrew's `list` prints for its flags, from the ledger. Without a flag and without a name it still prints decant's own line per keg
+// (name, version, state, reason), which `brew list` has no counterpart for.
+
+/// The flags of `list`. `plain` is `-1`; `reverse` and `by_time` are `-r` and `-t`, which Homebrew hands to `ls`.
+@derive(Eq, Show, Copy)
+pub struct ListOpts {
+    versions: bool,
+    multiple: bool,
+    pinned: bool,
+    json: bool,
+    full_name: bool,
+    on_request: bool,
+    not_on_request: bool,
+    poured: bool,
+    built: bool,
+    plain: bool,
+    reverse: bool,
+    by_time: bool,
+}
+
+/// No flag at all.
+pub fn ListOpts.none() -> ListOpts {
+    ListOpts { versions: false, multiple: false, pinned: false, json: false, full_name: false, on_request: false, not_on_request: false, poured: false, built: false, plain: false, reverse: false, by_time: false }
+}
+
+/// The lines to print, the lines for stderr, and whether the command fails.
+pub struct Listed { lines: Vec<str>, notes: Vec<str>, failed: bool }
+
+/// The versions of one formula that are installed, oldest first.
+struct Versions { name: decant.core.ValidName, kegs: Vec<decant.core.Keg> }
+
+fn by_age(kegs: Vec<decant.core.Keg>) -> Vec<decant.core.Keg> {
+    let out: Vec<decant.core.Keg> = []
+    for k in kegs {
+        let at = out.len()
+        for i in 0..out.len() {
+            if at == out.len() && decant.core.PkgVersion.compare_scheme(k.version, k.scheme, out[i].version, out[i].scheme) == decant.core.Order.Less { at = i }
+        }
+        let next: Vec<decant.core.Keg> = []
+        for i in 0..out.len() {
+            if i == at { next.push(k.clone()) }
+            next.push(out[i].clone())
+        }
+        if at == out.len() { next.push(k.clone()) }
+        out = next
+    }
+    out
+}
+
+/// The installed formulae by name, each with its kegs.
+fn grouped(kegs: Vec<decant.core.Keg>) -> Vec<Versions> {
+    let names: Vec<str> = []
+    for k in kegs { if !names.contains(k.name.token()) { names.push(k.name.token()) } }
+    names.sort()
+    let out: Vec<Versions> = []
+    for n in names {
+        let mine: Vec<decant.core.Keg> = []
+        for k in kegs { if k.name.token() == n { mine.push(k.clone()) } }
+        out.push(Versions { name: mine[0].name.clone(), kegs: by_age(mine) })
+    }
+    out
+}
+
+/// The keg that stands for a formula: the linked one, else the newest (`Keg.from_rack` and `resolve_keg` in Homebrew do about the same).
+fn chosen(v: Versions) -> decant.core.Keg {
+    for k in v.kegs { if k.state == decant.core.KegState.Linked { return k.clone() } }
+    v.kegs[v.kegs.len() - 1].clone()
+}
+
+fn version_texts(v: Versions) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in v.kegs { out.push(k.version.raw()) }
+    out
+}
+
+/// The names with the time their directory in the Cellar changed, newest first.
+fn newest_first(prefix: str, names: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let stamps: Vec<i64> = []
+    for n in names {
+        let ns = try { std.sys.Fs.stat("${prefix}/Cellar/${n}")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        let at = out.len()
+        for i in 0..out.len() { if at == out.len() && ns > stamps[i] { at = i } }
+        let next: Vec<str> = []
+        let next_stamps: Vec<i64> = []
+        for i in 0..out.len() {
+            if i == at { next.push(n.clone()); next_stamps.push(ns) }
+            next.push(out[i].clone())
+            next_stamps.push(stamps[i])
+        }
+        if at == out.len() { next.push(n.clone()); next_stamps.push(ns) }
+        out = next
+        stamps = next_stamps
+    }
+    out
+}
+
+/// `-t` and `-r`: names by the time their directory in the Cellar changed (newest first), then reversed.
+fn ordered(prefix: str, names: Vec<str>, o: ListOpts) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = if o.by_time { newest_first(prefix, names) } else { names }
+    if o.reverse { out.reverse() }
+    out
+}
+
+fn is_filtering(o: ListOpts) -> bool { o.on_request || o.not_on_request || o.poured || o.built }
+
+fn filter_count(o: ListOpts) -> u64 {
+    let n = 0u64
+    for on in [o.on_request, o.not_on_request, o.poured, o.built] { if on { n = n + 1 } }
+    n
+}
+
+fn statuses(o: ListOpts, k: decant.core.Keg) -> Vec<str> {
+    let asked = k.reason == decant.core.Reason.Direct
+    let out: Vec<str> = []
+    if o.on_request && asked { out.push("installed on request") }
+    if o.not_on_request && !asked { out.push("installed as dependency") }
+    if o.poured { out.push("poured from bottle") }
+    out
+}
+
+fn null_or(s: Option<str>) -> str {
+    match s { .Some(v) => decant.core.json_quote(v), .None => "null" }
+}
+
+/// `brew list --versions --json`, which Homebrew's fast path prints with the same keys: `linked_version` is the version linked into the prefix, `optlinked_version` the one `opt/` points at (the same, and
+/// only the second for a keg-only formula).
+fn json_of(racks: Vec<Versions>, pins: Vec<(str, str)>) -> str {
+    let items: Vec<str> = []
+    for r in racks {
+        let vs: Vec<str> = []
+        for t in version_texts(r) { vs.push(decant.core.json_quote(t)) }
+        let linked: Option<str> = .None
+        let opt: Option<str> = .None
+        for k in r.kegs { if k.state == decant.core.KegState.Linked { opt = .Some(k.version.raw()); if !k.keg_only { linked = .Some(k.version.raw()) } } }
+        let pinned: Option<str> = .None
+        for p in pins { if p.0 == r.name.token() { pinned = .Some(p.1.clone()) } }
+        items.push("{\"name\":${decant.core.json_quote(r.name.token())},\"versions\":[${std.text.join(vs, ",")}],\"linked_version\":${null_or(linked)},\"optlinked_version\":${null_or(opt)},\"pinned_version\":${null_or(pinned)}}")
+    }
+    "{\"formulae\":[${std.text.join(items, ",")}],\"casks\":[]}"
+}
+
+/// The files of a keg, as `find KEG -not -type d` prints them.
+fn files_of(prefix: str, v: Versions) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let k = chosen(v)
+    let dir = decant.store.keg_dir(prefix, k.name, k.version)
+    let entries = try { decant.store.walk_keg(dir)? } catch { e => { fail uio(e) } }
+    let out: Vec<str> = []
+    for e in entries { if e.kind != decant.core.EntryKind.Dir { out.push("${dir}/${e.path}") } }
+    out
+}
+
+/// No flag that changes what is printed: decant's own line per keg.
+fn is_bare(o: ListOpts) -> bool { !(o.json || o.full_name || o.pinned || o.versions || is_filtering(o) || o.plain || o.reverse || o.by_time) }
+
+/// `--pinned`: the pinned ones among `asked`; a name that is not pinned is said so only when it was named.
+fn pinned_lines(asked: Vec<Versions>, pins: Vec<(str, str)>, named: bool, o: ListOpts, mut notes: Vec<str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for r in asked {
+        let at: Option<str> = .None
+        for p in pins { if p.0 == r.name.token() { at = .Some(p.1.clone()) } }
+        match at {
+            .Some(v) => { lines.push(if o.versions { "${r.name.token()} ${v}" } else { r.name.token() }) },
+            .None => { if named { notes.push("${r.name.token()} not pinned") } },
+        }
+    }
+    lines
+}
+
+/// `--versions`, `--multiple`: `name v1 v2 ...`, oldest first.
+fn version_lines(asked: Vec<Versions>, o: ListOpts) -> Vec<str> {
+    let lines: Vec<str> = []
+    for r in asked {
+        if o.multiple && r.kegs.len() < 2 { continue }
+        lines.push("${r.name.token()} ${std.text.join(version_texts(r), " ")}")
+    }
+    lines
+}
+
+/// `--installed-on-request` and the others: the names that match, with the reasons when more than one flag was given.
+fn filtered_lines(prefix: str, asked: Vec<Versions>, o: ListOpts) -> Vec<str> needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    let order: Vec<str> = []
+    for r in asked { order.push(r.name.token()) }
+    for n in ordered(prefix, order, o) {
+        for r in asked {
+            if r.name.token() != n { continue }
+            let why = statuses(o, chosen(r))
+            if why.len() == 0 { continue }
+            lines.push(if filter_count(o) > 1 { "${n}: ${std.text.join(why, ", ")}" } else { n.clone() })
+        }
+    }
+    lines
+}
+
+/// The racks that were asked for (all of them without names); each name that is not installed is a note.
+fn named_racks(prefix: str, move all: Vec<Versions>, names: Vec<decant.core.ValidName>, mut notes: Vec<str>) -> Vec<Versions> {
+    if names.len() == 0 { return all }
+    let asked: Vec<Versions> = []
+    for n in names {
+        let found = false
+        for r in all { if r.name.token() == n.token() { asked.push(r.clone()); found = true } }
+        if !found { notes.push("No such keg: ${prefix}/Cellar/${n.token()}") }
+    }
+    asked
+}
+
+/// The lines for the mode the flags select.
+fn lines_for(prefix: str, asked: Vec<Versions>, pins: Vec<(str, str)>, named: bool, o: ListOpts, mut notes: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let lines: Vec<str> = []
+    if o.json {
+        lines.push(json_of(asked, pins))
+    } else if o.pinned {
+        for l in pinned_lines(asked, pins, named, o, mut notes) { lines.push(l.clone()) }
+    } else if o.versions || o.multiple {
+        for l in version_lines(asked, o) { lines.push(l.clone()) }
+    } else if is_filtering(o) {
+        for l in filtered_lines(prefix, asked, o) { lines.push(l.clone()) }
+    } else if !named {
+        let order: Vec<str> = []
+        for r in asked { order.push(r.name.token()) }
+        for n in ordered(prefix, order, o) { lines.push(n.clone()) }
+    } else {
+        for r in asked { for f in files_of(prefix, r)? { lines.push(f.clone()) } }
+    }
+    lines
+}
+
+/// What `list [FLAGS] [NAME...]` prints. A name that is not installed is reported and fails the command, the others are still listed.
+pub fn list_view(prefix: str, names: Vec<decant.core.ValidName>, o: ListOpts) -> Listed needs { std.sys.Fs } fails { UseError } {
+    if names.len() == 0 && is_bare(o) {
+        return Listed { lines: list_kegs(prefix)?, notes: [], failed: false }
+    }
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let pins = decant.db.all_pins(mut db) catch { e => { fail UseError.Db { why: e } } }
+    let notes: Vec<str> = []
+    let asked = named_racks(prefix, grouped(kegs), names, mut notes)
+    let failed = notes.len() > 0
+    let lines = lines_for(prefix, asked, pins, names.len() > 0, o, mut notes)?
+    Listed { lines, notes, failed }
+}

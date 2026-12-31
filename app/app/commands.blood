@@ -752,6 +752,11 @@ pub fn list_kegs(prefix: str) -> Vec<str> needs { std.sys.Fs } fails { UseError 
     let db = open_state_at(prefix)?
     defer decant.db.State.close(move db)
     let kegs = decant.db.all_kegs(mut db) catch { e => { fail UseError.Db { why: e } } }
+    keg_lines(kegs)
+}
+
+/// `name version state reason [keg-only]`, sorted.
+pub fn keg_lines(kegs: Vec<decant.core.Keg>) -> Vec<str> {
     let out: Vec<str> = []
     for k in kegs { out.push("${k.name.token()} ${k.version.raw()} ${k.state.text()} ${k.reason.text()}${if k.keg_only { " keg-only" } else { "" }}") }
     out.sort()

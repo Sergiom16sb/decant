@@ -22,7 +22,8 @@ pub enum Cmd {
     /// `migrate [-n] NAME...`: formulae installed under a name they were renamed from, put in place under the new one (docs/adr/0038).
     Migrate { names: Vec<str>, dry_run: bool },
     Link { names: Vec<str>, force: bool },
-    List,
+    /// `list [FLAGS] [NAME...]`.
+    List { names: Vec<str>, opts: decant.app.ListOpts },
     Doctor { fix: bool, deps: bool },
     Cleanup { dry_run: bool, prune_days: i64, names: Vec<str>, autoremove: bool },
     /// `shellenv [SHELL]`: the shell is named here, or read from `$SHELL` by the caller.
@@ -161,7 +162,7 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "postinstall" }) }
             .Ok(Cmd.Postinstall { names })
         },
-        "list" => { let names = split_flags(tail, flags_of("list"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "list" }) }; .Ok(Cmd.List) },
+        "list" => parse_list(tail),
         "doctor" => { let names = split_flags(tail, flags_of("doctor"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
         "cleanup" => parse_cleanup(tail),
         "vulns" => parse_vulns(tail),
@@ -315,6 +316,37 @@ fn parse_meta(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         },
         _ => .Err(UsageError.UnknownCommand { word: word.clone() }),
     }
+}
+
+/// `list [--versions] [--multiple] [--pinned] [--json] [--full-name] [--installed-on-request] [--no-installed-on-request] [--poured-from-bottle] [--built-from-source] [-1] [-r] [-t] [NAME...]`,
+/// with the conflicts Homebrew's `list` has. `-l` (long format of `ls`) and `--cask` are not taken.
+fn parse_list(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let names = split_flags(tail, flags_of("list"), mut found)?
+    let o = decant.app.ListOpts {
+        versions: has(found, "--versions") || has(found, "--multiple"),
+        multiple: has(found, "--multiple"),
+        pinned: has(found, "--pinned"),
+        json: has(found, "--json"),
+        full_name: has(found, "--full-name"),
+        on_request: has(found, "--installed-on-request"),
+        not_on_request: has(found, "--no-installed-on-request"),
+        poured: has(found, "--poured-from-bottle"),
+        built: has(found, "--built-from-source"),
+        plain: has(found, "-1"),
+        reverse: has(found, "-r"),
+        by_time: has(found, "-t"),
+    }
+    if o.pinned && o.multiple { return .Err(UsageError.Conflict { a: "--pinned", b: "--multiple" }) }
+    if o.json {
+        if !o.versions { return .Err(UsageError.NeedsFlag { flag: "--json", needs: "--versions" }) }
+        if names.len() > 0 { return .Err(UsageError.Conflict { a: "--json", b: "a formula name" }) }
+        for f in ["-1", "-r", "-t"] { if has(found, f) { return .Err(UsageError.Conflict { a: "--json", b: f.clone() }) } }
+    }
+    if names.len() > 0 {
+        for f in ["--installed-on-request", "--no-installed-on-request", "--poured-from-bottle", "--built-from-source"] { if has(found, f) { return .Err(UsageError.Conflict { a: f.clone(), b: "a formula name" }) } }
+    }
+    .Ok(Cmd.List { names, opts: o })
 }
 
 fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {
