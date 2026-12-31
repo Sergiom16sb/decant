@@ -69,7 +69,7 @@ fn fetch_ahead(mut db: decant.db.State, prefix: str, host: decant.core.Host, old
     // the old name is going away: a conflict with it is not one
     let linked: Set<str> = Set.new()
     for x in names_installed(mut db)?.items_view() { if x != old.token() { linked.insert(x.clone()) } }
-    for w in gate_steps(steps, [target.clone()], reason, linked, names_present(mut db)?, false, host.deny)? { lines.notes.push(w.clone()) }
+    for w in gate_steps(steps, [target.clone()], reason, linked, names_present(mut db)?, false, host)? { lines.notes.push(w.clone()) }
     for s in steps { let _ = fetch_step(prefix, s, mut spent) catch { e => { fail UseError.Fetch { name: s.formula.name.token(), why: e } } } }
 }
 

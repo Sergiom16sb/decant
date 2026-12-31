@@ -1,0 +1,72 @@
+namespace decant.core
+
+// What a formula needs of the machine before its bottle may be poured (docs/adr/0041): its `requirements` (`formula_installer.rb:721`, `requirements/*.rb`) and `pour_bottle_only_if`
+// (`formula.rb:5289`). Homebrew refuses a formula whose requirements are not met, and builds one whose bottle may not be poured from source; decant cannot build, so both are refusals
+// here. Pure: the host says which machine this is.
+//
+// The API lists the requirements of every platform together: `go` has `macos: 12` and a Linux bottle, because its formula says `on_macos do depends_on macos: :monterey end`, and `flex`
+// has `macos` for its `head` only. So a requirement is applied only when the bottle that will be poured is `all` (a bottle for a platform exists only if the formula installs there,
+// whatever the requirement says), and only when it is for the stable version.
+
+/// A requirement of a formula that matters at run time (the API's `requirements` for the stable version, without those that are only for building or testing): `macos` and `maximum_macos` (a major version),
+/// `linux`, `arch` (`arm64` or `x86_64`), and others that are kept and not checked. `version` is "" when there is none.
+@derive(Eq, Show)
+pub struct Requirement { name: str, version: str }
+
+/// Homebrew's default prefixes (`HOMEBREW_LINUX_DEFAULT_PREFIX`, `HOMEBREW_MACOS_ARM_DEFAULT_PREFIX`): what `pour_bottle_only_if: :default_prefix` asks for.
+const LINUX_DEFAULT_PREFIX: str = "/home/linuxbrew/.linuxbrew"
+const MACOS_ARM_DEFAULT_PREFIX: str = "/opt/homebrew"
+
+/// The CPU this host runs, as the requirements name it.
+pub fn Host.cpu(h: Host) -> str {
+    if h.tags.len() > 0 && h.tags[0].name().starts_with("arm64") { "arm64" } else { "x86_64" }
+}
+
+fn on_mac(h: Host) -> bool { h.macos > 0 }
+
+/// The name of macOS release `major` as Homebrew prints it (`Sonoma`, `Big Sur`); the number when it is not one decant knows.
+fn release_name(major: u64) -> str {
+    for r in MAC_RELEASES {
+        if r.0 != major { continue }
+        let words: Vec<str> = []
+        for w in std.text.split(r.1, "_") { words.push("${w[0..1].upper()}${w[1..w.len()]}") }
+        return std.text.join(words, " ")
+    }
+    "${major}"
+}
+
+/// The sentence for a requirement the host does not meet, or `None` when it does (or when decant does not check it).
+fn unmet_one(r: Requirement, h: Host) -> Option<str> {
+    if r.name == "linux" { return if on_mac(h) { Option.Some("Linux is required for this software.") } else { Option.None } }
+    if r.name == "arch" { return if r.version.len() > 0 && r.version != h.cpu() { Option.Some("The ${printable(r.version)} architecture is required for this software.") } else { Option.None } }
+    if r.name == "macos" || r.name == "maximum_macos" {
+        if !on_mac(h) { return .Some("This formula requires macOS.") }
+        let v = match parse_num(r.version) { .Some(v) => v, .None => { return .None } }
+        if r.name == "macos" && h.macos < v { return .Some("This formula does not run on macOS versions older than ${release_name(v)}.") }
+        if r.name == "maximum_macos" && h.macos > v { return .Some("This formula does not run on macOS versions newer than ${release_name(v)} due to an upstream incompatibility.") }
+    }
+    .None
+}
+
+/// Why the bottle of `f` may not be poured here, when its formula says so (`pour_bottle_only_if`).
+fn pour_unmet(f: Formula, h: Host) -> Option<str> {
+    if f.pour_only_if == "default_prefix" {
+        let want = if on_mac(h) { MACOS_ARM_DEFAULT_PREFIX } else { LINUX_DEFAULT_PREFIX }
+        if h.prefix.path() != want { return .Some("The bottle (and many others) needs to be installed into ${want}.\nHomebrew builds it from source anywhere else, and decant only pours bottles; the prefix here is ${printable(h.prefix.path())}.") }
+    }
+    if f.pour_only_if == "clt_installed" && on_mac(h) && !h.clt {
+        return .Some("The bottle needs the Xcode Command Line Tools to be installed at /Library/Developer/CommandLineTools.\nDevelopment tools provided by Xcode.app are not sufficient.\n\nYou can install the Xcode Command Line Tools, if desired, with:\n    xcode-select --install")
+    }
+    .None
+}
+
+/// The refusal for a formula that this machine cannot take, one line per requirement it does not meet, or what its bottle needs: Homebrew's sentences, each after the formula's name.
+/// `platform_free` is whether the bottle to be poured is the `all` one: only then are the requirements asked (see the top of this file).
+pub fn Formula.unmet(f: Formula, h: Host, platform_free: bool) -> Result<(), Refusal> {
+    let name = printable(f.name.token())
+    let lines: Vec<str> = []
+    if platform_free { for r in f.requirements { match unmet_one(r, h) { .Some(m) => { lines.push("${name}: ${m}") }, .None => {} } } }
+    match pour_unmet(f, h) { .Some(m) => { lines.push("${name}: ${m}") }, .None => {} }
+    if lines.len() > 0 { return .Err(Refusal.Unmet { text: std.text.join(lines, "\n") }) }
+    .Ok(())
+}

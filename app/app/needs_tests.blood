@@ -1,0 +1,58 @@
+namespace decant.app
+
+// docs/adr/0041: the requirements of a formula and `pour_bottle_only_if`, asked before any bottle is fetched.
+
+/// The same formula with its bottle under the `all` tag, as a script or a jar has it.
+fn platform_free(p: Pub) -> Pub {
+    Pub { json: (p.json.0.clone(), p.json.1.replace("\"x86_64_linux\":", "\"all\":").replace(",\"arm64_linux\":", ",\"other\":")), blob: p.blob.clone() }
+}
+
+fn unmet_text(r: Result<InstallReport, UseError>) -> str {
+    match r { .Err(UseError.Refused { why: decant.core.Refusal.Unmet { text }, .. }) => text.clone(), _ => "" }
+}
+
+test "needs: a formula that requires macOS is refused on Linux before any bottle is fetched, and --force does not change it" {
+    let w = registry_of([with_fields(platform_free(published("dmg", "1.0", [], "DMG")?), ",\"requirements\":[{\"name\":\"macos\",\"cask\":null,\"download\":null,\"version\":null,\"contexts\":[],\"specs\":[\"stable\"]}]")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        assert unmet_text(install_denied(["dmg"], false, decant.core.Deny.none())?) == "dmg: This formula requires macOS."
+        assert unmet_text(install_denied(["dmg"], true, decant.core.Deny.none())?) == "dmg: This formula requires macOS."
+        assert !blob_asked()
+        assert list_kegs(PREFIX)?.len() == 0
+        assert match install_denied(["dmg"], false, decant.core.Deny.none())? { .Err(e) => e.is_refusal() && render_error(e) == "dmg: This formula requires macOS.", .Ok(_) => false }
+    }
+}
+
+test "needs: a requirement of a dependency refuses what needs it, and one for building does not" {
+    let w = registry_of([published("app", "1.0", ["dep"], "APP")?, with_fields(platform_free(published("dep", "1.0", [], "DEP")?), ",\"requirements\":[{\"name\":\"arch\",\"version\":\"arm64\",\"contexts\":[]}]"), with_fields(published("buildy", "1.0", [], "B")?, ",\"requirements\":[{\"name\":\"macos\",\"version\":\"99\",\"contexts\":[\"build\"]}]")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = install_denied(["app"], false, decant.core.Deny.none())?
+        assert match r { .Err(UseError.Refused { name, .. }) => name == "dep", _ => false }
+        assert unmet_text(r) == "dep: The arm64 architecture is required for this software."
+        assert !blob_asked()
+        assert match install_denied(["buildy"], false, decant.core.Deny.none())? { .Ok(_) => true, .Err(_) => false }
+    }
+}
+
+test "needs: a requirement of a formula that has a bottle for the platform is not asked (go: on_macos, macos: monterey)" {
+    let w = registry_of([with_fields(published("go", "1.0", [], "GO")?, ",\"requirements\":[{\"name\":\"macos\",\"version\":\"12\",\"contexts\":[],\"specs\":[\"stable\",\"head\"]}]")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        assert match install_denied(["go"], false, decant.core.Deny.none())? { .Ok(_) => true, .Err(_) => false }
+    }
+}
+
+test "needs: pour_bottle_only_if default_prefix is a refusal outside Homebrew's prefix, at install and at upgrade" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("tool", "1.0", ["lib"], "TOOL1")?])
+    let n = registry_of([published("lib", "1.0", [], "LIB1")?, with_fields(published("tool", "1.1", ["lib"], "TOOL11")?, ",\"pour_bottle_only_if\":\"default_prefix\"")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            assert unmet_text(install_denied(["tool"], false, decant.core.Deny.none())?).starts_with("tool: The bottle (and many others) needs to be installed into /home/linuxbrew/.linuxbrew.")
+            assert !blob_asked()
+        }
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let got = upgrade_with(decant.core.Deny.none())
+            assert got.0.len() == 0 && got.1.refused.len() == 1 && got.1.refused[0].starts_with("tool: The bottle (and many others)")
+            assert read("bin/tool")? == "TOOL1"
+        }
+    }
+}

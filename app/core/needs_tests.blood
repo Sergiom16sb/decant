@@ -1,0 +1,82 @@
+namespace decant.core
+
+// docs/adr/0041: the requirements of a formula and `pour_bottle_only_if`, against Linux and macOS hosts.
+
+fn needing(extra: str) -> Formula fails { FormulaError } {
+    Formula.from_json("{\"name\":\"foo\",\"versions\":{\"stable\":\"1.0\"},\"revision\":0,\"dependencies\":[],\"keg_only\":false,\"post_install_defined\":false${extra}}")?
+}
+
+fn req(name: str, version: str, contexts: str) -> str {
+    "{\"name\":\"${name}\",\"cask\":null,\"download\":null,\"version\":${if version.len() > 0 { "\"${version}\"" } else { "null" }},\"contexts\":[${contexts}],\"specs\":[\"stable\"]}"
+}
+
+fn reqs(list: Vec<str>) -> str { ",\"requirements\":[${std.text.join(list, ",")}]" }
+
+fn linux_at(arch: std.os.CpuArch, prefix: str) -> Host fails { PrefixError } { match linux_host(arch, move pf(prefix)?) { .Some(h) => h, .None => { fail PrefixError.Root } } }
+
+fn mach(major: u64, clt: bool) -> Host fails { PrefixError } { mach_at(major, clt, "/tmp/dt")? }
+
+fn mach_at(major: u64, clt: bool, prefix: str) -> Host fails { PrefixError } {
+    match macos_host(std.os.CpuArch.Aarch64, major, move pf(prefix)?) { .Some(h) => h.with_clt(clt), .None => { fail PrefixError.Root } }
+}
+
+fn why(f: Formula, h: Host) -> str { why_for(f, h, true) }
+
+fn why_for(f: Formula, h: Host, all: bool) -> str { match f.unmet(h, all) { .Ok(_) => "ok", .Err(Refusal.Unmet { text }) => text.clone(), .Err(_) => "other" } }
+
+test "requirements: only those that matter when a bottle is poured are read, with their versions, and not the ones for head only" {
+    let head = ",\"requirements\":[{\"name\":\"macos\",\"version\":null,\"contexts\":[],\"specs\":[\"head\"]},{\"name\":\"linux\",\"version\":null,\"contexts\":[],\"specs\":[\"stable\",\"head\"]},{\"name\":\"arch\",\"version\":\"arm64\",\"contexts\":[]}]"
+    assert needing(head)?.requirements == [Requirement { name: "linux", version: "" }, Requirement { name: "arch", version: "arm64" }]
+    let f = needing(reqs([req("macos", "14", ""), req("xcode", "15.0", "\"build\""), req("linux", "", ""), req("arch", "arm64", ""), req("make", "", "\"test\"")]))?
+    assert f.requirements == [Requirement { name: "macos", version: "14" }, Requirement { name: "linux", version: "" }, Requirement { name: "arch", version: "arm64" }]
+    assert needing("")?.requirements == [] && needing(",\"requirements\":null")?.requirements == [] && needing(",\"requirements\":[7,{\"x\":1}]")?.requirements == []
+}
+
+test "requirements: linux is for Linux, macos for macOS at least that release, maximum_macos at most, arch for that CPU" {
+    let lx = linux_at(std.os.CpuArch.X86_64, "/tmp/dt")?
+    let la = linux_at(std.os.CpuArch.Aarch64, "/tmp/dt")?
+    assert why(needing(reqs([req("linux", "", "")]))?, lx) == "ok"
+    assert why(needing(reqs([req("linux", "", "")]))?, mach(15, false)?) == "foo: Linux is required for this software."
+    assert why(needing(reqs([req("macos", "", "")]))?, lx) == "foo: This formula requires macOS."
+    assert why(needing(reqs([req("macos", "14", "")]))?, la) == "foo: This formula requires macOS."
+    assert why(needing(reqs([req("macos", "", "")]))?, mach(15, false)?) == "ok"
+    assert why(needing(reqs([req("macos", "14", "")]))?, mach(14, false)?) == "ok" && why(needing(reqs([req("macos", "14", "")]))?, mach(26, false)?) == "ok"
+    assert why(needing(reqs([req("macos", "14", "")]))?, mach(13, false)?) == "foo: This formula does not run on macOS versions older than Sonoma."
+    assert why(needing(reqs([req("macos", "11", "")]))?, mach(11, false)?) == "ok" && why(needing(reqs([req("macos", "26", "")]))?, mach(15, false)?) == "foo: This formula does not run on macOS versions older than Tahoe."
+    assert why(needing(reqs([req("maximum_macos", "15", "")]))?, mach(15, false)?) == "ok"
+    assert why(needing(reqs([req("maximum_macos", "15", "")]))?, mach(26, false)?) == "foo: This formula does not run on macOS versions newer than Sequoia due to an upstream incompatibility."
+    assert why(needing(reqs([req("maximum_macos", "15", "")]))?, lx) == "foo: This formula requires macOS."
+    assert why(needing(reqs([req("arch", "x86_64", "")]))?, lx) == "ok" && why(needing(reqs([req("arch", "arm64", "")]))?, la) == "ok"
+    assert why(needing(reqs([req("arch", "arm64", "")]))?, lx) == "foo: The arm64 architecture is required for this software."
+    assert why(needing(reqs([req("arch", "x86_64", "")]))?, mach(15, false)?) == "foo: The x86_64 architecture is required for this software."
+}
+
+test "requirements: they are asked only when the bottle is the `all` one: a bottle for a platform shows that the formula installs there" {
+    // `go`: `on_macos do depends_on macos: :monterey end`, and a bottle for Linux
+    let go = needing(reqs([req("macos", "12", "")]))?
+    assert why_for(go, linux_at(std.os.CpuArch.X86_64, "/tmp/dt")?, false) == "ok"
+    assert why_for(go, linux_at(std.os.CpuArch.X86_64, "/tmp/dt")?, true) == "foo: This formula requires macOS."
+    assert why_for(needing(reqs([req("linux", "", "")]))?, mach(15, false)?, false) == "ok"
+    // what a bottle may not be poured for is asked whatever the bottle
+    assert why_for(needing(",\"pour_bottle_only_if\":\"default_prefix\"")?, linux_at(std.os.CpuArch.X86_64, "/tmp/dt")?, false) != "ok"
+}
+
+test "requirements: each one that is not met is a line; the ones decant does not check, and the ones for building, are not" {
+    let f = needing(reqs([req("macos", "", ""), req("arch", "arm64", "")]))?
+    assert why(f, linux_at(std.os.CpuArch.X86_64, "/tmp/dt")?) == "foo: This formula requires macOS.\nfoo: The arm64 architecture is required for this software."
+    let other = needing(reqs([req("xcode", "15.0", ""), req("linuxkernel", "", ""), req("brewedglibcnotolder", "", ""), req("macos", "99", "\"build\"")]))?
+    assert why(other, linux_at(std.os.CpuArch.X86_64, "/tmp/dt")?) == "ok" && why(other, mach(15, false)?) == "ok"
+}
+
+test "pour_bottle_only_if: default_prefix wants Homebrew's own prefix, clt_installed the Command Line Tools on macOS" {
+    let dp = needing(",\"pour_bottle_only_if\":\"default_prefix\"")?
+    assert why(dp, linux_at(std.os.CpuArch.X86_64, "/tmp/dt")?).starts_with("foo: The bottle (and many others) needs to be installed into /home/linuxbrew/.linuxbrew.")
+    assert why(dp, mach(15, false)?).starts_with("foo: The bottle (and many others) needs to be installed into /opt/homebrew.")
+    assert why(dp, linux_at(std.os.CpuArch.X86_64, "/home/linuxbrew/.linuxbrew")?) == "ok" && why(dp, mach_at(15, false, "/opt/homebrew")?) == "ok"
+    let clt = needing(",\"pour_bottle_only_if\":\"clt_installed\"")?
+    assert why(clt, mach(15, false)?).starts_with("foo: The bottle needs the Xcode Command Line Tools to be installed at /Library/Developer/CommandLineTools.")
+    assert why(clt, mach(15, true)?) == "ok"
+    // only macOS asks for them
+    assert why(clt, linux_at(std.os.CpuArch.X86_64, "/tmp/dt")?) == "ok"
+    assert why(needing("")?, mach(15, false)?) == "ok" && why(needing(",\"pour_bottle_only_if\":null")?, mach(15, false)?) == "ok"
+}
