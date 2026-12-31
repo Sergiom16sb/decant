@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--json] [--list-skipped] [NAME...] | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
+//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--json] [--list-skipped] [NAME...] | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | commands [-q] [--include-aliases] | completions bash|zsh|fish | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | reinstall [--no-post-install] NAME... | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...] | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | reinstall [--no-post-install] NAME... | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...] | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | commands [-q] [--include-aliases] | completions bash|zsh|fish | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -30,6 +30,9 @@ priv fn usage_text(e: UsageError) -> str {
         .MissingName { cmd } => "${cmd} needs at least one formula name",
         .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
         .Conflict { a, b } => "${a} and ${b} cannot be given together",
+        .NeedsFlag { flag, needs } => "${flag} goes with ${needs}",
+        .NeedsShell => "completions needs a shell: ${std.text.join(completion_shells(), ", ")}",
+        .BadShell { value } => "there are no completions for ${decant.core.printable(value)} (${std.text.join(completion_shells(), ", ")})",
         .NoBottles { cmd } => "--verify-attestations checks the build provenance of the bottles that install, upgrade and reinstall download; ${cmd} downloads none",
         .IndexNotRead { cmd } => "--verify-index checks the signed formula index that install, upgrade, postinstall and doctor --deps read; ${cmd} reads none",
     }
@@ -331,6 +334,8 @@ priv fn auto_clean_settings() -> decant.app.AutoClean needs { std.sys.Env } {
 priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     match p.cmd {
         .Help => { return .Err(usage()) },
+        .Commands { quiet, aliases: with } => { lines(commands_listing(quiet, if with { aliases() } else { [] })); return .Err(0) },
+        .Completions { shell } => { out(completion_script(shell) ?? ""); return .Err(0) },
         .Version => { out("decant 0.0.1 (pre-1.0: Blood's TLS and crypto are labelled unaudited; not for production)"); return .Err(0) },
         _ => {},
     }

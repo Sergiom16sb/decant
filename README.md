@@ -65,6 +65,8 @@ The default prefix is `/opt/decant`, which you create yourself (`sudo install -d
 | `outdated [-q\|-v\|--json] [NAME...]` | the installed formulae the formula API serves a newer version of, by the test `upgrade` uses: names (`-q`, and the default: Homebrew prints names when stdout is not a terminal), `name (installed) < latest` (`-v`), or Homebrew's `--json` document; needs the network |
 | `deps [--installed] [-1\|--direct] [--union] [NAME...]` | what the formulae depend on, one name per line, sorted: the resolver's closure for this host (the same code `install` runs; several names give the dependencies they share, `--union` all of them), or with `--installed` what the ledger recorded for the linked kegs, without the network (no names: `name: dep dep` for each) |
 | `shellenv [SHELL]` | print the lines that put the prefix `bin`/`sbin` on `PATH`, `MANPATH` and `INFOPATH`, byte for byte as `brew shellenv` does (bash, sh, zsh, fish, csh, tcsh, pwsh; no `HOMEBREW_REPOSITORY`); use it as `eval "$(decant shellenv)"`. No network |
+| `commands [-q] [--include-aliases]` | the commands decant has, sorted ([ADR-0037](docs/adr/0037-commands-and-completions.md)) |
+| `completions bash\|zsh\|fish` | print the completion script of decant for a shell: commands, flags, installed formulae and shells; `eval "$(decant completions bash)"` (zsh after `compinit`; fish: `decant completions fish \| source`) |
 
 A name can be an alias or an old name (`python`, `python3`, `alloy`): when the formula API does not know it, decant looks it up in Homebrew's signed formula index; `uninstall` and `upgrade` take the aliases an installed formula was linked with, with no network ([ADR-0023](docs/adr/0023-names-typed-by-the-user.md)).
 

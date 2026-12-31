@@ -1,0 +1,107 @@
+namespace decant.cli
+
+// docs/adr/0037: the table of commands, `decant commands` and the completion scripts. The scripts were also run in real bash, zsh and fish (ADR); here, what is checked is that the
+// table and the parser agree and that each script offers each command and flag of the table.
+
+/// An assertion that says what it was about when it fails.
+fn must(cond: bool, what: str) { if !cond { assert what == "" } }
+
+fn is_unknown_flag(r: Result<Parsed, UsageError>) -> bool { match r { .Err(UsageError.UnknownFlag { .. }) => true, _ => false } }
+
+fn is_unknown_command(r: Result<Parsed, UsageError>) -> bool { match r { .Err(UsageError.UnknownCommand { .. }) => true, _ => false } }
+
+test "the table and the parser agree: every command of the table is parsed, and takes every flag the table gives it" {
+    for s in specs() {
+        assert !is_unknown_command(parse_args([s.name.clone()]))
+        for f in s.flags.clone() {
+            // a flag with a value is given with one
+            let given = if f == "--severity=" { "--severity=low" } else if f == "--prune=" { "--prune=3" } else if f == "--max-summary=" { "--max-summary=9" } else { f.clone() }
+            must(!is_unknown_flag(parse_args([s.name.clone(), given, "x"])), "${s.name} ${f}")
+        }
+        // help and version answer whatever follows them
+        if s.name != "help" && s.name != "version" { must(is_unknown_flag(parse_args([s.name.clone(), "--no-such-flag"])), s.name) }
+    }
+    assert is_unknown_command(parse_args(["frobnicate"]))
+    for a in aliases() { assert !is_unknown_command(parse_args([a.clone()])) }
+}
+
+test "the table has no command twice, no flag twice in a command, and a description for each" {
+    let seen: Vec<str> = []
+    for s in specs() {
+        assert !seen.contains(s.name.clone())
+        seen.push(s.name.clone())
+        assert s.desc.len() > 0 && !s.desc.contains("'")
+        let flags: Vec<str> = []
+        for f in s.flags.clone() { assert !flags.contains(f.clone()); flags.push(f.clone()) }
+    }
+}
+
+test "commands: sorted names under Homebrew's heading, or alone with --quiet, with the aliases when asked" {
+    let all = commands_listing(false, [])
+    assert all[0] == "==> Built-in commands"
+    let names = commands_listing(true, [])
+    assert all.len() == names.len() + 1 && names.contains("install") && names.contains("completions") && !names.contains("--help")
+    let sorted = names.clone()
+    sorted.sort()
+    assert sorted == names
+    let with = commands_listing(true, aliases())
+    assert with.len() == names.len() + aliases().len() && with.contains("--help") && with.contains("-V")
+    assert parse_args(["commands", "--quiet"]).map({ move p => p.cmd }) == .Ok(Cmd.Commands { quiet: true, aliases: false })
+    assert parse_args(["commands", "-q", "--include-aliases"]).map({ move p => p.cmd }) == .Ok(Cmd.Commands { quiet: true, aliases: true })
+    assert parse_args(["commands"]).map({ move p => p.cmd }) == .Ok(Cmd.Commands { quiet: false, aliases: false })
+    assert parse_args(["commands", "--include-aliases"]) == .Err(UsageError.NeedsFlag { flag: "--include-aliases", needs: "--quiet" })
+    assert parse_args(["commands", "x"]) == .Err(UsageError.TooManyNames { cmd: "commands" })
+}
+
+test "completions: a shell that has a script, and the refusals" {
+    assert parse_args(["completions", "zsh"]).map({ move p => p.cmd }) == .Ok(Cmd.Completions { shell: "zsh" })
+    assert parse_args(["completions"]) == .Err(UsageError.NeedsShell)
+    assert parse_args(["completions", "tcsh"]) == .Err(UsageError.BadShell { value: "tcsh" })
+    assert parse_args(["completions", "bash", "zsh"]) == .Err(UsageError.TooManyNames { cmd: "completions" })
+    assert parse_args(["completions", "bash", "--verify-index"]) == .Err(UsageError.IndexNotRead { cmd: "completions" })
+    assert completion_script("tcsh").is_none() && completion_script("").is_none()
+    for sh in completion_shells() { assert completion_script(sh).is_some() }
+}
+
+/// Whether `text`, the script for `shell`, offers `word` (a flag or a flag with a value): fish says `-l name` and `-s c`.
+fn offers(shell: str, text: str, word: str) -> bool {
+    if shell != "fish" || word.ends_with("=") || word.contains("=") { return text.contains(word) }
+    if word.starts_with("--") { return text.contains("-l ${word[2..word.len()]}") }
+    text.contains("-s ${word[1..word.len()]}")
+}
+
+fn script_of(shell: str) -> str { match completion_script(shell) { .Some(s) => s, .None => { assert false; "" } } }
+
+test "each script offers every command and every flag of the table, and the global flags" {
+    for sh in completion_shells() {
+        let text = script_of(sh)
+        for ph in ["@COMMANDS@", "@GLOBALS@", "@ALIASES@", "@FLAGS@", "@INSTALLED@", "@SHELLS@", "@ENVSHELLS@", "@DESCRIBED@"] { must(!text.contains(ph), "${sh} ${ph}") }
+        for s in specs() {
+            must(text.contains(s.name), "${sh} ${s.name}")
+            for f in s.flags.clone() { for w in flag_words(f) { must(offers(sh, text, w), "${sh} ${s.name} ${w}") } }
+        }
+        for g in global_flags() { must(offers(sh, text, g), "${sh} ${g}") }
+    }
+}
+
+test "each script registers itself for decant, and asks decant list for the installed formulae with the prefix it was given" {
+    let b = script_of("bash")
+    assert b.contains("complete -F _decant decant") && b.contains("list 2>/dev/null") && b.contains("--prefix \"$${COMP_WORDS[i + 1]}\"")
+    let z = script_of("zsh")
+    assert z.starts_with("#compdef decant") && z.contains("compdef _decant decant") && z.contains("list 2>/dev/null") && z.contains("--prefix $$words[i+1]")
+    let f = script_of("fish")
+    assert f.contains("complete -c decant -f") && f.contains("(__decant_installed)") && f.contains("command decant $$prefix list")
+    // the flags of a command are added to the global ones, not put in their place
+    assert b.contains("words+=") && !b.contains("words=\" -") && z.contains("flags+=(")
+    // the commands that name installed formulae, and only those, are completed with them
+    assert b.contains("            uninstall|") && z.contains("            uninstall|")
+    assert !b.contains("            install|") && !b.contains("|install|") && !z.contains("            install|") && !z.contains("|install|")
+}
+
+test "a flag with a value is completed with its whole words, and the shells are the ones the commands accept" {
+    assert flag_words("--severity=") == ["--severity=low", "--severity=medium", "--severity=high", "--severity=critical"]
+    assert flag_words("--prune=") == ["--prune=all", "--prune="]
+    assert flag_words("--max-summary=") == ["--max-summary="]
+    assert flag_words("--json") == ["--json"]
+    for sh in completion_shells() { assert parse_args(["completions", sh.clone()]).is_ok() }
+}
