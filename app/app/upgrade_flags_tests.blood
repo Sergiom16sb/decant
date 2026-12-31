@@ -1,0 +1,84 @@
+namespace decant.app
+
+// `upgrade --minimum-version`, `upgrade --force`, `reinstall --force` (docs/adr/0056).
+
+fn minimum(v: str) -> Option<decant.core.PkgVersion> { match decant.core.PkgVersion.parse(v) { .Ok(p) => Option.Some(p), .Err(_) => Option.None } }
+
+test "upgrade --minimum-version: a formula whose installed version is not below it is left alone and says so; one that is below is upgraded" {
+    let w = shop()?
+    let n = newer()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let h = host()?
+            let tool = roots(["tool"])?
+            let same = upgrade_run(PREFIX, h, tool, UpgradeRun { minimum: minimum("1.0"), ..UpgradeRun.plain() })?
+            assert same.0 == [] && same.1.notes == ["Not upgrading tool, the installed version is not below the minimum version 1.0"]
+            let older = upgrade_run(PREFIX, h, tool, UpgradeRun { minimum: minimum("0.9"), ..UpgradeRun.plain() })?
+            assert older.0 == [] && older.1.notes.len() == 1
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+            let below = upgrade_run(PREFIX, h, tool, UpgradeRun { minimum: minimum("1.1"), ..UpgradeRun.plain() })?
+            assert below.0 == ["tool 1.0 -> 1.1"] && below.1.notes == []
+        }
+    }
+}
+
+test "upgrade --force: a disabled new version is refused, and installed with a warning when forced" {
+    let w = shop()?
+    let n = registry_of([published("lib", "1.0", [], "LIB1")?, with_fields(published("tool", "1.1", ["lib"], "TOOL11")?, ",\"disabled\":true,\"disable_reason\":\"repo_archived\"")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let h = host()?
+            let plain = upgrade_run(PREFIX, h, [], UpgradeRun.plain())?
+            assert plain.0 == [] && plain.1.refused.len() == 1 && plain.1.refused[0].contains("disabled")
+            let forced = upgrade_run(PREFIX, h, [], UpgradeRun { force: true, ..UpgradeRun.plain() })?
+            assert forced.0 == ["tool 1.0 -> 1.1"] && forced.1.refused == [] && forced.1.notes.len() == 1 && forced.1.notes[0].contains("disabled")
+        }
+    }
+}
+
+test "reinstall --force: a formula that is disabled now is not put back without it" {
+    let w = shop()?
+    let n = registry_of([published("lib", "1.0", [], "LIB1")?, with_fields(published("tool", "1.0", ["lib"], "TOOL1")?, ",\"disabled\":true")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let h = host()?
+            let tool = roots(["tool"])?
+            let r: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, h, tool, InstallOpts.plain())?) } catch { UseError.Refused { name, why } => .Err(UseError.Refused { name, why }), e => { fail e } }
+            assert match r { .Err(UseError.Refused { name, .. }) => name == "tool", _ => false }
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+            let forced = reinstall_formulae(PREFIX, h, tool, InstallOpts { force: true, ..InstallOpts.plain() })?
+            assert forced.0 == ["tool 1.0"] && forced.1.notes.len() == 1
+        }
+    }
+}
+
+test "upgrade --minimum-version: a newer version scheme counts as below, whatever the number" {
+    let w = shop()?
+    let n = registry_of([published("lib", "1.0", [], "LIB1")?, with_fields(published("tool", "1.1", ["lib"], "TOOL11")?, ",\"version_scheme\":1")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let got = upgrade_run(PREFIX, host()?, roots(["tool"])?, UpgradeRun { minimum: minimum("0.1"), ..UpgradeRun.plain() })?
+            assert got.0 == ["tool 1.0 -> 1.1"]
+        }
+    }
+}
+
+test "reinstall --force: an out-of-date formula whose new version is disabled is upgraded only when forced" {
+    let w = shop()?
+    let n = registry_of([published("lib", "1.0", [], "LIB1")?, with_fields(published("tool", "1.1", ["lib"], "TOOL11")?, ",\"disabled\":true")])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(n.0.clone(), n.1.clone()) } {
+            let h = host()?
+            let tool = roots(["tool"])?
+            let r: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, h, tool, InstallOpts.plain())?) } catch { UseError.StaleSteps { name, installed, served } => .Err(UseError.StaleSteps { name, installed, served }), e => { fail e } }
+            assert match r { .Err(UseError.StaleSteps { .. }) => true, _ => false }
+            let forced = reinstall_formulae(PREFIX, h, tool, InstallOpts { force: true, ..InstallOpts.plain() })?
+            assert forced.0 == ["tool 1.0 -> 1.1"]
+        }
+    }
+}

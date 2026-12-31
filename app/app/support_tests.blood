@@ -65,3 +65,18 @@ fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.
 fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     plan_install_with(prefix, host, names, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false })?
 }
+
+/// `upgrade` as the tests have always asked for it: the post-install steps on or off, nothing else.
+fn upgrade_formulae(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    upgrade_run(prefix, host, only, UpgradeRun { post, ..UpgradeRun.plain() })?
+}
+
+/// `upgrade -n`.
+fn upgrade_preview(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    upgrade_run(prefix, host, only, UpgradeRun { dry_run: true, ..UpgradeRun.plain() })?
+}
+
+/// `upgrade --overwrite`.
+fn upgrade_overwriting(prefix: str, host: decant.core.Host, only: Vec<decant.core.ValidName>, post: bool) -> (Vec<str>, PostLines, Vec<str>) needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    upgrade_run(prefix, host, only, UpgradeRun { post, overwrite: true, ..UpgradeRun.plain() })?
+}

@@ -128,7 +128,7 @@ test "reinstall: a refusal stops it before anything is removed" {
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        let denied: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, host_with(decant.core.Deny.parse("tool", "", decant.core.Owner { name: "", contact: "" }))?, roots(["tool"])?, true)?) } catch { UseError.Refused { name, why } => .Err(UseError.Refused { name, why }), UseError.Io { what } => .Err(UseError.Io { what }), decant.core.PrefixError.Root => .Err(UseError.Io { what: "root" }), e => .Err(UseError.Io { what: "other" }) }
+        let denied: Result<(Vec<str>, PostLines), UseError> = try { .Ok(reinstall_formulae(PREFIX, host_with(decant.core.Deny.parse("tool", "", decant.core.Owner { name: "", contact: "" }))?, roots(["tool"])?, InstallOpts.plain())?) } catch { UseError.Refused { name, why } => .Err(UseError.Refused { name, why }), UseError.Io { what } => .Err(UseError.Io { what }), decant.core.PrefixError.Root => .Err(UseError.Io { what: "root" }), e => .Err(UseError.Io { what: "other" }) }
         assert match denied { .Err(UseError.Refused { name, .. }) => name == "tool", _ => false }
         assert read("bin/tool")? == "TOOL1"
     }
