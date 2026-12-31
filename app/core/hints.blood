@@ -17,10 +17,15 @@ pub struct Surroundings {
     bash_profile: bool,
     pwsh_profile: bool,
     rc_profile: bool,
+    /// The directories of `PATH`, absolute ones only, in order.
+    path: Vec<str>,
+    /// `DECANT_NO_PATH_SHADOW_CHECK` and `DECANT_NO_ENV_HINTS` are set.
+    no_shadow_check: bool,
+    no_env_hints: bool,
 }
 
 pub fn Surroundings.none() -> Surroundings {
-    Surroundings { home: "", shell: "", shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false }
+    Surroundings { home: "", shell: "", shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false }
 }
 
 /// The shell of a path such as `$SHELL`: the file name without a `-version` suffix, if decant knows it.
@@ -201,4 +206,46 @@ pub fn completions_and_elisp(name: str, prefix: str, root: str, keg_only: bool, 
     }
     if !keg_only && d.elisp { out.push("Emacs Lisp files have been installed to:\n  ${prefix}/share/emacs/site-lisp/${name}") }
     out
+}
+
+/// An executable of a keg that a command earlier in the `PATH` hides: its name, the directory of the command that wins, and the formula that command belongs to when it is another keg
+/// of the same family ("" when it is not).
+@derive(Eq, Show)
+pub struct Shadowed { name: str, dir: str, sibling: str }
+
+/// `Caveats#shadowed_columns`: one block per directory and sibling, in the order they first appear, names one to a line (what Homebrew prints when its output is not a terminal).
+fn shadow_blocks(name: str, items: Vec<Shadowed>) -> str {
+    let keys: Vec<(str, str)> = []
+    for i in items { if !keys.contains((i.dir.clone(), i.sibling.clone())) { keys.push((i.dir.clone(), i.sibling.clone())) } }
+    let out: Vec<str> = []
+    for k in keys {
+        let names: Vec<str> = []
+        for i in items { if i.dir == k.0 && i.sibling == k.1 { names.push(i.name.clone()) } }
+        let by = if k.1.len() > 0 { "linked ${k.1} " } else { "" }
+        out.push("The following ${name} executables are shadowed by ${by}commands in ${k.0}:\n${std.text.join(names, "\n")}\n")
+    }
+    std.text.join(out, "").trim_end()
+}
+
+/// `Caveats#shadowed_path_text`: which executables of the keg are not the ones the user gets by name, and why. "" when none is. `hints` adds the two lines on how to turn the warning off.
+pub fn shadow_text(name: str, found: Vec<Shadowed>, hints: bool) -> str {
+    if found.len() == 0 { return "" }
+    // sorted by executable name, as Homebrew does
+    let items: Vec<Shadowed> = []
+    let used: Vec<bool> = []
+    for _ in 0..found.len() { used.push(false) }
+    for _ in 0..found.len() {
+        let best = found.len()
+        for i in 0..found.len() { if !used[i] && (best == found.len() || found[i].name < found[best].name) { best = i } }
+        used[best] = true
+        items.push(found[best].clone())
+    }
+    let sibling: Vec<Shadowed> = []
+    let external: Vec<Shadowed> = []
+    for i in items { if i.sibling.len() > 0 { sibling.push(i.clone()) } else { external.push(i.clone()) } }
+    let blocks: Vec<str> = []
+    if external.len() > 0 { blocks.push("${shadow_blocks(name, external)}\nRunning these by name will not invoke the version provided by decant\nbecause the shadowing commands come earlier in your PATH.\n") }
+    if sibling.len() > 0 { blocks.push("${shadow_blocks(name, sibling)}\nRunning these by name will not invoke the version provided by this formula.\nRun `decant link ${name}` to switch the active version to this keg.\n") }
+    let text = std.text.join(blocks, "\n")
+    if hints { "${text}Disable this behaviour by setting `DECANT_NO_PATH_SHADOW_CHECK=1`.\nHide these hints with `DECANT_NO_ENV_HINTS=1`.\n" } else { text }
 }

@@ -2,7 +2,7 @@ namespace decant.core
 
 // docs/adr/0043: the hints of the caveats. The expected shell commands are what Homebrew 5's `Utils::Shell` printed for the same input (`brew ruby`, 2026-12-31).
 
-fn sur(shell: str) -> Surroundings { Surroundings { home: "/home/u", shell: shell.clone(), shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false } }
+fn sur(shell: str) -> Surroundings { Surroundings { home: "/home/u", shell: shell.clone(), shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false } }
 
 test "hints: the shell quoting is Ruby's Shellwords.escape with the tilde left alone" {
     assert sh_quote("a b~c\\d\néü\"") == r#"a\ b~c\\d'
@@ -86,4 +86,37 @@ test "hints: completions are named for the shell in use, or for each of the four
     assert completions_and_elisp("tool", "/dt", "/dt/opt/tool", true, d, Surroundings { shells: ["zsh"], ..all.clone() }) == ["zsh completions and functions have been installed to:\n  /dt/opt/tool/share/zsh/site-functions"]
     assert completions_and_elisp("tool", "/dt", "/dt", false, KegDirs { zsh: true, ..KegDirs.none() }, Surroundings { shells: ["zsh"], ..sur("zsh") }) == ["zsh completions have been installed to:\n  /dt/share/zsh/site-functions"]
     assert completions_and_elisp("tool", "/dt", "/dt", false, d, Surroundings { shells: [], ..all }).len() == 1
+}
+
+fn shadow(name: str, dir: str, sibling: str) -> Shadowed { Shadowed { name: name.clone(), dir: dir.clone(), sibling: sibling.clone() } }
+
+test "hints: executables that another command hides are listed by name, with why and how to stop the warning" {
+    let found: Vec<Shadowed> = [shadow("zeta", "/usr/bin", ""), shadow("alpha", "/usr/bin", ""), shadow("mid", "/opt/x/bin", "")]
+    let text = shadow_text("tool", found, true)
+    assert text == r#"The following tool executables are shadowed by commands in /usr/bin:
+alpha
+zeta
+The following tool executables are shadowed by commands in /opt/x/bin:
+mid
+Running these by name will not invoke the version provided by decant
+because the shadowing commands come earlier in your PATH.
+Disable this behaviour by setting `DECANT_NO_PATH_SHADOW_CHECK=1`.
+Hide these hints with `DECANT_NO_ENV_HINTS=1`.
+"#
+    assert !shadow_text("tool", found, false).contains("Disable this behaviour") && shadow_text("tool", found, false).ends_with("come earlier in your PATH.\n")
+    assert shadow_text("tool", Vec.new(), true) == ""
+}
+
+test "hints: a command of another version of the same formula gets its own block, after the others, with how to switch" {
+    let found: Vec<Shadowed> = [shadow("b", "/dt/bin", "tool@1"), shadow("a", "/usr/bin", "")]
+    assert shadow_text("tool", found, false) == r#"The following tool executables are shadowed by commands in /usr/bin:
+a
+Running these by name will not invoke the version provided by decant
+because the shadowing commands come earlier in your PATH.
+
+The following tool executables are shadowed by linked tool@1 commands in /dt/bin:
+b
+Running these by name will not invoke the version provided by this formula.
+Run `decant link tool` to switch the active version to this keg.
+"#
 }

@@ -352,16 +352,6 @@ priv fn clt_installed() -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists("/Library/Developer/CommandLineTools/usr/bin/clang") catch { std.sys.IoError { .. } => false }
 }
 
-/// Whether an executable file `name` is in one of `dirs` (Homebrew's `which`).
-priv fn on_path(name: str, dirs: Vec<str>) -> bool needs { std.sys.Fs } {
-    for d in dirs {
-        if d.len() == 0 { continue }
-        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat("${d}/${name}")?) } catch { std.sys.IoError { .. } => .None }
-        match st { .Some(f) => { if f.kind == std.sys.FileKind.File && (f.mode & 73) != 0 { return true } }, .None => {} }
-    }
-    false
-}
-
 priv fn exists_in(home: str, rel: str) -> bool needs { std.sys.Fs } {
     home.len() > 0 && (std.sys.Fs.exists("${home}/${rel}") catch { std.sys.IoError { .. } => false })
 }
@@ -370,9 +360,11 @@ priv fn exists_in(home: str, rel: str) -> bool needs { std.sys.Fs } {
 priv fn surroundings() -> decant.core.Surroundings needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? ""
     let dirs = std.text.split(std.sys.Env.var("PATH") ?? "", ":")
+    let absolute: Vec<str> = []
+    for d in dirs { if d.starts_with("/") { absolute.push(d.clone()) } }
     let shells: Vec<str> = []
-    for sh in ["bash", "zsh", "fish", "pwsh"] { if on_path(sh, dirs) { shells.push(sh.clone()) } }
-    decant.core.Surroundings { home: home.clone(), shell: decant.core.shell_of(std.sys.Env.var("SHELL") ?? ""), shells, has_pkgconf: on_path("pkgconf", dirs), has_cmake: on_path("cmake", dirs), bash_profile: exists_in(home, ".bash_profile"), pwsh_profile: exists_in(home, ".config/powershell/Microsoft.PowerShell_profile.ps1"), rc_profile: exists_in(home, ".rcrc") }
+    for sh in ["bash", "zsh", "fish", "pwsh"] { if decant.app.on_path(sh, dirs) { shells.push(sh.clone()) } }
+    decant.core.Surroundings { home: home.clone(), shell: decant.core.shell_of(std.sys.Env.var("SHELL") ?? ""), shells, has_pkgconf: decant.app.on_path("pkgconf", dirs), has_cmake: decant.app.on_path("cmake", dirs), bash_profile: exists_in(home, ".bash_profile"), pwsh_profile: exists_in(home, ".config/powershell/Microsoft.PowerShell_profile.ps1"), rc_profile: exists_in(home, ".rcrc"), path: absolute, no_shadow_check: std.sys.Env.var("DECANT_NO_PATH_SHADOW_CHECK").is_some(), no_env_hints: std.sys.Env.var("DECANT_NO_ENV_HINTS").is_some() }
 }
 
 /// `DECANT_FORBIDDEN_FORMULAE` and `DECANT_FORBIDDEN_LICENSES` (white-space separated), `DECANT_FORBIDDEN_OWNER` and `DECANT_FORBIDDEN_OWNER_CONTACT`: Homebrew's variables of the same
