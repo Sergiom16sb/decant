@@ -3,7 +3,7 @@ namespace decant.core
 // What decant says about itself and the machine: `decant config` (docs/adr/0046). The facts are gathered by the command line and handed in, so the text is a pure function of them.
 
 /// The version `decant version` and `decant config` print.
-pub const DECANT_VERSION: str = "0.0.1"
+pub const DECANT_VERSION: str = "0.1.0"
 
 /// What `config` prints. `sandbox` is the sentence about Landlock (`Landlock ABI 6`, or why there is none); `vars` are the names of the `DECANT_*` variables that are set, never their values.
 @derive(Eq, Show)

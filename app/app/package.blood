@@ -1,6 +1,6 @@
 Package {
     name: "decant.app"
-    version: "0.0.1"
+    version: "0.1.0"
     // The use cases: they hold the capabilities of everything below them. `.Clock` and `.Stdio` come
     // from the database engine (docs/PROBLEMS.md P14); the store underneath keeps `.Fs` only.
     caps: [.Fs, .Clock, .Stdio, .Scheduler, .Random]

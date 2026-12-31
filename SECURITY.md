@@ -6,7 +6,7 @@ it is in [docs/PRODUCTION.md](docs/PRODUCTION.md).
 
 ## Supported versions
 
-decant is pre-1.0 and has no releases yet: only the `main` branch is looked after.
+decant is pre-1.0. Only the latest release (0.1.x) and the `main` branch are looked after. Each release archive has a build-provenance attestation (`gh attestation verify`, see the README); the macOS binary is not signed or notarized.
 
 ## Do not rely on it yet
 

@@ -26,6 +26,22 @@ On a Linux machine older than Homebrew's bottles (glibc below 2.39 or libstdc++ 
 
 ## Quick start
 
+### From a release
+
+Releases (from 0.1.0) have binaries for Linux x86_64, Linux arm64 and macOS arm64 ([ADR-0054](docs/adr/0054-release-process.md), [ADR-0058](docs/adr/0058-first-release.md)). Check where an archive came from before you run it; the `.sha256` file only says that the download is whole:
+
+```sh
+V=0.1.0; A=linux-x86_64        # or linux-arm64, macos-arm64
+gh release download v$V --repo Sergiom16sb/decant --pattern "decant-$V-$A.tar.gz*"
+gh attestation verify decant-$V-$A.tar.gz --repo Sergiom16sb/decant
+shasum -a 256 -c decant-$V-$A.tar.gz.sha256
+tar xzf decant-$V-$A.tar.gz
+```
+
+The macOS binary is neither signed nor notarized: Gatekeeper blocks it until `xattr -d com.apple.quarantine decant`. The attestation proves the workflow run and the commit that built the archive, not that decant is free of faults: it is pre-1.0 and not for production.
+
+### From source
+
 You need the Blood toolchain **0.0.28** ([blood-lang.org](https://blood-lang.org)) and `git` (Blood fetches its packages with it).
 
 ```sh

@@ -1,6 +1,6 @@
 Package {
     name: "decant.store"
-    version: "0.0.1"
+    version: "0.1.0"
     // The filesystem and nothing else: no network, no process, no environment (docs/SECURITY.md S09).
     caps: [.Fs, .Scheduler]
     deps: [

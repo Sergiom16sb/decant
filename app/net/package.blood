@@ -1,6 +1,6 @@
 Package {
     name: "decant.net"
-    version: "0.0.1"
+    version: "0.1.0"
     // The one package with the network. `http` demands `.Process` too (docs/K0-findings.md F13), so the
     // argument "nothing with .Net can spawn" does not hold; the defence is "no shell, argv only" and that
     // nothing but the composition root depends on this package (bandage `layers`).
