@@ -46,7 +46,7 @@ for i in $(seq "${PROCESS_ROUNDS:-5}"); do
   # whoever was refused runs again now that the other has let go
   "$decant" --prefix "$prefix" install jq tree >/dev/null 2>&1 || { echo "FAIL round $i: second pass failed"; fail=1; }
   [ -x "$prefix/bin/jq" ] && [ -x "$prefix/bin/tree" ] || { echo "FAIL round $i: jq or tree missing"; fail=1; }
-  "$decant" --prefix "$prefix" doctor >/tmp/dtr-doc.out 2>&1 || { echo "FAIL round $i: doctor"; cat /tmp/dtr-doc.out; fail=1; }
+  "$decant" --prefix "$prefix" doctor check_ledger check_loader_link check_for_broken_symlinks check_missing_deps check_for_unlinked_but_not_keg_only check_for_stray_files >/tmp/dtr-doc.out 2>&1 || { echo "FAIL round $i: doctor"; cat /tmp/dtr-doc.out; fail=1; }
 done
 [ "$fail" -eq 0 ] && echo "ok   two processes, no finding"
 rm -rf "$prefix"

@@ -388,7 +388,7 @@ priv fn surroundings() -> decant.core.Surroundings needs { std.sys.Env, std.sys.
     for d in dirs { if d.starts_with("/") { absolute.push(d.clone()) } }
     let shells: Vec<str> = []
     for sh in ["bash", "zsh", "fish", "pwsh"] { if decant.app.on_path(sh, dirs) { shells.push(sh.clone()) } }
-    decant.core.Surroundings { home: home.clone(), shell: decant.core.shell_of(std.sys.Env.var("SHELL") ?? ""), shells, has_pkgconf: decant.app.on_path("pkgconf", dirs), has_cmake: decant.app.on_path("cmake", dirs), bash_profile: exists_in(home, ".bash_profile"), pwsh_profile: exists_in(home, ".config/powershell/Microsoft.PowerShell_profile.ps1"), rc_profile: exists_in(home, ".rcrc"), path: absolute, no_shadow_check: std.sys.Env.var("DECANT_NO_PATH_SHADOW_CHECK").is_some(), no_env_hints: std.sys.Env.var("DECANT_NO_ENV_HINTS").is_some(), no_sandbox: decant.post.trouble(decant.post.probe_kernel()) }
+    decant.core.Surroundings { home: home.clone(), shell: decant.core.shell_of(std.sys.Env.var("SHELL") ?? ""), shells, has_pkgconf: decant.app.on_path("pkgconf", dirs), has_cmake: decant.app.on_path("cmake", dirs), bash_profile: exists_in(home, ".bash_profile"), pwsh_profile: exists_in(home, ".config/powershell/Microsoft.PowerShell_profile.ps1"), rc_profile: exists_in(home, ".rcrc"), path: absolute, no_shadow_check: std.sys.Env.var("DECANT_NO_PATH_SHADOW_CHECK").is_some(), no_env_hints: std.sys.Env.var("DECANT_NO_ENV_HINTS").is_some(), no_sandbox: if std.os.linux() { decant.post.trouble(decant.post.probe_kernel()) } else { "" } }
 }
 
 /// `DECANT_FORBIDDEN_FORMULAE` and `DECANT_FORBIDDEN_LICENSES` (white-space separated), `DECANT_FORBIDDEN_OWNER` and `DECANT_FORBIDDEN_OWNER_CONTACT`: Homebrew's variables of the same

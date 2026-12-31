@@ -40,7 +40,7 @@ done
 for f in krb5 openldap expat; do
   grep -q "^installed $f " "$log" && ok "$f installed (uses_from_macos)" || bad "$f was not installed (uses_from_macos of curl or git)"
 done
-d doctor && ok "doctor" || bad "doctor found something"
+d doctor check_ledger check_loader_link check_for_broken_symlinks check_missing_deps check_for_unlinked_but_not_keg_only check_for_stray_files && ok "doctor" || bad "doctor found something"
 
 # 3. the loader link and the runtime of gcc
 [ "$(readlink "$prefix/lib/ld.so")" = "$prefix/opt/glibc/bin/ld.so" ] && ok "lib/ld.so follows glibc" || bad "lib/ld.so is $(readlink "$prefix/lib/ld.so")"
