@@ -104,3 +104,80 @@ test "link_overwrite: what was moved aside can be put back where it was, directo
         assert read("lib/deep/a")? == "A" && read("lib/b")? == "B" && !std.sys.Fs.exists("${PREFIX}/cache/Backup/lib/b")?
     }
 }
+
+// docs/adr/0055: `--overwrite` on link, install and upgrade: any file that no keg owns may be moved aside, whatever the formula lists.
+
+fn with_overwrite(o: InstallOpts) -> InstallOpts { InstallOpts { overwrite: true, ..o } }
+
+test "install --overwrite: a file in the way that the formula does not list is moved aside; without the flag the install is refused" {
+    let w = registry_of([published_bins("tool", "1.0", [("tool", "TOOL1")], "")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        strays([("tool", "STRAY")])?
+        assert match try_install(["tool"])? { .Err(UseError.Install { why: InstallError.Link { .. }, .. }) => true, _ => false }
+        assert read("bin/tool")? == "STRAY" && list_kegs(PREFIX)?.len() == 0
+        fake_loader()?
+        let rep = install_formulae_with(PREFIX, host()?, roots(["tool"])?, with_overwrite(InstallOpts.plain()))?
+        assert rep.installed == ["tool 1.0"] && read("bin/tool")? == "TOOL1" && read("cache/Backup/bin/tool")? == "STRAY"
+        assert rep.post.notes == ["tool: these files were overwritten during the link step:\n  bin/tool\nThey have been backed up to: ${PREFIX}/cache/Backup"]
+    }
+}
+
+test "install --overwrite: a file that another keg owns is still never taken" {
+    let w = registry_of([published("rival", "1.0", [], "RIVAL")?, published_bins("tool", "1.0", [("rival", "T")], "")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["rival"])?
+        fake_loader()?
+        let h = host()?
+        let names = roots(["tool"])?
+        let r: Result<InstallReport, UseError> = try { .Ok(install_formulae_with(PREFIX, h, names, with_overwrite(InstallOpts.plain()))?) } catch { e => .Err(e) }
+        assert match r { .Err(UseError.Install { why: InstallError.Link { why: LinkError.Conflicts { held, .. } }, .. }) => held.len() == 1, _ => false }
+        assert read("bin/rival")? == "RIVAL" && !std.sys.Fs.exists("${PREFIX}/cache/Backup")? && list_kegs(PREFIX)? == ["rival 1.0 linked direct"]
+    }
+}
+
+test "link --overwrite: files in the way of a keg that was installed without linking are moved aside, and the plain link is refused" {
+    let w = registry_of([published_bins("tool", "1.0", [("tool", "TOOL1"), ("tool2", "T2")], "")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let _ = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts { skip_link: true, ..InstallOpts.plain() })?
+        strays([("tool", "S1"), ("tool2", "S2")])?
+        let tool = roots(["tool"])?
+        let refused: Result<Vec<str>, UseError> = try { .Ok(link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, tool, LinkOpts.none())?) } catch { e => .Err(e) }
+        assert match refused { .Err(UseError.Install { why: InstallError.Link { .. }, .. }) => true, _ => false }
+        assert read("bin/tool")? == "S1"
+        let done = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?, LinkOpts { overwrite: true, ..LinkOpts.none() })?
+        assert done == ["tool: these files were overwritten during the link step:\n  bin/tool\n  bin/tool2\nThey have been backed up to: ${PREFIX}/cache/Backup", "tool 1.0: linked"]
+        assert read("bin/tool")? == "TOOL1" && read("cache/Backup/bin/tool2")? == "S2" && doctor_clean()?
+    }
+}
+
+test "upgrade --overwrite: a file that the new version links and that is in the way is moved aside, with no list from the formula" {
+    let old = registry_of([published_bins("tool", "1.0", [("tool", "T1")], "")?])
+    let new = registry_of([published_bins("tool", "1.1", [("tool", "T2"), ("extra", "E2")], "")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(old.0.clone(), old.1.clone()) } { let _ = try_install(["tool"])? }
+        strays([("extra", "STRAY")])?
+        provide { FakeRegistry(new.0.clone(), new.1.clone()) } {
+            let h = host()?
+            let plain: Result<(Vec<str>, PostLines, Vec<str>), UseError> = try { .Ok(upgrade_formulae(PREFIX, h, [], true)?) } catch { UseError.Install { name, why } => .Err(UseError.Install { name, why }), e => { fail e } }
+            assert match plain { .Err(UseError.Install { name, .. }) => name == "tool", _ => false }
+            assert read("bin/tool")? == "T1" && read("bin/extra")? == "STRAY"
+            let over = upgrade_overwriting(PREFIX, host()?, [], true)?
+            assert over.0 == ["tool 1.0 -> 1.1"] && read("bin/extra")? == "E2" && read("cache/Backup/bin/extra")? == "STRAY"
+        }
+    }
+}
+
+test "link --overwrite: a file that another keg owns is not taken either" {
+    let w = registry_of([published("rival", "1.0", [], "RIVAL")?, published_bins("tool", "1.0", [("rival", "T")], "")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        // tool first, then unlinked, so that rival can be linked where tool's file was
+        let _ = try_install(["tool"])?
+        let tool = roots(["tool"])?
+        let _ = unlink_formulae(PREFIX, tool, false)?
+        let _ = try_install(["rival"])?
+        let r: Result<Vec<str>, UseError> = try { .Ok(link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, tool, LinkOpts { overwrite: true, ..LinkOpts.none() })?) } catch { e => .Err(e) }
+        assert match r { .Err(UseError.Install { why: InstallError.Link { why: LinkError.Conflicts { held, .. } }, .. }) => held.len() == 1, _ => false }
+        assert read("bin/rival")? == "RIVAL" && !std.sys.Fs.exists("${PREFIX}/cache/Backup")?
+    }
+}

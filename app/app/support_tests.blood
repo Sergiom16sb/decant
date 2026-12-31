@@ -63,5 +63,5 @@ fn install_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core.
 }
 
 fn plan_install(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
-    plan_install_with(prefix, host, names, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false })?
+    plan_install_with(prefix, host, names, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false })?
 }

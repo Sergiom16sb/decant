@@ -57,7 +57,7 @@ test "unlink -n and link -n: say what would happen and leave the links as they a
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
         assert std.sys.Fs.exists("/dt/bin/tool")?
         let _ = unlink_formulae(PREFIX, roots(["tool"])?, false)?
-        let link = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?, LinkOpts { force: false, dry_run: true })?
+        let link = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?, LinkOpts { force: false, dry_run: true, overwrite: false })?
         assert link == ["tool 1.0: would link"]
         assert !std.sys.Fs.exists("/dt/bin/tool")? && kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct"
         let real = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?, LinkOpts.none())?

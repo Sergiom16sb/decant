@@ -54,7 +54,7 @@ fn migrate_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, old
     if present {
         if reason == decant.core.Reason.Direct { mark_asked(mut db, [target.clone()])? }
     } else {
-        let rep = install_in(mut db, prefix, host, [target.clone()], InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false }, reason)?
+        let rep = install_in(mut db, prefix, host, [target.clone()], InstallOpts.plain(), reason)?
         merge_post(mut lines, rep.post)
     }
     decant.db.rename_dep(mut db, old, target) catch { e => { fail UseError.Db { why: e } } }
