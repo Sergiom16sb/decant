@@ -24,7 +24,8 @@ pub enum Cmd {
     Link { names: Vec<str>, force: bool, dry_run: bool },
     /// `list [FLAGS] [NAME...]`.
     List { names: Vec<str>, opts: decant.app.ListOpts },
-    Doctor { fix: bool, deps: bool },
+    /// `doctor [--fix] [--deps] [--list-checks] [CHECK...]`: `deps` is also set when `check_dependencies` is named.
+    Doctor { fix: bool, deps: bool, list: bool, only: Vec<str> },
     Cleanup { dry_run: bool, prune_days: i64, names: Vec<str>, autoremove: bool },
     /// `shellenv [SHELL]`: the shell is named here, or read from `$SHELL` by the caller.
     Shellenv { shell: Option<str> },
@@ -177,7 +178,7 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             .Ok(Cmd.Postinstall { names })
         },
         "list" => parse_list(tail),
-        "doctor" => { let names = split_flags(tail, flags_of("doctor"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
+        "doctor" => parse_doctor(tail),
         "cleanup" => parse_cleanup(tail),
         "vulns" => parse_vulns(tail),
         "help" | "--help" | "-h" => .Ok(Cmd.Help),
@@ -446,6 +447,15 @@ fn parse_upgrade(tail: Vec<str>) -> Result<Cmd, UsageError> {
     let vulnerable = has(found, "--vulnerable")
     if severity.is_some() && !vulnerable { return .Err(UsageError.NeedsFlag { flag: "--severity", needs: "--vulnerable" }) }
     .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install"), dry_run: has(found, "--dry-run") || has(found, "-n"), vulnerable, severity })
+}
+
+/// `doctor [--fix] [--deps] [--list-checks] [CHECK...]`: the words are the names of checks (`decant doctor --list-checks`).
+fn parse_doctor(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let only = split_flags(tail, flags_of("doctor"), mut found)?
+    let known = decant.app.check_names()
+    for o in only { if !known.contains(o.clone()) { return .Err(UsageError.BadValue { flag: "check", value: o.clone() }) } }
+    .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") || only.contains("check_dependencies"), list: has(found, "--list-checks"), only })
 }
 
 fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {

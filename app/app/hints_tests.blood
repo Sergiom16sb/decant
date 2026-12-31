@@ -27,7 +27,7 @@ fn published_files(name: str, version: str, files: Vec<(str, str)>, extra: str) 
 fn keg_only_because(why: str) -> str { ",\"keg_only_reason\":{\"reason\":\"${why}\",\"explanation\":\"\"}" }
 
 fn zsh_env() -> decant.core.Surroundings {
-    decant.core.Surroundings { home: "/home/u", shell: "zsh", shells: ["zsh", "bash"], has_pkgconf: true, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false }
+    decant.core.Surroundings { home: "/home/u", shell: "zsh", shells: ["zsh", "bash"], has_pkgconf: true, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false, no_sandbox: "" }
 }
 
 fn bash_env() -> decant.core.Surroundings { decant.core.Surroundings { shell: "bash", ..zsh_env() } }

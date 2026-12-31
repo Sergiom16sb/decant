@@ -24,7 +24,7 @@ Counts of the **187** rows:
 
 | Section | rows | have | will | won't | unknown |
 |---|---|---|---|---|---|
-| Commands and flags | 70 | 22 | 32 | 10 | 6 |
+| Commands and flags | 70 | 23 | 31 | 10 | 6 |
 | Environment variables | 26 | 5 | 11 | 9 | 1 |
 | Install pipeline | 25 | 12 | 7 | 2 | 4 |
 | Linking, keg-only and the prefix layout | 12 | 7 | 4 | 0 | 1 |
@@ -106,8 +106,8 @@ Counts of the **187** rows:
 | C61 | `cleanup`: remove old versions of installed formulae (`eligible_kegs_for_cleanup`), prune the cache older than 120 days, prune broken links and empty directories of the prefix, autoremove | `cleanup.rb:559`, `cleanup.rb:944`, `cleanup.rb:22` | **have** (all but the newest keg, never a linked one; no download cache or prefix pruning; a cleanup of the whole prefix autoremoves) | `cleanup`, `old_kegs` (`app/app/commands.blood`), `app/app/cleanup_tests.blood`, [ADR-0029](adr/0029-cleanup.md) |
 | C62 | `cleanup -n/--dry-run`, `--prune=DAYS\|all`, `-s/--scrub`, `--prune-prefix` | `cmd/cleanup.rb:21`, `cmd/cleanup.rb:18` | **have** in part (`-n/--dry-run` and `--prune=DAYS\|all`; no `-s`, no `--prune-prefix`) | `app/cli/args.blood`, `app/cli/args_tests.blood`, ADR-0029 |
 | C63 | `cleanup NAME`: clean one formula | `cleanup.rb:493` | **have** (`cleanup NAME...`: their old versions only) | `old_kegs` with `only`, `app/app/cleanup_tests.blood`, ADR-0029 |
-| C64 | `doctor [--list-checks] [-D] [CHECK...]`: run the diagnostic checks, print warnings | `cmd/doctor.rb:37` | **have** | `app/cli/args.blood:106` with `--fix` and `--deps` (not Homebrew flags); checks are about the ledger (`app/app/doctor.blood:9`), the dependency audit and the loader link (`app/app/hostcheck.blood:32`); tests `app/app/doctor_tests.blood:39`. The checks Homebrew has beyond these: [#29](https://github.com/Sergiom16sb/decant/issues/29) |
-| C65 | `doctor --list-checks`, a check name as argument, `--json` | `cmd/doctor.rb:24` | **will** [#29](https://github.com/Sergiom16sb/decant/issues/29) | [#29](https://github.com/Sergiom16sb/decant/issues/29) |
+| C64 | `doctor [--list-checks] [-D] [CHECK...]`: run the diagnostic checks, print warnings | `cmd/doctor.rb:37` | **have** | `app/cli/args.blood` `parse_doctor`; `app/app/checks.blood`, `app/app/doctor.blood`, `app/app/hostcheck.blood`; tests `app/app/checks_tests.blood`, `app/app/doctor_tests.blood`; [ADR-0052](adr/0052-doctor-checks.md) lists every Homebrew check and what became of it |
+| C65 | `doctor --list-checks`, a check name as argument, `--json` | `cmd/doctor.rb:24` | **have** in part (`--list-checks` and names; no `--json`) | [ADR-0052](adr/0052-doctor-checks.md) |
 | C66 | `postinstall NAME...`: run a formula's post-install again | `cmd/postinstall.rb:19` | **have** | `app/cli/args.blood:94`, `app/app/commands.blood:395`; behaviour and real runs: docs/POST-INSTALL.md section 3 |
 | C67 | `config`, `--env`, `--cache`, `--cellar`, `--caskroom`, `--prefix [FORMULA]`, `--repository`, `--taps` | `cmd/config.rb:20`, `cmd/--prefix.rb:68` | **have** in part (`prefix [--installed] [NAME...]`, `cellar [NAME...]`, `cache`, `config`; no `--env`, `--caskroom`, `--repository`, `--taps`, no `cache NAME`) | [ADR-0046](adr/0046-prefix-cellar-cache-config.md); `app/app/paths.blood`, `app/core/about.blood`. `--env`, `--caskroom`, `--repository`, `--taps`: ADR-0002 |
 | C68 | `shellenv [bash\|zsh\|fish\|csh\|pwsh\|sh]`: print the `PATH`, `MANPATH`, `INFOPATH`, `HOMEBREW_PREFIX/CELLAR/REPOSITORY` lines | `cmd/shellenv.sh:9` | **will** [#17](https://github.com/Sergiom16sb/decant/issues/17) | [#17](https://github.com/Sergiom16sb/decant/issues/17) (listed; an agent is on it). README tells the user to edit `PATH` by hand |

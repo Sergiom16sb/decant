@@ -26,7 +26,7 @@ priv fn usage_text(e: UsageError) -> str {
         .UnknownCommand { word } => "unknown command ${decant.core.printable(word)}",
         .UnknownFlag { flag } => "unknown option ${decant.core.printable(flag)}",
         .MissingValue { flag } => "${flag} needs a value",
-        .BadValue { flag, value } => if flag == "--prune" { "--prune takes a number of days or `all`, not ${decant.core.printable(value)}" } else if flag == "--severity" { "--severity takes low, medium, high or critical, not ${decant.core.printable(value)}" } else { "${flag} takes a number, not ${decant.core.printable(value)}" },
+        .BadValue { flag, value } => if flag == "--prune" { "--prune takes a number of days or `all`, not ${decant.core.printable(value)}" } else if flag == "--severity" { "--severity takes low, medium, high or critical, not ${decant.core.printable(value)}" } else if flag == "check" { "${decant.core.printable(value)} is not a check; `decant doctor --list-checks` lists them" } else { "${flag} takes a number, not ${decant.core.printable(value)}" },
         .MissingName { cmd } => "${cmd} needs at least one formula name",
         .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
         .Conflict { a, b } => "${a} and ${b} cannot be given together",
@@ -240,17 +240,24 @@ priv fn do_rollback(prefix: str, built_for: str, raw: str) -> u8 needs { std.sys
     0
 }
 
-priv fn do_doctor(prefix: str, host: decant.core.Host, fix: bool, deps: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
-    let r = try { decant.app.run_doctor(prefix, host.built_for, fix)? } catch { e => { return code_of(e) } }
-    for f in r.0 { out(decant.app.render_finding(f)) }
-    let machine = try { decant.app.run_host_check(prefix, host, fix)? } catch { e => { return code_of(e) } }
+priv fn do_doctor(prefix: str, host: decant.core.Host, fix: bool, deps: bool, list: bool, only: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+    if list {
+        for c in decant.app.all_checks() { out(c.name) }
+        return 0
+    }
+    let ledger = if decant.app.is_selected(only, "check_ledger") { try { decant.app.run_doctor(prefix, host.built_for, fix)? } catch { e => { return code_of(e) } } } else { (Vec.new<decant.app.Finding>(), decant.app.Repaired { fixed: 0, left: [] }) }
+    for f in ledger.0 { out(decant.app.render_finding(f)) }
+    let machine = if decant.app.is_selected(only, "check_loader_link") { try { decant.app.run_host_check(prefix, host, fix)? } catch { e => { return code_of(e) } } } else { (Vec.new<decant.app.HostFinding>(), 0u64) }
     for f in machine.0 { out(decant.app.render_host_finding(f)) }
-    let gaps: Vec<decant.core.DepGap> = if deps { try { decant.app.audit_deps(prefix, host, fix)? } catch { e => { return code_of(e) } } } else { [] }
+    let audit = if only.len() == 0 { deps } else { only.contains("check_dependencies") }
+    let gaps: Vec<decant.core.DepGap> = if audit { try { decant.app.audit_deps(prefix, host, fix)? } catch { e => { return code_of(e) } } } else { [] }
     for g in gaps { out(decant.app.render_gap(g)) }
-    let clean = r.0.len() == 0 && machine.0.len() == 0 && gaps.len() == 0
+    let advice = try { decant.app.run_advice(prefix, decant.app.DoctorFacts { path: host.env.path.clone(), no_sandbox: host.env.no_sandbox.clone() }, only)? } catch { e => { return code_of(e) } }
+    for a in advice { out(a); out("") }
+    let clean = ledger.0.len() == 0 && machine.0.len() == 0 && gaps.len() == 0 && advice.len() == 0
     if clean { out("nothing wrong") }
-    if fix { out("fixed ${r.1.fixed + machine.1 + gaps.len()}, left ${r.1.left.len()}") }
-    if clean || (fix && r.1.left.len() == 0) { 0 } else { 1 }
+    if fix { out("fixed ${ledger.1.fixed + machine.1 + gaps.len()}, left ${ledger.1.left.len()}") }
+    if clean || (fix && ledger.1.left.len() == 0 && advice.len() == 0) { 0 } else { 1 }
 }
 
 priv fn do_cleanup(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, prune_days: i64, autoremove: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
@@ -374,14 +381,14 @@ priv fn exists_in(home: str, rel: str) -> bool needs { std.sys.Fs } {
 }
 
 /// The user's shell and the tools the hints of the caveats look for (docs/adr/0043), as Homebrew reads them: `$SHELL`, and `PATH` for the shells, `pkgconf` and `cmake`.
-priv fn surroundings() -> decant.core.Surroundings needs { std.sys.Env, std.sys.Fs } {
+priv fn surroundings() -> decant.core.Surroundings needs { std.sys.Env, std.sys.Fs, decant.post.Landlock } {
     let home = std.sys.Env.var("HOME") ?? ""
     let dirs = std.text.split(std.sys.Env.var("PATH") ?? "", ":")
     let absolute: Vec<str> = []
     for d in dirs { if d.starts_with("/") { absolute.push(d.clone()) } }
     let shells: Vec<str> = []
     for sh in ["bash", "zsh", "fish", "pwsh"] { if decant.app.on_path(sh, dirs) { shells.push(sh.clone()) } }
-    decant.core.Surroundings { home: home.clone(), shell: decant.core.shell_of(std.sys.Env.var("SHELL") ?? ""), shells, has_pkgconf: decant.app.on_path("pkgconf", dirs), has_cmake: decant.app.on_path("cmake", dirs), bash_profile: exists_in(home, ".bash_profile"), pwsh_profile: exists_in(home, ".config/powershell/Microsoft.PowerShell_profile.ps1"), rc_profile: exists_in(home, ".rcrc"), path: absolute, no_shadow_check: std.sys.Env.var("DECANT_NO_PATH_SHADOW_CHECK").is_some(), no_env_hints: std.sys.Env.var("DECANT_NO_ENV_HINTS").is_some() }
+    decant.core.Surroundings { home: home.clone(), shell: decant.core.shell_of(std.sys.Env.var("SHELL") ?? ""), shells, has_pkgconf: decant.app.on_path("pkgconf", dirs), has_cmake: decant.app.on_path("cmake", dirs), bash_profile: exists_in(home, ".bash_profile"), pwsh_profile: exists_in(home, ".config/powershell/Microsoft.PowerShell_profile.ps1"), rc_profile: exists_in(home, ".rcrc"), path: absolute, no_shadow_check: std.sys.Env.var("DECANT_NO_PATH_SHADOW_CHECK").is_some(), no_env_hints: std.sys.Env.var("DECANT_NO_ENV_HINTS").is_some(), no_sandbox: decant.post.trouble(decant.post.probe_kernel()) }
 }
 
 /// `DECANT_FORBIDDEN_FORMULAE` and `DECANT_FORBIDDEN_LICENSES` (white-space separated), `DECANT_FORBIDDEN_OWNER` and `DECANT_FORBIDDEN_OWNER_CONTACT`: Homebrew's variables of the same
@@ -700,7 +707,7 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Unpin { names } => do_pin(root, names, false),
         .Link { names, force, dry_run } => do_link(root, host.built_for, names, decant.app.LinkOpts { force, dry_run }),
         .List { names, opts } => do_list(root, names, opts),
-        .Doctor { fix, deps } => do_doctor(root, host, fix, deps),
+        .Doctor { fix, deps, list, only } => do_doctor(root, host, fix, deps, list, only),
         .Cleanup { dry_run, prune_days, names, autoremove } => do_cleanup(root, host, names, dry_run, prune_days, autoremove),
         .Info { names } => do_info(root, host, names),
         .Fetch { names, deps } => do_fetch(root, host, names, deps),

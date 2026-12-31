@@ -22,10 +22,12 @@ pub struct Surroundings {
     /// `DECANT_NO_PATH_SHADOW_CHECK` and `DECANT_NO_ENV_HINTS` are set.
     no_shadow_check: bool,
     no_env_hints: bool,
+    /// Why post-install programs cannot be confined on this machine (`Landlock` missing or refused), or "" when they can (docs/adr/0052).
+    no_sandbox: str,
 }
 
 pub fn Surroundings.none() -> Surroundings {
-    Surroundings { home: "", shell: "", shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false }
+    Surroundings { home: "", shell: "", shells: [], has_pkgconf: false, has_cmake: false, bash_profile: false, pwsh_profile: false, rc_profile: false, path: [], no_shadow_check: false, no_env_hints: false, no_sandbox: "" }
 }
 
 /// The shell of a path such as `$SHELL`: the file name without a `-version` suffix, if decant knows it.

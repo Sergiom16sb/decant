@@ -43,11 +43,18 @@ fn gaps(abi: i64, net_allowed: bool) -> Vec<str> {
     out
 }
 
+/// Why the kernel cannot confine post-install programs, or "" when it can (`MIN_ABI` or later): what `doctor` reports.
+pub fn trouble(p: Probe) -> str {
+    if p.abi == 0 { return probe_reason(p.errno) }
+    if p.abi < MIN_ABI { return "Landlock ABI 1 cannot confine moves and links; ABI ${MIN_ABI} or later is needed" }
+    ""
+}
+
 /// What to do about the sandbox, given the mode, what the kernel said and whether the network is left alone.
 pub fn decide(mode: Mode, p: Probe, net_allowed: bool) -> Decision {
     if mode == Mode.Off { return Decision { sandbox: Sandbox.Off, notes: [], refusal: .None } }
     let abi = p.abi
-    let reason = if abi == 0 { probe_reason(p.errno) } else { "Landlock ABI 1 cannot confine moves and links; ABI ${MIN_ABI} or later is needed" }
+    let reason = trouble(p)
     if abi < MIN_ABI {
         if mode == Mode.Require { return Decision { sandbox: Sandbox.Off, notes: [], refusal: .Some("DECANT_SANDBOX=require and ${reason}") } }
         return unsandboxed(reason)
