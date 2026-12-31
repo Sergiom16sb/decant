@@ -282,7 +282,7 @@ priv fn do_deps(prefix: str, host: decant.core.Host, raw: Vec<str>, opts: decant
 
 /// What a command needs that comes from the machine: the prefix and the host. Looked up on the main thread
 /// (`std.sys.Env` cannot be reached from a worker task).
-priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: decant.core.PostConfig, force_libc: bool, force_compiler: bool, verify_index: bool, auto: decant.app.AutoClean }
+priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: decant.core.PostConfig, force_libc: bool, force_compiler: bool, verify_index: bool, auto: decant.app.AutoClean, github_token: str, github_api: bool }
 
 /// The names of the user's environment that steps may pass on to a program (docs/SECURITY.md S10); nothing else is read.
 priv fn inherited() -> Vec<str> { ["LANG", "HOMEBREW_LANG", "TERM", "TZ", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION"] }
@@ -352,7 +352,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
         .Cleanup { dry_run, prune_days, names, autoremove } => Cmd.Cleanup { dry_run, prune_days, names, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none() },
         c => c,
     }
-    .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index, auto: auto_clean_settings() })
+    .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index, auto: auto_clean_settings(), github_token: match std.sys.Env.var("DECANT_GITHUB_TOKEN") { .Some(t) => t, .None => "" }, github_api: std.sys.Env.var("DECANT_NO_GITHUB_API").is_none() })
 }
 
 /// `5` or `6.0.33`, or `unknown`.
@@ -427,7 +427,7 @@ priv fn serve_browse(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     let entries = match r.cmd { .Vulns { .. } => [], _ => match opened.index.summaries() { .Ok(es) => es, .Err(why) => { err("the formula index is not readable: ${why.text()}"); return 2 } } }
     match r.cmd {
         .Search { query, desc } => do_search(entries, query, desc),
-        .Vulns { names, min, with_deps, json, list_skipped, max_summary } => do_vulns(opened.index, r.root, names, decant.app.VulnsOpts { min, with_deps }, json, list_skipped, max_summary),
+        .Vulns { names, min, with_deps, json, list_skipped, max_summary } => do_vulns(opened.index, r.root, names, decant.app.VulnsOpts { min, with_deps, check_fixes: r.github_api, token: r.github_token.clone() }, json, list_skipped, max_summary),
         .Uses { names, recursive, include, .. } => do_uses(opened.index, entries, names, recursive, include),
         _ => 1,
     }
@@ -462,6 +462,7 @@ priv fn do_vulns(index: decant.sig.SignedIndex, prefix: str, raw: Vec<str>, opts
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let report = try { decant.app.scan_vulns(prefix, names, opts, |n| index.formula_json(n))? } catch { e => { return code_of(e) } }
     if json { out(decant.app.render_vulns_json(report)) } else { lines(decant.app.render_vulns(report, max_summary, list_skipped)) }
+    for n in report.notes { err(n) }
     if report.stale.len() > 0 {
         err("the source of ${std.text.join(report.stale, ", ")} could not be determined: it is older than the current formula and has no SBOM, so the results above are for the current formula's version. Run `decant upgrade` for accurate results.")
     }

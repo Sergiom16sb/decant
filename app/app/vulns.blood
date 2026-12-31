@@ -11,8 +11,8 @@ const OSV_BATCH: u64 = 1000
 /// An SBOM is a few KB; one bigger than this is not read.
 const MAX_SBOM_BYTES: u64 = 4_194_304
 
-@derive(Copy)
-pub struct VulnsOpts { min: Option<decant.core.Severity>, with_deps: bool }
+/// `check_fixes` asks whether the fix commits of an advisory are already in the release (Homebrew's `fixed_in_release?`), of GitHub, with `token` (a credential for api.github.com, or empty).
+pub struct VulnsOpts { min: Option<decant.core.Severity>, with_deps: bool, check_fixes: bool, token: str }
 
 /// The advisories that are open for one formula.
 @derive(Eq, Show)
@@ -20,7 +20,7 @@ pub struct VulnFinding { name: str, version: str, tag: str, repo_url: str, open:
 
 /// What a scan found and what it could not look at: `skipped` have no source URL OSV.dev can be asked about, `stale` are described by the formula record of another version than the
 /// installed one and have no SBOM, so what was asked is not what is installed.
-pub struct VulnReport { findings: Vec<VulnFinding>, checked: u64, skipped: Vec<str>, stale: Vec<str> }
+pub struct VulnReport { findings: Vec<VulnFinding>, checked: u64, skipped: Vec<str>, stale: Vec<str>, notes: Vec<str> }
 
 /// `wanted` and, transitively, what each needs.
 fn with_dependencies(view: Vec<decant.core.Installed>, start: Vec<str>) -> Vec<str> {
@@ -126,6 +126,84 @@ fn fetch_records(ids: Vec<str>) -> Map<str, decant.core.Vuln> needs { decant.cor
     out
 }
 
+/// What the check "is the fix already in the release?" has learned so far: the tags of each repository, the comparisons made, and whether GitHub has refused further ones.
+struct Inclusion { refs: Map<str, Vec<str>>, known: Map<str, bool>, stopped: bool, notes: Vec<str> }
+
+/// The tags of `repo_url`; none when they cannot be had (the check then has nothing to go on and the advisory stays open).
+fn tags_of(repo_url: str, mut inc: Inclusion) -> Vec<str> needs { decant.core.Osv } {
+    match inc.refs.lookup_str(repo_url) { .Some(t) => { return t.clone() }, .None => {} }
+    let tags: Vec<str> = if decant.core.on_known_forge(repo_url) {
+        try { decant.core.tags_of_refs(decant.core.Osv.repo_refs(repo_url)?) } catch { e => {
+            inc.notes.push("could not read the tags of ${decant.core.printable(repo_url)} (${std.text.show(e)}): advisories closed by commits there stay open")
+            []
+        } }
+    } else { [] }
+    inc.refs.insert(repo_url.clone(), tags.clone())
+    tags
+}
+
+/// The real tag of the release: the one in its URL, else the one tag that is the version (Homebrew's `Target#release_tag`).
+fn release_tag_of(t: decant.core.Target, mut inc: Inclusion) -> Option<str> needs { decant.core.Osv } {
+    if t.named { return Option.Some(t.tag.clone()) }
+    decant.core.release_tag(t.repo_url, t.tag, tags_of(t.repo_url, mut inc))
+}
+
+/// One comparison to ask GitHub for: is `sha` in `tag` of `owner/name`.
+struct InTag { repo: str, sha: str, tag: str }
+
+/// What a refusal of GitHub's API says, once.
+fn stop_note(why: str) -> str {
+    "GitHub refused the checks of whether fixes are in the release (${why}): advisories whose fix is not shown in a released version stay open. DECANT_GITHUB_TOKEN raises the limit."
+}
+
+/// Whether the commit is in the tag, by GitHub's comparison. A refusal of the API (rate limit, credential) stops every later check; any other failure says only "not known".
+fn included(q: InTag, token: str, mut inc: Inclusion) -> bool needs { decant.core.Osv } {
+    let key = "${q.repo} ${q.sha} ${q.tag}"
+    match inc.known.lookup_str(key) { .Some(b) => { return b }, .None => {} }
+    let answer: Option<str> = try { Option.Some(decant.core.Osv.github_compare(q.repo, q.sha, q.tag, token)?) } catch {
+        decant.core.NetError.Status { code } => {
+            if code == 403u16 || code == 429u16 || code == 401u16 {
+                inc.stopped = true
+                inc.notes.push(stop_note("status ${code}: rate limit or credential"))
+            }
+            Option.None
+        },
+        decant.core.NetError.BadToken => { inc.stopped = true; inc.notes.push(stop_note("DECANT_GITHUB_TOKEN is not a usable credential")); Option.None },
+        decant.core.NetError.Transport { .. } => Option.None,
+        decant.core.NetError.TooLarge => Option.None,
+        decant.core.NetError.BadUrl { .. } => Option.None,
+        decant.core.NetError.BadRedirect { .. } => Option.None,
+        decant.core.NetError.TooManyRedirects => Option.None,
+        decant.core.NetError.Io { .. } => Option.None,
+    }
+    let yes = match answer { .Some(text) => decant.core.compare_includes(text), .None => false }
+    inc.known.insert(key, yes)
+    yes
+}
+
+/// Homebrew's `fixed_in_release?`: the advisory is closed by git commits only (every range is a GIT range of this repository with commits for fixes), and for each range one of its
+/// fixes is in the release's tag.
+fn fixed_in_release(t: decant.core.Target, v: decant.core.Vuln, token: str, mut inc: Inclusion) -> bool needs { decant.core.Osv } {
+    let repo = match decant.core.github_repo(t.repo_url) { .Some(r) => r, .None => { return false } }
+    let fixes = decant.core.git_fix_commits(v, t.repo_url)
+    if fixes.len() == 0 || inc.stopped { return false }
+    let tag = match release_tag_of(t, mut inc) { .Some(x) => x, .None => { return false } }
+    if !decant.core.valid_tag(tag) || decant.core.lists_version(v, [t.version.clone(), t.tag.clone(), tag.clone()]) { return false }
+    for alternatives in fixes {
+        let any = false
+        for sha in alternatives { if !any && !inc.stopped && included(InTag { repo: repo.clone(), sha: sha.clone(), tag: tag.clone() }, token, mut inc) { any = true } }
+        if !any { return false }
+    }
+    true
+}
+
+/// `open` without the advisories whose fix is already in the release.
+fn without_released_fixes(t: decant.core.Target, open: Vec<decant.core.Vuln>, token: str, mut inc: Inclusion) -> Vec<decant.core.Vuln> needs { decant.core.Osv } {
+    let kept: Vec<decant.core.Vuln> = []
+    for v in open { if !fixed_in_release(t, v, token, mut inc) { kept.push(v.clone()) } }
+    kept
+}
+
 /// What a scan has worked out of the installed formulae before it asks OSV.dev: what to ask about, for whom, and what it cannot.
 struct ScanPlan { targets: Vec<decant.core.Target>, owners: Vec<str>, skipped: Vec<str>, stale: Vec<str> }
 
@@ -165,7 +243,8 @@ pub fn scan_vulns(prefix: str, only: Vec<decant.core.ValidName>, opts: VulnsOpts
     defer decant.db.State.close(move db)
     let names = scan_names(mut db, only, opts.with_deps)?
     let plan = plan_scan(prefix, mut db, names, facts_of)?
-    let report = VulnReport { findings: [], checked: plan.targets.len(), skipped: plan.skipped.clone(), stale: plan.stale.clone() }
+    let report = VulnReport { findings: [], checked: plan.targets.len(), skipped: plan.skipped.clone(), stale: plan.stale.clone(), notes: [] }
+    let inc = Inclusion { refs: Map.new(), known: Map.new(), stopped: false, notes: [] }
     if plan.targets.len() == 0 { return report }
     let per = query_ids(plan.targets)?
     let all: Vec<str> = []
@@ -173,9 +252,11 @@ pub fn scan_vulns(prefix: str, only: Vec<decant.core.ValidName>, opts: VulnsOpts
     let records = fetch_records(all)?
     for i in 0..plan.targets.len() {
         let t = plan.targets[i].clone()
-        let open = open_for(t, per[i], records, opts.min)
+        let found = open_for(t, per[i], records, opts.min)
+        let open = if opts.check_fixes { without_released_fixes(t, found, opts.token, mut inc) } else { found }
         if open.len() > 0 { report.findings.push(VulnFinding { name: plan.owners[i].clone(), version: t.version.clone(), tag: t.tag.clone(), repo_url: t.repo_url.clone(), open }) }
     }
+    report.notes = inc.notes.clone()
     report
 }
 
