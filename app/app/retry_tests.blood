@@ -1,0 +1,105 @@
+namespace decant.app
+
+// Retries (docs/adr/0053) against a registry that fails the first calls in the ways it is told to.
+
+pub shareable service FlakyProbe {
+    /// How many calls reached the layer, failed or not.
+    fn calls() -> u64;
+}
+
+@derive(Copy)
+priv struct FlakyState { calls: u64 }
+
+fn flaky_turn(state: std.sync.Shared<std.sync.Mutex<FlakyState>>, pass: u64, errors: Vec<decant.core.NetError>) -> Option<decant.core.NetError> {
+    let at = std.sync.Shared.with_mutex<FlakyState, u64>(state, |mut st: FlakyState| -> u64 { st.calls = st.calls + 1; st.calls - 1 })
+    if at >= pass && at - pass < errors.len() { Option.Some(errors[at - pass].clone()) } else { Option.None }
+}
+
+/// Lets the first `pass` calls through, fails the next `errors.len()` with those errors, one each, then lets calls through to the registry below.
+pub layer Flaky(move pass: u64, move errors: Vec<decant.core.NetError>): decant.core.Registry, FlakyProbe needs { decant.core.Registry } {
+    let state: std.sync.Shared<std.sync.Mutex<FlakyState>> = std.sync.Shared.new_mutex<FlakyState>(FlakyState { calls: 0 })
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
+        match flaky_turn(state, pass, errors) { .Some(e) => { fail e }, .None => {} }
+        decant.core.Registry.formula_json(name)?
+    }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } {
+        match flaky_turn(state, pass, errors) { .Some(e) => { fail e }, .None => {} }
+        decant.core.Registry.index(known_etag)?
+    }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
+        match flaky_turn(state, pass, errors) { .Some(e) => { fail e }, .None => {} }
+        decant.core.Registry.download(f, file, dest)?
+    }
+    fn attestation(digest: str, token: str) -> str fails { decant.core.NetError } {
+        match flaky_turn(state, pass, errors) { .Some(e) => { fail e }, .None => {} }
+        decant.core.Registry.attestation(digest, token)?
+    }
+    fn calls() -> u64 { std.sync.Shared.with_mutex<FlakyState, u64>(state, |mut st: FlakyState| -> u64 { st.calls }) }
+}
+
+fn busy() -> decant.core.NetError { decant.core.NetError.Status { code: 503u16 } }
+fn reset() -> decant.core.NetError { decant.core.NetError.Transport { what: "connection reset" } }
+
+test "retry: what passes is asked again, with a wait that doubles, and then succeeds" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        provide { Flaky(0, [reset(), busy(), decant.core.NetError.Status { code: 429u16 }]) } {
+            provide { RegistryRetrying(3) } {
+                let t0 = std.sys.Clock.now()
+                let got = decant.core.Registry.formula_json(roots(["lib"])?[0].clone())?
+                assert got.contains("\"lib\"") || got.len() > 0
+                assert FlakyProbe.calls() == 4
+                assert std.sys.Clock.now() - t0 >= 7_000_000_000
+            }
+        }
+    }
+}
+
+test "retry: after the last retry the last error is the answer, and a failure that will not pass is not asked again" {
+    let w = shop()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        provide { Flaky(0, [busy(), busy(), busy(), busy(), busy()]) } {
+            provide { RegistryRetrying(2) } {
+                let lib = roots(["lib"])?[0].clone()
+                let r: Result<str, decant.core.NetError> = try { .Ok(decant.core.Registry.formula_json(lib)?) } catch { e => .Err(e) }
+                assert r == .Err(busy()) && FlakyProbe.calls() == 3
+            }
+        }
+        provide { Flaky(0, [decant.core.NetError.Status { code: 404u16 }, busy()]) } {
+            provide { RegistryRetrying(3) } {
+                let lib = roots(["lib"])?[0].clone()
+                let r: Result<str, decant.core.NetError> = try { .Ok(decant.core.Registry.formula_json(lib)?) } catch { e => .Err(e) }
+                assert r == .Err(decant.core.NetError.Status { code: 404u16 }) && FlakyProbe.calls() == 1
+            }
+        }
+        provide { Flaky(0, [busy()]) } {
+            provide { RegistryRetrying(0) } {
+                let lib = roots(["lib"])?[0].clone()
+                let r: Result<str, decant.core.NetError> = try { .Ok(decant.core.Registry.formula_json(lib)?) } catch { e => .Err(e) }
+                assert r == .Err(busy()) && FlakyProbe.calls() == 1
+            }
+        }
+    }
+}
+
+test "retry: a bottle download is asked again and nothing is left behind by the failed tries" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        // the formula is asked for once and answered; the download then fails twice
+        provide { Flaky(1, [reset(), busy()]) } {
+            provide { RegistryRetrying(3) } {
+                fake_loader()?
+                let rep = install_formulae_with(PREFIX, host()?, roots(["lib"])?, InstallOpts.plain())?
+                assert rep.installed == ["lib 1.0"] && kegs_line()? == "lib 1.0 linked direct"
+                assert FlakyProbe.calls() == 4
+            }
+        }
+    }
+}
+
+test "retry: the classification, and the wait" {
+    assert is_transient(decant.core.NetError.Status { code: 500u16 }) && is_transient(decant.core.NetError.Status { code: 504u16 }) && is_transient(decant.core.NetError.Status { code: 599u16 }) && !is_transient(decant.core.NetError.Status { code: 499u16 }) && !is_transient(decant.core.NetError.Status { code: 600u16 })
+    assert is_transient(reset()) && is_transient(busy()) && is_transient(decant.core.NetError.Status { code: 429u16 }) && is_transient(decant.core.NetError.Status { code: 408u16 })
+    assert !is_transient(decant.core.NetError.Status { code: 404u16 }) && !is_transient(decant.core.NetError.Status { code: 403u16 }) && !is_transient(decant.core.NetError.BadToken) && !is_transient(decant.core.NetError.TooLarge) && !is_transient(decant.core.NetError.Unattested { why: "x" })
+    assert backoff_seconds(0) == 1 && backoff_seconds(1) == 2 && backoff_seconds(2) == 4 && backoff_seconds(4) == 16 && backoff_seconds(5) == 30 && backoff_seconds(9) == 30
+}
