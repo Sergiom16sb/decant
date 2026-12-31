@@ -28,6 +28,12 @@ pub enum Cmd {
     Cleanup { dry_run: bool, prune_days: i64, names: Vec<str>, autoremove: bool },
     /// `shellenv [SHELL]`: the shell is named here, or read from `$SHELL` by the caller.
     Shellenv { shell: Option<str> },
+    /// `prefix [--installed] [NAME...]`.
+    Prefix { names: Vec<str>, installed: bool },
+    /// `cellar [NAME...]`.
+    Cellar { names: Vec<str> },
+    Cache,
+    Config,
     Info { names: Vec<str> },
     /// `leaves [--installed-on-request] [--installed-as-dependency]`.
     Leaves { filter: decant.app.LeafFilter },
@@ -287,6 +293,14 @@ fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         },
         "outdated" => parse_outdated(tail),
         "deps" => parse_deps(tail),
+        "prefix" => {
+            let names = split_flags(tail, flags_of("prefix"), mut found)?
+            if has(found, "--installed") && names.len() == 0 { return .Err(UsageError.NeedsFlag { flag: "--installed", needs: "a formula name" }) }
+            .Ok(Cmd.Prefix { names, installed: has(found, "--installed") })
+        },
+        "cellar" => { let names = split_flags(tail, flags_of("cellar"), mut found)?; .Ok(Cmd.Cellar { names }) },
+        "cache" => { let names = split_flags(tail, flags_of("cache"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cache" }) }; .Ok(Cmd.Cache) },
+        "config" => { let names = split_flags(tail, flags_of("config"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "config" }) }; .Ok(Cmd.Config) },
         "shellenv" => {
             let names = split_flags(tail, flags_of("shellenv"), mut found)?
             if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "shellenv" }) }

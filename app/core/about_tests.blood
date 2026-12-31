@@ -1,0 +1,15 @@
+namespace decant.core
+
+fn facts() -> ConfigFacts {
+    ConfigFacts { prefix: "/dt", cellar: "/dt/Cellar", cache: "/dt/cache", schema: 5, cpu: "x86_64", system: "Linux", built_for: "/home/linuxbrew/.linuxbrew", macos: 0, tags: ["x86_64_linux", "all"], relocator: "text and binary", sandbox: "Landlock ABI 6", vars: ["DECANT_GITHUB_TOKEN", "DECANT_NO_AUTOREMOVE"] }
+}
+
+test "about: config names the paths, the machine, the sandbox and the variables that are set, never their values" {
+    assert config_lines(facts()) == ["DECANT_VERSION: ${DECANT_VERSION}", "DECANT_PREFIX: /dt", "DECANT_CELLAR: /dt/Cellar", "DECANT_CACHE: /dt/cache", "State schema: 5", "CPU: x86_64", "OS: Linux", "Bottle tags: x86_64_linux, all", "Bottles built for: /home/linuxbrew/.linuxbrew", "Relocation: text and binary", "Sandbox: Landlock ABI 6", "DECANT_GITHUB_TOKEN: set", "DECANT_NO_AUTOREMOVE: set"]
+}
+
+test "about: on a Mac the line says which macOS, and a missing sandbox says why" {
+    let mac = ConfigFacts { macos: 15, system: "macOS", sandbox: "decant has no sandbox on this operating system yet", vars: [], ..facts() }
+    let l = config_lines(mac)
+    assert l[6] == "OS: macOS 15" && l[10] == "Sandbox: decant has no sandbox on this operating system yet" && l.len() == 11
+}

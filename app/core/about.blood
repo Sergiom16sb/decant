@@ -1,0 +1,42 @@
+namespace decant.core
+
+// What decant says about itself and the machine: `decant config` (docs/adr/0046). The facts are gathered by the command line and handed in, so the text is a pure function of them.
+
+/// The version `decant version` and `decant config` print.
+pub const DECANT_VERSION: str = "0.0.1"
+
+/// What `config` prints. `sandbox` is the sentence about Landlock (`Landlock ABI 6`, or why there is none); `vars` are the names of the `DECANT_*` variables that are set, never their values.
+@derive(Eq, Show)
+pub struct ConfigFacts {
+    prefix: str,
+    cellar: str,
+    cache: str,
+    schema: i64,
+    cpu: str,
+    system: str,
+    /// The prefix Homebrew built the bottles for (`/home/linuxbrew/.linuxbrew`, `/opt/homebrew`): what relocation replaces.
+    built_for: str,
+    macos: u64,
+    tags: Vec<str>,
+    relocator: str,
+    sandbox: str,
+    vars: Vec<str>,
+}
+
+/// The lines of `decant config`, `NAME: value` as `brew config` writes them.
+pub fn config_lines(f: ConfigFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("DECANT_VERSION: ${DECANT_VERSION}")
+    out.push("DECANT_PREFIX: ${f.prefix}")
+    out.push("DECANT_CELLAR: ${f.cellar}")
+    out.push("DECANT_CACHE: ${f.cache}")
+    out.push("State schema: ${f.schema}")
+    out.push("CPU: ${f.cpu}")
+    out.push(if f.macos > 0 { "OS: ${f.system} ${f.macos}" } else { "OS: ${f.system}" })
+    out.push("Bottle tags: ${std.text.join(f.tags, ", ")}")
+    out.push("Bottles built for: ${f.built_for}")
+    out.push("Relocation: ${f.relocator}")
+    out.push("Sandbox: ${f.sandbox}")
+    for v in f.vars { out.push("${v}: set") }
+    out
+}
