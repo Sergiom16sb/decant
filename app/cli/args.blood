@@ -5,7 +5,7 @@ namespace decant.cli
 
 @derive(Eq, Show)
 pub enum Cmd {
-    Install { names: Vec<str>, dry_run: bool, post: bool, force: bool },
+    Install { names: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts },
     Uninstall { names: Vec<str>, force: bool, autoremove: bool },
     Autoremove { dry_run: bool },
     Upgrade { names: Vec<str>, post: bool },
@@ -115,9 +115,9 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
     let found: Vec<str> = []
     match word {
         "install" => {
-            let names = split_flags(tail, ["--dry-run", "--no-post-install", "--force", "-f"], mut found)?
+            let names = split_flags(tail, ["--dry-run", "--no-post-install", "--force", "-f", "--only-dependencies"], mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "install" }) }
-            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run"), post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f") })
+            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run"), opts: decant.app.InstallOpts { post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f"), only_deps: has(found, "--only-dependencies") } })
         },
         "uninstall" => {
             let names = split_flags(tail, ["--force", "--no-autoremove"], mut found)?

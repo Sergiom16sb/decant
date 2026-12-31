@@ -76,22 +76,24 @@ priv fn installed_names(prefix: str, names: Vec<decant.core.ValidName>) -> Resul
     .Ok(out)
 }
 
-priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, post: bool, force: bool, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = formula_names(prefix, typed)
     if dry_run {
-        let steps = try { decant.app.plan_install_with(prefix, host, names, force)? } catch { e => { return code_of(e) } }
+        let steps = try { decant.app.plan_install_with(prefix, host, names, opts)? } catch { e => { return code_of(e) } }
         for s in steps { out("would install ${s.formula.name.token()} ${s.formula.version.raw()}") }
         return 0
     }
-    let rep = try { decant.app.install_formulae_with(prefix, host, names, decant.app.InstallOpts { post, force })? } catch { e => { return code_of(e) } }
+    let rep = try { decant.app.install_formulae_with(prefix, host, names, opts)? } catch { e => { return code_of(e) } }
     for a in rep.already { out("${decant.core.printable(a)} is already installed") }
     for i in rep.installed { out("installed ${i}") }
     let post_status = report_post(rep.post)
     report_caveats(rep.caveats)
     for n in rep.keg_only { err("${n} is keg-only: it is not linked into bin or lib, only into opt/${n}") }
     if rep.installed.len() > 0 { err(timing_line(rep.phases)) }
-    auto_clean(prefix, host, rep.installed, auto)
+    // what `--only-dependencies` installed is nobody's dependency yet: the autoremove of a full cleanup would take it at once (ADR-0034)
+    let after = if opts.only_deps { decant.app.AutoClean { enabled: auto.enabled, periodic_days: auto.periodic_days, autoremove: false, skip: auto.skip.clone() } } else { auto }
+    auto_clean(prefix, host, rep.installed, after)
     post_status
 }
 
@@ -466,7 +468,7 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
 
 priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     match cmd {
-        .Install { names, dry_run, post, force } => do_install(root, host, names, dry_run, post, force, auto),
+        .Install { names, dry_run, opts } => do_install(root, host, names, dry_run, opts, auto),
         .Uninstall { names, force, autoremove } => do_uninstall(root, host, names, force, autoremove),
         .Autoremove { dry_run } => do_autoremove(root, host, dry_run),
         .Upgrade { names, post } => do_upgrade(root, host, names, post, auto),

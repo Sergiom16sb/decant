@@ -187,14 +187,24 @@ fn etc_var(prefix: str, f: decant.core.Formula) needs { std.sys.Fs } fails { Use
 }
 
 /// The plan only: what `install` would do, with no lock and no write; `force` is `install --force`: what the formulae say against installing them is not a refusal (`gate_steps`).
-pub fn plan_install_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, force: bool) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
+pub fn plan_install_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let db = open_state_at(prefix)?
     defer decant.db.State.close(move db)
     let installed = names_installed(mut db)?
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
-    let _ = gate_steps(steps, names, decant.core.Reason.Direct, installed, names_present(mut db)?, force)?
+    let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
+    let _ = gate_steps(steps, if opts.only_deps { [] } else { names }, decant.core.Reason.Direct, installed, names_present(mut db)?, opts.force)?
     steps
+}
+
+/// `install --only-dependencies` (Homebrew's, ADR-0034): of the plan, the formulae that another formula of the plan depends on. What was named and nothing needs stays out.
+fn dependency_steps(steps: Vec<decant.core.Step>) -> Vec<decant.core.Step> {
+    let needed: Set<str> = Set.new()
+    for s in steps { for d in s.deps { needed.insert(d.token()) } }
+    let out: Vec<decant.core.Step> = []
+    for s in steps { if needed.contains(s.formula.name.token()) { out.push(s.clone()) } }
+    out
 }
 
 /// Ask each formula of the plan whether it may be installed now (before any download), and return the warnings of the deprecated ones. With `force`
@@ -274,9 +284,9 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
     body(mut db)?
 }
 
-/// What an install is asked to do beyond the names: run the post-install steps, and `force` is `install --force` (`gate_steps`).
-@derive(Copy)
-pub struct InstallOpts { post: bool, force: bool }
+/// What an install is asked to do beyond the names: run the post-install steps, `force` is `install --force` (`gate_steps`), and `only_deps` is `install --only-dependencies`.
+@derive(Copy, Eq, Show)
+pub struct InstallOpts { post: bool, force: bool, only_deps: bool }
 
 /// `install_formulae` with `InstallOpts`.
 pub fn install_formulae_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
@@ -291,13 +301,16 @@ fn stop_if_asked(done: Vec<str>, left: u64) needs { decant.core.Interrupt } fail
 fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts, asked_as: decant.core.Reason) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     sweep_tmp(prefix, false)?
     let installed = names_installed(mut db)?
-    if asked_as == decant.core.Reason.Direct { mark_asked(mut db, names)? }
+    if asked_as == decant.core.Reason.Direct && !opts.only_deps { mark_asked(mut db, names)? }
     let t0 = std.sys.Clock.now()
     let cat = load_catalog(names, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
     let steps = decant.core.make_plan(names, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
-    let warnings = gate_steps(steps, names, asked_as, installed, names_present(mut db)?, opts.force)?
+    // with `--only-dependencies` nothing is asked for: the dependencies of the names come in as dependencies, and the names are not installed
+    let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
+    let asked: Vec<decant.core.ValidName> = if opts.only_deps { [] } else { names.clone() }
+    let warnings = gate_steps(steps, asked, asked_as, installed, names_present(mut db)?, opts.force)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
-    let report = InstallReport { installed: [], already: already_of(names, installed), post: PostLines.empty(), keg_only: [], caveats: [], phases: Phases.zero() }
+    let report = InstallReport { installed: [], already: already_of(asked, installed), post: PostLines.empty(), keg_only: [], caveats: [], phases: Phases.zero() }
     for w in warnings { report.post.notes.push(w.clone()) }
     report.phases.plan = std.sys.Clock.now() - t0
     // Every bottle first, several at a time; then the kegs, one at a time and in plan order (dependencies
@@ -325,7 +338,7 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
         stop_if_asked(report.installed, total - at)?
         let got = ready[at].clone()
         at = at + 1
-        keg_step(mut db, prefix, host, names, asked_as, s, got, opts.post, mut report)?
+        keg_step(mut db, prefix, host, asked, asked_as, s, got, opts.post, mut report)?
     }
     report
 }
@@ -747,7 +760,7 @@ fn audit_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, fix: b
     let gaps = decant.core.dep_gaps(recorded, cat, host)
     if !fix { return gaps }
     for g in gaps {
-        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false }, decant.core.Reason.Dependency)? }
+        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false, only_deps: false }, decant.core.Reason.Dependency)? }
         for k in linked {
             if k.name != g.name { continue }
             decant.db.add_deps(mut db, k.id, g.absent) catch { e => { fail UseError.Db { why: e } } }
