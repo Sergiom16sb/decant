@@ -1,6 +1,6 @@
 namespace decant.cli
 
-// decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
+// decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
 //        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--json] [--list-skipped] [NAME...] | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | reinstall [--no-post-install] NAME... | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...] | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | reinstall [--no-post-install] NAME... | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...] | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -30,6 +30,7 @@ priv fn usage_text(e: UsageError) -> str {
         .MissingName { cmd } => "${cmd} needs at least one formula name",
         .TooManyNames { cmd } => "${cmd} takes no more names than it needs",
         .Conflict { a, b } => "${a} and ${b} cannot be given together",
+        .NoBottles { cmd } => "--verify-attestations checks the build provenance of the bottles that install, upgrade and reinstall download; ${cmd} downloads none",
         .IndexNotRead { cmd } => "--verify-index checks the signed formula index that install, upgrade, postinstall and doctor --deps read; ${cmd} reads none",
     }
 }
@@ -282,7 +283,7 @@ priv fn do_deps(prefix: str, host: decant.core.Host, raw: Vec<str>, opts: decant
 
 /// What a command needs that comes from the machine: the prefix and the host. Looked up on the main thread
 /// (`std.sys.Env` cannot be reached from a worker task).
-priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: decant.core.PostConfig, force_libc: bool, force_compiler: bool, verify_index: bool, auto: decant.app.AutoClean, github_token: str, github_api: bool }
+priv struct Resolved { cmd: Cmd, root: str, host: decant.core.Host, post: decant.core.PostConfig, force_libc: bool, force_compiler: bool, verify_index: bool, auto: decant.app.AutoClean, github_token: str, github_api: bool, attest: bool }
 
 /// The names of the user's environment that steps may pass on to a program (docs/SECURITY.md S10); nothing else is read.
 priv fn inherited() -> Vec<str> { ["LANG", "HOMEBREW_LANG", "TERM", "TZ", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION"] }
@@ -352,7 +353,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
         .Cleanup { dry_run, prune_days, names, autoremove } => Cmd.Cleanup { dry_run, prune_days, names, autoremove: autoremove && std.sys.Env.var("DECANT_NO_AUTOREMOVE").is_none() },
         c => c,
     }
-    .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index, auto: auto_clean_settings(), github_token: match std.sys.Env.var("DECANT_GITHUB_TOKEN") { .Some(t) => t, .None => "" }, github_api: std.sys.Env.var("DECANT_NO_GITHUB_API").is_none() })
+    .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index, auto: auto_clean_settings(), github_token: match std.sys.Env.var("DECANT_GITHUB_TOKEN") { .Some(t) => t, .None => "" }, github_api: std.sys.Env.var("DECANT_NO_GITHUB_API").is_none(), attest: p.attest || std.sys.Env.var("DECANT_VERIFY_ATTESTATIONS").is_some() })
 }
 
 /// `5` or `6.0.33`, or `unknown`.
@@ -394,6 +395,12 @@ priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sy
 priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Osv, decant.core.Interrupt, std.tasks.Tasks } {
     let host = libc_host(r).with_post(r.post)
     if needs_index(r.cmd) { return serve_browse(r) }
+    // closest to the network: a bottle is downloaded only when its attestation checks out (ADR-0036)
+    if r.attest && downloads_bottles(r.cmd) { return provide { decant.app.RegistryAttested(r.github_token.clone()) } { serve_registry(r, host) } }
+    serve_registry(r, host)
+}
+
+priv fn serve_registry(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     if r.verify_index && reads_index(r.cmd) { return serve_signed(r, host) }
     provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { dispatch(r.cmd, r.root, host, r.auto) }
 }

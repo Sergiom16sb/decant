@@ -1,0 +1,214 @@
+namespace decant.sig
+
+// The part of X.509 that the check of a Sigstore bundle needs (docs/adr/0036): a certificate cut into the pieces that are compared and verified, the signature of one certificate by
+// another, and the extensions of a Fulcio certificate. Nothing is read from disk or the network; all of it runs over bytes, with `tls.DerReader` and `tls.ecdsa_verify`, which are
+// unaudited in Blood 0.0.28 (docs/SECURITY.md S20). A certificate that is not what this reads is refused, not partly used.
+
+const TAG_SEQUENCE: u8 = 48u8
+const TAG_OCTET: u8 = 4u8
+const TAG_OID: u8 = 6u8
+const TAG_BOOL: u8 = 1u8
+const TAG_INT: u8 = 2u8
+const TAG_BITS: u8 = 3u8
+const TAG_CONTEXT0: u8 = 160u8
+const TAG_CONTEXT3: u8 = 163u8
+
+/// Object identifiers as their content bytes: id-ecPublicKey, prime256v1, secp384r1, ecdsa-with-SHA256, ecdsa-with-SHA384.
+const OID_P256: [u8; 8] = [42u8, 134u8, 72u8, 206u8, 61u8, 3u8, 1u8, 7u8]
+const OID_P384: [u8; 5] = [43u8, 129u8, 4u8, 0u8, 34u8]
+const OID_ECDSA_SHA256: [u8; 8] = [42u8, 134u8, 72u8, 206u8, 61u8, 4u8, 3u8, 2u8]
+const OID_ECDSA_SHA384: [u8; 8] = [42u8, 134u8, 72u8, 206u8, 61u8, 4u8, 3u8, 3u8]
+
+/// One extension: its OID (the content bytes), whether it is critical, its value (the content of the OCTET STRING), and its whole encoding.
+@derive(Eq, Show)
+pub struct Ext { oid: Vec<u8>, critical: bool, value: Vec<u8>, whole: Vec<u8> }
+
+/// A public key: its curve and the uncompressed point.
+@derive(Show)
+pub struct EcKey { curve: tls.Curve, point: Vec<u8> }
+
+/// A certificate cut up. `tbs` is the whole TBSCertificate (the bytes that are signed); `before_exts` is its body up to the extensions and `exts` the extensions in order, so that the
+/// TBS without one of them can be made again (`tbs_without`). `spki` is the whole SubjectPublicKeyInfo.
+@derive(Show)
+pub struct Cert {
+    der: Vec<u8>, tbs: Vec<u8>, before_exts: Vec<u8>, version: u64, sig_alg: Vec<u8>, signature: Vec<u8>,
+    issuer: Vec<u8>, subject: Vec<u8>, not_before: i64, not_after: i64, spki: Vec<u8>, key: EcKey, exts: Vec<Ext>
+}
+
+fn piece(src: [u8], span: std.bytes.Span) -> Vec<u8> {
+    let from = span.off.to_u64()
+    src[from..from + span.len.to_u64()].to_vec()
+}
+
+fn same(a: Vec<u8>, b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// `tls.DerReader` on the pieces: the item that comes next, entered.
+fn inside(src: [u8], mut r: tls.DerReader, tag: u8) -> tls.DerReader fails { tls.BadDer } {
+    let item = r.expect(src, tag)?
+    r.enter(item)?
+}
+
+fn parse_extension(src: [u8], item: tls.DerItem) -> Ext fails { tls.BadDer } {
+    let inner = tls.DerReader.new(src).enter(item)?
+    let id = inner.expect(src, TAG_OID)?
+    let critical = false
+    match inner.peek(src) { .Some(t) => { if t == TAG_BOOL { critical = tls.der_bool(src, inner.next(src)?)? } }, .None => {} }
+    let value = inner.expect(src, TAG_OCTET)?
+    inner.finish()?
+    Ext { oid: piece(src, tls.der_oid(src, id)?), critical, value: piece(src, value.body), whole: piece(src, item.whole) }
+}
+
+fn parse_extensions(src: [u8], container: tls.DerItem) -> Vec<Ext> fails { tls.BadDer } {
+    let r = tls.DerReader.new(src).enter(container)?
+    let list = r.expect(src, TAG_SEQUENCE)?
+    r.finish()?
+    let each = tls.DerReader.new(src).enter(list)?
+    let out: Vec<Ext> = []
+    loop {
+        if each.done() { break }
+        out.push(parse_extension(src, each.expect(src, TAG_SEQUENCE)?)?)
+    }
+    out
+}
+
+/// The curve and point of a SubjectPublicKeyInfo of an EC key on P-256 or P-384.
+fn parse_spki(src: [u8], item: tls.DerItem) -> EcKey fails { tls.BadDer } {
+    let r = tls.DerReader.new(src).enter(item)?
+    let alg = inside(src, mut r, TAG_SEQUENCE)?
+    let _id = alg.expect(src, TAG_OID)?
+    let params = alg.expect(src, TAG_OID)?
+    let bits = tls.der_bits(src, r.expect(src, TAG_BITS)?)?
+    let name = tls.der_oid(src, params)?
+    let curve = if same(piece(src, name), OID_P256) { tls.Curve.P256 } else if same(piece(src, name), OID_P384) { tls.Curve.P384 } else { fail tls.BadDer { at: 0u64 } }
+    if bits.unused != 0u8 { fail tls.BadDer { at: 0u64 } }
+    EcKey { curve, point: piece(src, bits.bytes) }
+}
+
+/// Cut a DER certificate. `BadDer` for anything that is not a v1 or v3 certificate with an EC key.
+pub fn parse_cert(der: Vec<u8>) -> Result<Cert, str> {
+    try { .Ok(read_cert(der)?) } catch { tls.BadDer { .. } => .Err("not a certificate this verifier reads") }
+}
+
+fn read_cert(der: Vec<u8>) -> Cert fails { tls.BadDer } {
+    let src = der.view_of()
+    let top = tls.DerReader.new(src)
+    let whole = top.expect(src, TAG_SEQUENCE)?
+    top.finish()?
+    let cert = tls.DerReader.new(src).enter(whole)?
+    let tbs_item = cert.expect(src, TAG_SEQUENCE)?
+    let alg_item = cert.expect(src, TAG_SEQUENCE)?
+    let sig_item = cert.expect(src, TAG_BITS)?
+    cert.finish()?
+    let alg = tls.DerReader.new(src).enter(alg_item)?
+    let sig_alg = piece(src, tls.der_oid(src, alg.expect(src, TAG_OID)?)?)
+    let sig = tls.der_bits(src, sig_item)?
+    let tbs = tls.DerReader.new(src).enter(tbs_item)?
+    let version = match tbs.peek(src) {
+        .Some(t) => if t == TAG_CONTEXT0 {
+            let v = inside(src, mut tbs, TAG_CONTEXT0)?
+            tls.der_u64(src, v.expect(src, TAG_INT)?)?
+        } else { 0u64 },
+        .None => { fail tls.BadDer { at: 0u64 } },
+    }
+    let _serial = tbs.expect(src, TAG_INT)?
+    let _inner_alg = tbs.expect(src, TAG_SEQUENCE)?
+    let issuer = tbs.expect(src, TAG_SEQUENCE)?
+    let validity = inside(src, mut tbs, TAG_SEQUENCE)?
+    let not_before = tls.der_time(src, validity.next(src)?)?
+    let not_after = tls.der_time(src, validity.next(src)?)?
+    let subject = tbs.expect(src, TAG_SEQUENCE)?
+    let spki = tbs.expect(src, TAG_SEQUENCE)?
+    let ext_from = tbs_item.body.off.to_u64() + tbs_item.body.len.to_u64()
+    let exts: Vec<Ext> = []
+    loop {
+        if tbs.done() { break }
+        let item = tbs.next(src)?
+        if item.tag == TAG_CONTEXT3 { for e in parse_extensions(src, item)? { exts.push(e.clone()) }; ext_from = item.whole.off.to_u64() }
+    }
+    let body_from = tbs_item.body.off.to_u64()
+    Cert {
+        der: der.clone(), tbs: piece(src, tbs_item.whole), before_exts: src[body_from..ext_from].to_vec(), version, sig_alg, signature: piece(src, sig.bytes),
+        issuer: piece(src, issuer.whole), subject: piece(src, subject.whole), not_before, not_after, spki: piece(src, spki.whole), key: parse_spki(src, spki)?, exts,
+    }
+}
+
+/// DER length octets of `n`.
+pub fn der_length(n: u64) -> Vec<u8> {
+    if n < 128 { return [n.to_u8()] }
+    let bytes: Vec<u8> = []
+    let rest = n
+    while rest > 0 { bytes.push((rest % 256).to_u8()); rest = rest / 256 }
+    let out: Vec<u8> = [128u8 + bytes.len().to_u8()]
+    let at = bytes.len()
+    while at > 0 { at = at - 1; out.push(bytes[at]) }
+    out
+}
+
+fn wrapped(tag: u8, body: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [tag]
+    for b in der_length(body.len()) { out.push(b) }
+    for b in body { out.push(b) }
+    out
+}
+
+/// The TBSCertificate with the extension `drop` taken out and the lengths made again: what a CT log signed for a precertificate (RFC 6962 section 3.2).
+pub fn tbs_without(c: Cert, drop: [u8]) -> Vec<u8> {
+    let kept: Vec<u8> = []
+    for e in c.exts { if !same(e.oid, drop) { for b in e.whole { kept.push(b) } } }
+    let body: Vec<u8> = c.before_exts.clone()
+    for b in wrapped(TAG_CONTEXT3, wrapped(TAG_SEQUENCE, kept)) { body.push(b) }
+    wrapped(TAG_SEQUENCE, body)
+}
+
+/// The extension with this OID, if the certificate has exactly one.
+pub fn extension(c: Cert, id: [u8]) -> Option<Ext> {
+    let found: Option<Ext> = Option.None
+    let count = 0u64
+    for e in c.exts { if same(e.oid, id) { count = count + 1; found = Option.Some(e.clone()) } }
+    if count == 1 { found } else { Option.None }
+}
+
+/// Whether the certificate has the extension more than once (then it is read as having none that can be trusted).
+pub fn extension_count(c: Cert, id: [u8]) -> u64 {
+    let count = 0u64
+    for e in c.exts { if same(e.oid, id) { count = count + 1 } }
+    count
+}
+
+/// SHA-256 or SHA-384 of `data` by what the signature algorithm says; `None` for any other algorithm.
+fn digest_for(alg: Vec<u8>, data: [u8]) -> Option<Vec<u8>> {
+    if same(alg, OID_ECDSA_SHA256) { return Option.Some(std.crypto.sha256(data).to_vec()) }
+    if same(alg, OID_ECDSA_SHA384) {
+        let h = std.crypto.Sha384.new()
+        h.update(data)
+        return Option.Some(h.finish().to_vec())
+    }
+    Option.None
+}
+
+/// Whether `issuer_key` made the signature of `c`.
+pub fn signed_by(c: Cert, issuer_key: EcKey) -> bool {
+    let digest = match digest_for(c.sig_alg, c.tbs.view_of()) { .Some(d) => d, .None => { return false } }
+    try { tls.ecdsa_verify(issuer_key.curve, issuer_key.point.view_of(), digest.view_of(), c.signature.view_of())?; true } catch { tls.BadSignature { .. } => false }
+}
+
+/// An ECDSA signature (DER) by `key` over `data` hashed with SHA-256: the DSSE signature and the log's promises.
+pub fn verify_sha256(key: EcKey, data: [u8], signature: [u8]) -> bool {
+    let digest = std.crypto.sha256(data).to_vec()
+    try { tls.ecdsa_verify(key.curve, key.point.view_of(), digest.view_of(), signature)?; true } catch { tls.BadSignature { .. } => false }
+}
+
+/// A key out of a SubjectPublicKeyInfo.
+pub fn key_of_spki_der(der: Vec<u8>) -> Result<EcKey, str> {
+    try {
+        let src = der.view_of()
+        let r = tls.DerReader.new(src)
+        let item = r.expect(src, TAG_SEQUENCE)?
+        r.finish()?
+        .Ok(parse_spki(src, item)?)
+    } catch { tls.BadDer { .. } => .Err("not a public key this verifier reads") }
+}

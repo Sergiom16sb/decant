@@ -1,0 +1,42 @@
+namespace decant.app
+
+// A registry that does not hand out a bottle whose build provenance does not check out (docs/adr/0036). It sits above the live registry: before it asks for the bytes, it asks GitHub
+// for the attestations of the bottle's digest, and the bottle is downloaded only when one of them verifies under Homebrew's policy for homebrew-core (`decant.sig.verify_reply`).
+
+/// What a refusal of GitHub's API says when it is the rate limit or a missing credential rather than a missing attestation.
+const RATE_LIMIT_HINT: str = "GitHub's API refused the request (the limit for requests without a credential is 60 an hour); set DECANT_GITHUB_TOKEN"
+
+fn unattested(why: str) -> decant.core.NetError { decant.core.NetError.Unattested { why: why.clone() } }
+
+/// The attestations of `digest`, asked of the registry below, as a reply to verify; every way the question can fail is a refusal that says why.
+fn attestations_of(digest: str, token: str) -> str needs { decant.core.Registry } fails { decant.core.NetError } {
+    try { decant.core.Registry.attestation(digest, token)? } catch {
+        decant.core.NetError.Status { code } => {
+            if code == 404u16 { fail unattested("no attestation was found for this bottle") }
+            if code == 401u16 { fail unattested("GitHub's API did not accept the credential in DECANT_GITHUB_TOKEN") }
+            if code == 403u16 || code == 429u16 { fail unattested(RATE_LIMIT_HINT) }
+            fail decant.core.NetError.Status { code }
+        },
+        decant.core.NetError.BadToken => { fail unattested("DECANT_GITHUB_TOKEN is not a usable credential") },
+        e => { fail e },
+    }
+}
+
+/// `token` is the credential for api.github.com (`DECANT_GITHUB_TOKEN`), or empty.
+pub layer RegistryAttested(move token: str): decant.core.Registry needs { decant.core.Registry } {
+    fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } {
+        decant.core.Registry.formula_json(name)?
+    }
+    fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } {
+        decant.core.Registry.index(known_etag)?
+    }
+    fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
+        let digest = file.sha256.hex()
+        let reply = attestations_of(digest, token)?
+        match decant.sig.verify_reply(reply, digest, decant.sig.core_policy()) { .Ok(_) => {}, .Err(why) => { fail unattested(why) } }
+        decant.core.Registry.download(f, file, dest)?
+    }
+    fn attestation(digest: str, token: str) -> str fails { decant.core.NetError } {
+        decant.core.Registry.attestation(digest, token)?
+    }
+}

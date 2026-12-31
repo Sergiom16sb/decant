@@ -54,6 +54,7 @@ pub layer IndexServer(move body: Vec<u8>, move etag: str): decant.core.Registry,
         decant.core.IndexReply.Body { etag: etag.clone(), bytes: body.clone() }
     }
     fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } { fail decant.core.NetError.Status { code: 404u16 } }
+    fn attestation(digest: str, token: str) -> str fails { decant.core.NetError } { fail decant.core.NetError.Status { code: 404u16 } }
     fn asked() -> Vec<str> {
         std.sync.Shared.with_mutex<IdxState, Vec<str>>(state, |mut st: IdxState| -> Vec<str> { st.log.clone() })
     }
@@ -64,6 +65,7 @@ pub layer IndexStatus(move code: u16): decant.core.Registry {
     fn formula_json(name: decant.core.ValidName) -> str fails { decant.core.NetError } { fail decant.core.NetError.Status { code: code } }
     fn index(known_etag: str) -> decant.core.IndexReply fails { decant.core.NetError } { fail decant.core.NetError.Status { code: code } }
     fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } { fail decant.core.NetError.Status { code: code } }
+    fn attestation(digest: str, token: str) -> str fails { decant.core.NetError } { fail decant.core.NetError.Status { code: code } }
 }
 
 const INDEX_FILE: str = "${PREFIX}/cache/api/formula.jws.json"

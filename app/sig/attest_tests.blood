@@ -1,0 +1,296 @@
+namespace decant.sig
+
+// docs/adr/0036: the check of a Sigstore bundle, against a real bundle and the same bundle damaged one thing at a time. The damage is done to the text of the bundle (or, for the
+// checks that sit behind a signature, to the parsed pieces), and each test names the message of the check that has to be the one that refuses.
+
+/// Check `bundle` (the text of one Sigstore bundle) for the bottle whose SHA-256 is `digest` (64 lower-case hex digits) under `policy`. `Err` names the check that failed.
+fn verify_bundle(bundle: str, digest: str, policy: Policy) -> Result<Attested, str> {
+    if !is_sha256_hex(digest) { return .Err("expected a SHA-256 digest") }
+    check_bundle(parse_bundle(bundle)?, digest, policy)
+}
+
+fn parse_bundle(text: str) -> Result<Bundle, str> {
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => { return .Err("the bundle is not JSON") } }
+    bundle_of(v)
+}
+
+/// `text` with the first `from` replaced by `to`; `from` has to be there.
+fn changed(text: str, from: str, to: str) -> str {
+    assert text.contains(from)
+    std.text.replace(text, from, to)
+}
+
+fn attest_verdict(bundle: str) -> str { match verify_bundle(bundle, ONIG_DIGEST, core_policy()) { .Ok(_) => "ok", .Err(why) => why } }
+
+fn attest_verdict_with(digest: str, policy: Policy) -> str { match verify_bundle(ONIG_BUNDLE, digest, policy) { .Ok(_) => "ok", .Err(why) => why } }
+
+test "a real bundle of an oniguruma bottle verifies under Homebrew's policy for homebrew-core, and says when it was logged" {
+    match verify_bundle(ONIG_BUNDLE, ONIG_DIGEST, core_policy()) {
+        .Ok(a) => { assert a.integrated_time == 1735733204 && a.statement.contains("oniguruma--6.9.10.arm64_sequoia.bottle.tar.gz") },
+        .Err(why) => { assert why == "" },
+    }
+}
+
+test "the digest has to be one of the statement's subjects, and has to be a digest" {
+    assert attest_verdict_with(std.text.repeat("0", 64), core_policy()) == "None of in-toto subjects matches artifact"
+    assert attest_verdict_with("7D6AB71FFF646664B91E8FF91744696EC775357787DBC1A28E45D52759662E8D", core_policy()) == "expected a SHA-256 digest"
+    assert attest_verdict_with("abc", core_policy()) == "expected a SHA-256 digest"
+    // the other bottles in the same statement are named too
+    assert attest_verdict_with("86beadf2205c134bfc642be07b663476532c10591743461c2c64bc85be51afc8", core_policy()) == "ok"
+}
+
+test "what is not a bundle of the form Homebrew accepts is refused" {
+    assert attest_verdict("not json") == "the bundle is not JSON"
+    assert attest_verdict("{}") == "the bundle has no mediaType"
+    assert attest_verdict(changed(ONIG_BUNDLE, "bundle.v0.3+json", "bundle.v0.9+json")) == "an unsupported bundle form"
+    assert attest_verdict(changed(ONIG_BUNDLE, "application/vnd.in-toto+json", "text/plain")) == "the payload is not an in-toto statement"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"kind\":\"dsse\"", "\"kind\":\"hashedrekord\"")) == "the log entry is not a dsse 0.0.1 entry"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"integratedTime\":\"1735733204\"", "\"integratedTime\":\"01735733204\"")) == "invalid log integer"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"integratedTime\":\"1735733204\"", "\"integratedTime\":\"9007199254740992\"")) == "log integer out of range"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"canonicalizedBody\":\"eyJh", "\"canonicalizedBody\":\"!!!!")) == "a base64 field that does not decode"
+}
+
+test "the log's promise covers the time, the index, the log and the body: change any and it is refused" {
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"integratedTime\":\"1735733204\"", "\"integratedTime\":\"1735733205\"")) == "invalid inclusion promise"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"logIndex\":\"158732874\"", "\"logIndex\":\"158732875\"")) == "invalid inclusion promise"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"signedEntryTimestamp\":\"MEUC", "\"signedEntryTimestamp\":\"MEQC")) == "invalid inclusion promise"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"canonicalizedBody\":\"eyJhcGlW", "\"canonicalizedBody\":\"eyJhcGlX")) == "invalid inclusion promise"
+}
+
+test "a log that is not one the trust root knows is refused" {
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"keyId\":\"wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0=\"", "\"keyId\":\"wNI9btQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0=\"")) == "no trusted log key at signing time"
+}
+
+test "the inclusion proof and the checkpoint have to agree with the entry and with each other" {
+    // the proof's hashes, its root, its size and its index
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"hashes\":[\"zuV+B66944", "\"hashes\":[\"zuV+B66944")) == "ok"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"hashes\":[\"zuV+", "\"hashes\":[\"zuW+")) == "invalid inclusion proof root"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"logIndex\":\"36828612\"", "\"logIndex\":\"36828611\"")) == "invalid inclusion proof root"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"logIndex\":\"36828612\"", "\"logIndex\":\"36828614\"")) == "invalid inclusion proof index"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"rootHash\":\"ds4HcEZ3", "\"rootHash\":\"ds4HcEZ4")) == "invalid inclusion proof root"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"treeSize\":\"36828613\"", "\"treeSize\":\"36828614\"")) == "invalid inclusion proof root"
+    // the note that vouches for the tree head: another size or root than the proof's, or another signature
+    assert attest_verdict(changed(ONIG_BUNDLE, "rekor.sigstore.dev - 1193050959916656506\\n36828613\\n", "rekor.sigstore.dev - 1193050959916656506\\n36828614\\n")) == "checkpoint does not match inclusion proof"
+    assert attest_verdict(changed(ONIG_BUNDLE, "rekor.sigstore.dev wNI9ajBFAiArSM1R", "rekor.sigstore.dev wNI9ajBFAiArSM1S")) == "invalid checkpoint signature"
+    assert attest_verdict(changed(ONIG_BUNDLE, "rekor.sigstore.dev wNI9ajBF", "rekor.sigstore.dev xNI9ajBF")) == "invalid checkpoint signature"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\\n\\n\u{2014} rekor", "\\n\u{2014} rekor")) == "invalid checkpoint note"
+}
+
+test "the certificate is the one the log entry and the chain say, and damaging it is refused" {
+    assert attest_verdict(changed(ONIG_BUNDLE, "bWuCFMPlq6I=\"", "bWuCFMPlqAI=\"")) == "invalid Fulcio certificate chain or signing time"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"rawBytes\":\"MIIHJDCCBqmgAwIBAgIU", "\"rawBytes\":\"AIIHJDCCBqmgAwIBAgIU")) == "not a certificate this verifier reads"
+}
+
+test "the signature and the payload of the envelope are what the leaf's key signed" {
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"sig\":\"MEYCIQDY", "\"sig\":\"MEYCIQDZ")) == "invalid DSSE signature"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"payload\":\"eyJfdHlwZSI6Imh0dHBz", "\"payload\":\"eyJfdHlwZSI6Imh0dHBy")) == "invalid DSSE signature"
+}
+
+fn policy(repository: str, repository_id: str, owner_id: str, workflows: Vec<str>, refs: Vec<(str, i64)>) -> Policy { Policy { repository: repository.clone(), repository_id: repository_id.clone(), owner_id: owner_id.clone(), workflows: workflows.clone(), refs: refs.clone() } }
+
+fn all_workflows() -> Vec<str> { ["publish-commit-bottles.yml", "dispatch-build-bottle.yml", "dispatch-rebottle.yml"] }
+
+/// The signing branch of the real bundle (January 2025) was `master`.
+fn master_branch() -> Vec<(str, i64)> { [("refs/heads/master", -1)] }
+
+test "the policy: the repository, its ids, the workflows, the branches and the cutoff of a branch" {
+    let repo = "Homebrew/homebrew-core"
+    assert attest_verdict_with(ONIG_DIGEST, policy("Homebrew/homebrew-cask", "52855516", "1503512", all_workflows(), master_branch())) == "source repository does not match"
+    assert attest_verdict_with(ONIG_DIGEST, policy(repo, "1", "1503512", all_workflows(), master_branch())) == "source repository ID does not match"
+    assert attest_verdict_with(ONIG_DIGEST, policy(repo, "52855516", "1", all_workflows(), master_branch())) == "source repository owner ID does not match"
+    assert attest_verdict_with(ONIG_DIGEST, policy(repo, "52855516", "1503512", ["dispatch-rebottle.yml"], master_branch())) == "SANs do not match"
+    assert attest_verdict_with(ONIG_DIGEST, policy(repo, "52855516", "1503512", all_workflows(), [("refs/heads/main", -1)])) == "source repository ref does not match"
+    assert attest_verdict_with(ONIG_DIGEST, policy(repo, "52855516", "1503512", all_workflows(), [("refs/heads/master", 1735733203)])) == "signed after the refs/heads/master cutoff"
+    assert attest_verdict_with(ONIG_DIGEST, policy(repo, "52855516", "1503512", all_workflows(), [("refs/heads/master", 1735733204)])) == "ok"
+}
+
+test "the trust root pinned in the program is the one Homebrew ships: two logs' keys, an authority that covers the signing time, and the keys decode" {
+    assert root_tlogs().len() == 1 && root_ctlogs().len() == 2 && root_authorities().len() == 2
+    assert root_authorities()[1].chain.len() == 2 && root_authorities()[0].chain.len() == 1
+    for k in root_tlogs() { assert key_of_spki_der(match b64(k.spki) { .Ok(d) => d, .Err(_) => [] }).is_ok() }
+    for k in root_ctlogs() { assert key_of_spki_der(match b64(k.spki) { .Ok(d) => d, .Err(_) => [] }).is_ok() }
+    for a in root_authorities() { for c in a.chain { assert match b64(c) { .Ok(d) => parse_cert(d).is_ok(), .Err(_) => false } } }
+}
+
+fn leaf_of(b: Bundle) -> Cert { match parse_cert(b.cert_der) { .Ok(c) => c, .Err(why) => { fail_test(why) } } }
+
+fn fail_test(why: str) -> Cert { assert why == "x"; Cert { der: [], tbs: [], before_exts: [], version: 0u64, sig_alg: [], signature: [], issuer: [], subject: [], not_before: 0, not_after: 0, spki: [], key: EcKey { curve: tls.Curve.P256, point: [] }, exts: [] } }
+
+fn without_ext(c: Cert, id: [u8]) -> Cert {
+    let kept: Vec<Ext> = []
+    for e in c.exts.clone() { if e.oid != id.to_vec() { kept.push(e.clone()) } }
+    Cert { exts: kept, ..c.clone() }
+}
+
+fn message(r: Result<(), str>) -> str { match r { .Ok(_) => "ok", .Err(why) => why.clone() } }
+
+test "the pieces behind the signatures: the log body has to say what the envelope says" {
+    let b = match parse_bundle(ONIG_BUNDLE) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    assert message(verify_body(b)) == "ok"
+    let payload = b.payload.clone()
+    payload.push(32u8)
+    assert message(verify_body(Bundle { payload, ..b.clone() })) == "log body does not match envelope"
+    let sig = b.signature.clone()
+    sig.push(0u8)
+    assert message(verify_body(Bundle { signature: sig, ..b.clone() })) == "log body does not match envelope"
+    let der = b.cert_der.clone()
+    der[der.len() - 1] = 7u8
+    assert message(verify_body(Bundle { cert_der: der, ..b.clone() })) == "log body does not match envelope"
+}
+
+test "the certificate: a leaf of the right kind, inside its ten minutes, under the authority's chain" {
+    let b = match parse_bundle(ONIG_BUNDLE) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    let leaf = leaf_of(b)
+    assert message(verify_leaf(leaf)) == "ok"
+    assert message(verify_leaf(Cert { version: 0u64, ..leaf.clone() })) == "expected a leaf certificate"
+    assert message(verify_leaf(without_ext(leaf, OID_KEY_USAGE))) == "missing digital signature key usage"
+    assert message(verify_leaf(without_ext(leaf, OID_EXT_KEY_USAGE))) == "missing code signing extended key usage"
+    // in its window, and a second either side of it is outside
+    assert verify_chain(leaf, b.entry.integrated_time).is_ok()
+    assert verify_chain(leaf, leaf.not_before - 1).is_err()
+    assert verify_chain(leaf, leaf.not_after + 1).is_err()
+    assert verify_chain(leaf, leaf.not_before).is_ok() && verify_chain(leaf, leaf.not_after).is_ok()
+    // before the authority existed
+    assert verify_chain(leaf, 1600000000).is_err()
+    // a leaf changed is not signed by the intermediate any more
+    let tbs = leaf.tbs.clone()
+    tbs[tbs.len() - 1] = tbs[tbs.len() - 1] ^ 1u8
+    assert verify_chain(Cert { tbs, ..leaf.clone() }, b.entry.integrated_time).is_err()
+    // the leaf is not a CA, and a CA is
+    assert !is_ca(leaf)
+    match root_authorities()[1].chain[0].clone() { c => { match parse_cert(match b64(c) { .Ok(d) => d, .Err(_) => [] }) { .Ok(ca) => { assert is_ca(ca) }, .Err(why) => { assert why == "" } } } }
+}
+
+test "the certificate's timestamp: the log that made it, over the precertificate and the issuer's key" {
+    let b = match parse_bundle(ONIG_BUNDLE) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    let leaf = leaf_of(b)
+    let issuer = match verify_chain(leaf, b.entry.integrated_time) { .Ok(i) => i, .Err(why) => { assert why == ""; return } }
+    assert message(verify_sct(leaf, issuer, b.entry.integrated_time)) == "ok"
+    // the certificate changed before its extensions, another issuer, a time before the log's key was valid, no timestamp at all
+    let before = leaf.before_exts.clone()
+    before[before.len() - 1] = before[before.len() - 1] ^ 1u8
+    assert message(verify_sct(Cert { before_exts: before, ..leaf.clone() }, issuer, b.entry.integrated_time)) == "invalid SCT signature"
+    assert message(verify_sct(leaf, leaf, b.entry.integrated_time)) == "invalid SCT signature"
+    assert message(verify_sct(leaf, issuer, 1600000000)) == "no trusted log key at signing time"
+    assert message(verify_sct(without_ext(leaf, OID_SCT), issuer, b.entry.integrated_time)) == "missing SCT"
+    // the DER written again without an extension that is not there is the DER that was signed
+    assert tbs_without(leaf, [1u8, 2u8, 3u8]) == leaf.tbs
+}
+
+test "the identity claims have to be there once and say what the policy says" {
+    let b = match parse_bundle(ONIG_BUNDLE) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    let leaf = leaf_of(b)
+    let t = b.entry.integrated_time
+    assert message(verify_identity(leaf, core_policy(), t)) == "ok"
+    assert message(verify_identity(without_ext(without_ext(leaf, fulcio(8u8).view_of()), fulcio(1u8).view_of()), core_policy(), t)) == "OIDC issuer does not match"
+    assert message(verify_identity(without_ext(leaf, fulcio(11u8).view_of()), core_policy(), t)) == "runner environment does not match"
+    assert message(verify_identity(without_ext(leaf, fulcio(12u8).view_of()), core_policy(), t)) == "source repository does not match"
+    assert message(verify_identity(without_ext(leaf, fulcio(14u8).view_of()), core_policy(), t)) == "source repository ref does not match"
+    assert message(verify_identity(without_ext(leaf, OID_SAN), core_policy(), t)) == "SANs do not match"
+    // an extension that is there twice is not a claim that can be trusted
+    let twice = leaf.exts.clone()
+    for e in leaf.exts.clone() { if e.oid == fulcio(12u8) { twice.push(e.clone()) } }
+    assert message(verify_identity(Cert { exts: twice, ..leaf.clone() }, core_policy(), t)) == "source repository does not match"
+    assert san_uris(leaf) == ["https://github.com/Homebrew/homebrew-core/.github/workflows/publish-commit-bottles.yml@refs/heads/master"]
+}
+
+test "the checks of the log's proofs on their own: a Merkle path that is longer, shorter or for another leaf, and a checkpoint with extra lines" {
+    let b = match parse_bundle(ONIG_BUNDLE) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    let e = b.entry.clone()
+    assert message(verify_inclusion(e)) == "ok"
+    let short = e.hashes.clone()
+    short.pop()?
+    assert message(verify_inclusion(LogEntry { hashes: short, ..e.clone() })) == "invalid inclusion proof root"
+    let more = e.hashes.clone()
+    more.push(e.hashes[0].clone())
+    assert message(verify_inclusion(LogEntry { hashes: more, ..e.clone() })) == "invalid inclusion proof length"
+    let thin = e.hashes.clone()
+    thin[0] = [1u8, 2u8]
+    assert message(verify_inclusion(LogEntry { hashes: thin, ..e.clone() })) == "invalid inclusion proof length"
+    let body = e.body.clone()
+    body[0] = 0u8
+    assert message(verify_inclusion(LogEntry { body, ..e.clone() })) == "invalid inclusion proof root"
+    assert message(verify_inclusion(LogEntry { proof_index: 0, ..e.clone() })) == "invalid inclusion proof root"
+    assert message(verify_inclusion(LogEntry { tree_size: 0, ..e.clone() })) == "invalid inclusion proof index"
+    let key = match log_key(root_tlogs(), e.log_id, e.integrated_time) { .Ok(k) => k, .Err(why) => { assert why == ""; return } }
+    assert message(verify_checkpoint(e, key)) == "ok"
+    assert message(verify_checkpoint(LogEntry { checkpoint: "${e.checkpoint}x", ..e.clone() }, key)) == "invalid checkpoint signatures"
+    assert message(verify_checkpoint(LogEntry { checkpoint: changed(e.checkpoint, "\n\n", "\nextra\n\n"), ..e.clone() }, key)) == "checkpoint does not match inclusion proof"
+    assert message(verify_checkpoint(LogEntry { checkpoint: changed(e.checkpoint, "\u{2014} rekor", "- rekor"), ..e.clone() }, key)) == "invalid checkpoint signature line"
+}
+
+fn authority_cert(chain: u64, at: u64) -> Cert {
+    let der = match b64(root_authorities()[chain].chain[at].clone()) { .Ok(d) => d, .Err(_) => [] }
+    match parse_cert(der) { .Ok(c) => c, .Err(why) => { fail_test(why) } }
+}
+
+fn with_ext(c: Cert, id: [u8], value: Vec<u8>) -> Cert {
+    let out: Vec<Ext> = []
+    for e in c.exts.clone() { if e.oid == id.to_vec() { out.push(Ext { value: value.clone(), ..e.clone() }) } else { out.push(e.clone()) } }
+    Cert { exts: out, ..c.clone() }
+}
+
+test "a chain has to be made of linked CA certificates down to a self-signed root, each in its validity" {
+    let b = match parse_bundle(ONIG_BUNDLE) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    let t = b.entry.integrated_time
+    let leaf = leaf_of(b)
+    let inter = authority_cert(1, 0)
+    let root = authority_cert(1, 1)
+    assert chain_ok(leaf, [inter.clone(), root.clone()], t).is_some()
+    // a parent that is not the named issuer, though it holds the right key
+    assert chain_ok(leaf, [Cert { subject: [1u8, 2u8], ..inter.clone() }, root.clone()], t).is_none()
+    // a parent that is not a CA
+    assert chain_ok(leaf, [without_ext(inter, OID_BASIC_CONSTRAINTS), root.clone()], t).is_none()
+    // a parent whose time is over
+    assert chain_ok(leaf, [Cert { not_after: t - 1, ..inter.clone() }, root.clone()], t).is_none()
+    assert chain_ok(leaf, [Cert { not_before: t + 1, ..inter.clone() }, root.clone()], t).is_none()
+    // a chain that stops at a certificate that is not self-signed, or has nothing
+    assert chain_ok(leaf, [inter.clone()], t).is_none()
+    assert chain_ok(leaf, [], t).is_none()
+}
+
+test "a leaf's key usage has to say digital signature, and its extended key usage code signing" {
+    let b = match parse_bundle(ONIG_BUNDLE) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    let leaf = leaf_of(b)
+    // BIT STRING with no bit set, then with only keyCertSign
+    assert message(verify_leaf(with_ext(leaf, OID_KEY_USAGE, [3u8, 2u8, 7u8, 0u8]))) == "missing digital signature key usage"
+    assert message(verify_leaf(with_ext(leaf, OID_KEY_USAGE, [3u8, 2u8, 2u8, 4u8]))) == "missing digital signature key usage"
+    assert message(verify_leaf(with_ext(leaf, OID_KEY_USAGE, [3u8, 2u8, 1u8, 132u8]))) == "expected a leaf certificate"
+    // server authentication only
+    assert message(verify_leaf(with_ext(leaf, OID_EXT_KEY_USAGE, [48u8, 10u8, 6u8, 8u8, 43u8, 6u8, 1u8, 5u8, 5u8, 7u8, 3u8, 1u8]))) == "missing code signing extended key usage"
+}
+
+test "a certificate with an empty list of timestamps is as good as none" {
+    let b = match parse_bundle(ONIG_BUNDLE) { .Ok(x) => x, .Err(why) => { assert why == ""; return } }
+    let leaf = leaf_of(b)
+    let issuer = authority_cert(1, 0)
+    assert message(verify_sct(with_ext(leaf, OID_SCT, [4u8, 2u8, 0u8, 0u8]), issuer, b.entry.integrated_time)) == "missing SCT"
+}
+
+test "the statement has to be an in-toto v1 statement with a SLSA provenance v1 predicate that names the digest" {
+    let d = "7d6ab71fff646664b91e8ff91744696ec775357787dbc1a28e45d52759662e8d"
+    let good = "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicateType\":\"https://slsa.dev/provenance/v1\",\"subject\":[{\"name\":\"x\",\"digest\":{\"sha256\":\"${d}\"}}]}"
+    assert verify_statement(std.bytes.of_str(good), d).is_ok()
+    let wrong_type = changed(good, "Statement/v1", "Statement/v0.1")
+    assert match verify_statement(std.bytes.of_str(wrong_type), d) { .Err(why) => why == "expected in-toto v1 statement", .Ok(_) => false }
+    let wrong_predicate = changed(good, "provenance/v1", "provenance/v0.2")
+    assert match verify_statement(std.bytes.of_str(wrong_predicate), d) { .Err(why) => why == "expected SLSA provenance v1 predicate", .Ok(_) => false }
+    let no_subject = changed(good, "\"subject\":[{", "\"subject\":[{\"digest\":{\"sha512\":\"x\"}},{")
+    assert verify_statement(std.bytes.of_str(no_subject), d).is_ok()
+    assert match verify_statement(std.bytes.of_str("{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicateType\":\"https://slsa.dev/provenance/v1\"}"), d) { .Err(why) => why == "the statement has no subjects", .Ok(_) => false }
+}
+
+test "a bundle has exactly one log entry and one signature" {
+    assert attest_verdict(changed(ONIG_BUNDLE, "}],\"timestampVerificationData\"", "},{\"x\":1}],\"timestampVerificationData\"")) == "the bundle must have exactly one log entry"
+    assert attest_verdict(changed(ONIG_BUNDLE, "\"}]}}", "\"},{\"sig\":\"AA==\"}]}}")) == "the envelope must have exactly one signature"
+}
+
+test "a key whose bit string has unused bits is not a key" {
+    let der = match b64(root_tlogs()[0].spki.clone()) { .Ok(d) => d, .Err(_) => [] }
+    assert key_of_spki_der(der).is_ok()
+    let at = 0u64
+    for i in 0..der.len() - 3 { if der[i] == 3u8 && der[i + 1] == 66u8 && der[i + 2] == 0u8 && der[i + 3] == 4u8 { at = i + 2 } }
+    assert at > 0
+    der[at] = 1u8
+    assert key_of_spki_der(der).is_err()
+}

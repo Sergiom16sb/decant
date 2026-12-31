@@ -66,4 +66,7 @@ pub layer RegistryCached(move root: str, move ttl: i64): decant.core.Registry ne
     fn download(f: decant.core.Formula, file: decant.core.BottleFile, dest: str) -> u64 fails { decant.core.NetError } {
         decant.core.Registry.download(f, file, dest)?
     }
+    fn attestation(digest: str, token: str) -> str fails { decant.core.NetError } {
+        decant.core.Registry.attestation(digest, token)?
+    }
 }

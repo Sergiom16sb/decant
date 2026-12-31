@@ -37,7 +37,7 @@ pub enum Cmd {
 }
 
 @derive(Eq, Show)
-pub struct Parsed { prefix: Option<str>, cmd: Cmd, verify_index: bool }
+pub struct Parsed { prefix: Option<str>, cmd: Cmd, verify_index: bool, attest: bool }
 
 @derive(Eq, Show)
 pub enum UsageError {
@@ -51,6 +51,8 @@ pub enum UsageError {
     Conflict { a: str, b: str },
     /// `--verify-index` on a command that reads no formulae.
     IndexNotRead { cmd: str },
+    /// `--verify-attestations` on a command that downloads no bottle.
+    NoBottles { cmd: str },
     /// A value that is not what the flag takes (`--prune=soon`).
     BadValue { flag: str, value: str },
 }
@@ -62,10 +64,16 @@ pub fn reads_index(cmd: Cmd) -> bool {
     match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, .Search { .. } => true, .Vulns { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
 }
 
-/// `--prefix DIR` and `--verify-index` may come before or after the command word; every other flag belongs to a command.
+/// The commands that download bottles, and so can check their attestations (`--verify-attestations`, ADR-0036).
+pub fn downloads_bottles(cmd: Cmd) -> bool {
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, _ => false }
+}
+
+/// `--prefix DIR`, `--verify-index` and `--verify-attestations` may come before or after the command word; every other flag belongs to a command.
 pub fn parse_args(args: Vec<str>) -> Result<Parsed, UsageError> {
     let prefix: Option<str> = .None
     let verify_index = false
+    let attest = false
     let rest: Vec<str> = []
     let i: u64 = 0
     loop {
@@ -76,6 +84,9 @@ pub fn parse_args(args: Vec<str>) -> Result<Parsed, UsageError> {
             i = i + 2
         } else if args[i] == "--verify-index" {
             verify_index = true
+            i = i + 1
+        } else if args[i] == "--verify-attestations" {
+            attest = true
             i = i + 1
         } else {
             rest.push(args[i].clone())
@@ -88,7 +99,8 @@ pub fn parse_args(args: Vec<str>) -> Result<Parsed, UsageError> {
     for j in 1..rest.len() { tail.push(rest[j].clone()) }
     let cmd = parse_command(word, tail)?
     if verify_index && !reads_index(cmd) { return .Err(UsageError.IndexNotRead { cmd: word.clone() }) }
-    .Ok(Parsed { prefix, cmd, verify_index })
+    if attest && !downloads_bottles(cmd) { return .Err(UsageError.NoBottles { cmd: word.clone() }) }
+    .Ok(Parsed { prefix, cmd, verify_index, attest })
 }
 
 /// Split `tail` into names and the flags in `allowed`; any other flag is an error.
