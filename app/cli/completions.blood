@@ -1,0 +1,221 @@
+namespace decant.cli
+
+// `decant commands` and `decant completions SHELL` (docs/adr/0037): the list of commands and the completion scripts for bash, zsh and fish, written from the table in `spec.blood`. Pure:
+// the caller prints the lines. The scripts ask `decant list` for the installed formulae (with the `--prefix` that is on the command line) and need nothing else on the machine.
+
+/// The values a flag that takes one is completed with: the whole word, `--severity=low`. A flag that ends with `=` and has no list is offered as it is.
+fn flag_words(flag: str) -> Vec<str> {
+    if flag == "--severity=" { return ["--severity=low", "--severity=medium", "--severity=high", "--severity=critical"] }
+    if flag == "--prune=" { return ["--prune=all", "--prune="] }
+    [flag.clone()]
+}
+
+/// The flags of a command as completion words, values expanded.
+fn flag_list(s: Spec) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in s.flags { for w in flag_words(f) { out.push(w.clone()) } }
+    out
+}
+
+fn words_text(words: Vec<str>) -> str { std.text.join(words, " ") }
+
+/// `decant commands`: Homebrew's `commands`, with the one list decant has (it has no developer or external commands). `quiet` prints the names alone; `extra` (with `quiet`) are other
+/// words to list among them, the aliases.
+pub fn commands_listing(quiet: bool, extra: Vec<str>) -> Vec<str> {
+    let names: Vec<str> = []
+    for s in specs() { names.push(s.name.clone()) }
+    for a in extra { names.push(a.clone()) }
+    names.sort()
+    if quiet { return names }
+    let out: Vec<str> = ["==> Built-in commands"]
+    for n in names { out.push(n.clone()) }
+    out
+}
+
+/// The completion script for `shell`, or nothing for a shell that has none.
+pub fn completion_script(shell: str) -> Option<str> {
+    if shell == "bash" { return Option.Some(bash_script()) }
+    if shell == "zsh" { return Option.Some(zsh_script()) }
+    if shell == "fish" { return Option.Some(fish_script()) }
+    Option.None
+}
+
+/// The names of the commands whose words are `kind`, joined with `sep`.
+fn names_with(kind: Words, sep: str) -> str {
+    let out: Vec<str> = []
+    for s in specs() { if s.words == kind { out.push(s.name.clone()) } }
+    std.text.join(out, sep)
+}
+
+fn command_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for s in specs() { out.push(s.name.clone()) }
+    out
+}
+
+fn bash_script() -> str {
+    let flag_cases: Vec<str> = []
+    for s in specs() { if s.flags.len() > 0 { flag_cases.push("        ${s.name}) words+=\" ${words_text(flag_list(s))}\" ;;") } }
+    let template = r#"# bash completion for decant, written by `decant completions bash`.
+# Load it with: eval "$(decant completions bash)"
+_decant() {
+    local cur cmd i words
+    local -a prefix=()
+    cur=${COMP_LINE:0:COMP_POINT}
+    cur=${cur##*[[:space:]]}
+    for ((i = 1; i < COMP_CWORD; i++)); do
+        case ${COMP_WORDS[i]} in
+            --prefix) prefix=(--prefix "${COMP_WORDS[i + 1]}"); ((i++)) ;;
+            -*) ;;
+            *) [[ -z $cmd ]] && cmd=${COMP_WORDS[i]} ;;
+        esac
+    done
+    COMPREPLY=()
+    if [[ ${COMP_WORDS[COMP_CWORD - 1]} == --prefix ]]; then
+        COMPREPLY=($(compgen -d -- "$cur"))
+        return
+    fi
+    if [[ -z $cmd ]]; then
+        COMPREPLY=($(compgen -W "@COMMANDS@ @GLOBALS@ @ALIASES@" -- "$cur"))
+        return
+    fi
+    if [[ $cur == -* ]]; then
+        words="@GLOBALS@"
+        case $cmd in
+@FLAGS@
+        esac
+    else
+        case $cmd in
+            @INSTALLED@) words=$("${COMP_WORDS[0]}" "${prefix[@]}" list 2>/dev/null | while read -r name _; do printf '%s\n' "$name"; done) ;;
+            completions) words="@SHELLS@" ;;
+            shellenv) words="@ENVSHELLS@" ;;
+        esac
+    fi
+    COMPREPLY=($(compgen -W "$words" -- "$cur"))
+    if [[ $cur == *=* ]]; then COMPREPLY=("${COMPREPLY[@]#*=}"); fi
+    if [[ ${#COMPREPLY[@]} -eq 1 && ${COMPREPLY[0]} == *= ]]; then compopt -o nospace 2>/dev/null; fi
+}
+complete -F _decant decant"#
+    template.replace("@COMMANDS@", words_text(command_names())).replace("@GLOBALS@", words_text(global_flags())).replace("@ALIASES@", words_text(aliases()))
+        .replace("@FLAGS@", std.text.join(flag_cases, "\n")).replace("@INSTALLED@", names_with(Words.Installed, "|")).replace("@SHELLS@", words_text(completion_shells())).replace("@ENVSHELLS@", words_text(env_shells()))
+}
+
+fn zsh_script() -> str {
+    let described: Vec<str> = []
+    for s in specs() { described.push("        '${s.name}:${s.desc}'") }
+    let flag_cases: Vec<str> = []
+    for s in specs() { if s.flags.len() > 0 { flag_cases.push("            ${s.name}) flags+=(${words_text(flag_list(s))}) ;;") } }
+    let template = r#"#compdef decant
+# zsh completion for decant, written by `decant completions zsh`.
+# Load it with: eval "$(decant completions zsh)" (after compinit), or save it as _decant in a directory of $fpath.
+_decant() {
+    local cmd i
+    local -a prefix flags names
+    for (( i = 2; i < CURRENT; i++ )); do
+        case $words[i] in
+            --prefix) prefix=(--prefix $words[i+1]); (( i++ )) ;;
+            -*) ;;
+            *) [[ -z $cmd ]] && cmd=$words[i] ;;
+        esac
+    done
+    if [[ $words[CURRENT-1] == --prefix ]]; then
+        _files -/
+        return
+    fi
+    if [[ -z $cmd ]]; then
+        if [[ $words[CURRENT] == -* ]]; then
+            compadd -- @GLOBALS@ @ALIASES@
+        else
+            local -a commands
+            commands=(
+@DESCRIBED@
+            )
+            _describe -t commands 'decant command' commands
+        fi
+        return
+    fi
+    if [[ $words[CURRENT] == -* ]]; then
+        flags=(@GLOBALS@)
+        case $cmd in
+@FLAGS@
+        esac
+        compadd -- ${flags:#*=}
+        compadd -S '' -- ${(M)flags:#*=}
+    else
+        case $cmd in
+            @INSTALLED@)
+                names=(${${(f)"$("$words[1]" $prefix list 2>/dev/null)"}%% *})
+                compadd -a names ;;
+            completions) compadd -- @SHELLS@ ;;
+            shellenv) compadd -- @ENVSHELLS@ ;;
+        esac
+    fi
+}
+if [[ $funcstack[1] == _decant ]]; then
+    _decant "$@"
+else
+    compdef _decant decant
+fi"#
+    template.replace("@DESCRIBED@", std.text.join(described, "\n")).replace("@GLOBALS@", words_text(global_flags())).replace("@ALIASES@", words_text(aliases()))
+        .replace("@FLAGS@", std.text.join(flag_cases, "\n")).replace("@INSTALLED@", names_with(Words.Installed, "|")).replace("@SHELLS@", words_text(completion_shells())).replace("@ENVSHELLS@", words_text(env_shells()))
+}
+
+/// A fish `complete` line for a flag: `-l name` for `--name`, `-s c` for `-c`, and the whole words for a flag with a value.
+fn fish_flag(cond: str, flag: str) -> Vec<str> {
+    if flag.ends_with("=") {
+        let out: Vec<str> = []
+        out.push("complete -c decant -n '${cond}' -a '${words_text(flag_words(flag))}'")
+        return out
+    }
+    if flag.starts_with("--") { return ["complete -c decant -n '${cond}' -l ${flag[2..flag.len()]}"] }
+    ["complete -c decant -n '${cond}' -s ${flag[1..flag.len()]}"]
+}
+
+fn fish_script() -> str {
+    let rules: Vec<str> = []
+    for s in specs() {
+        rules.push("complete -c decant -n __decant_no_command -a ${s.name} -d '${s.desc}'")
+        let cond = "__decant_using ${s.name}"
+        for f in s.flags.clone() { for line in fish_flag(cond, f) { rules.push(line.clone()) } }
+    }
+    let head = r#"# fish completion for decant, written by `decant completions fish`.
+# Load it with: decant completions fish | source
+function __decant_cmd
+    set -l skip 0
+    for t in (commandline -opc)[2..-1]
+        if test $skip = 1
+            set skip 0
+            continue
+        end
+        switch $t
+            case --prefix
+                set skip 1
+            case '-*'
+            case '*'
+                echo $t
+                return 0
+        end
+    end
+    return 1
+end
+function __decant_no_command
+    not __decant_cmd >/dev/null
+end
+function __decant_using
+    set -l c (__decant_cmd)
+    and contains -- $c $argv
+end
+function __decant_installed
+    set -l toks (commandline -opc)
+    set -l prefix
+    set -l at (contains -i -- --prefix $toks)
+    and set prefix --prefix $toks[(math $at + 1)]
+    command decant $prefix list 2>/dev/null | string replace -r ' .*' ''
+end
+complete -c decant -f
+complete -c decant -l prefix -x -a '(__fish_complete_directories)' -d 'Where the prefix is'
+complete -c decant -l verify-index -d 'Install from the signed formula index'
+complete -c decant -l verify-attestations -d 'Check the build provenance of each bottle'"#
+    let tail = "complete -c decant -n '__decant_using ${names_with(Words.Installed, " ")}' -a '(__decant_installed)'\ncomplete -c decant -n '__decant_using completions' -a '${words_text(completion_shells())}'\ncomplete -c decant -n '__decant_using shellenv' -a '${words_text(env_shells())}'"
+    "${head}\n${std.text.join(rules, "\n")}\n${tail}"
+}

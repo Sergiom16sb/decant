@@ -32,6 +32,10 @@ pub enum Cmd {
     Outdated { names: Vec<str>, show: decant.app.OutdatedShow },
     /// `deps [--installed] [-1] [--union] [NAME...]`: names may be empty only with `--installed`.
     Deps { names: Vec<str>, opts: decant.app.DepsOpts },
+    /// `commands [-q | --quiet] [--include-aliases]`.
+    Commands { quiet: bool, aliases: bool },
+    /// `completions SHELL`.
+    Completions { shell: str },
     Help,
     Version,
 }
@@ -55,6 +59,12 @@ pub enum UsageError {
     NoBottles { cmd: str },
     /// A value that is not what the flag takes (`--prune=soon`).
     BadValue { flag: str, value: str },
+    /// A flag that only means something with another (`--include-aliases` without `--quiet`).
+    NeedsFlag { flag: str, needs: str },
+    /// `completions` without a shell.
+    NeedsShell,
+    /// `completions SHELL` for a shell that has no script.
+    BadShell { value: str },
 }
 
 fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
@@ -125,31 +135,32 @@ fn has(found: Vec<str>, flag: str) -> bool {
 }
 
 fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
+    if !is_command(word) { return .Err(UsageError.UnknownCommand { word: word.clone() }) }
     let found: Vec<str> = []
     match word {
         "install" => {
-            let names = split_flags(tail, ["--dry-run", "--no-post-install", "--force", "-f", "--only-dependencies"], mut found)?
+            let names = split_flags(tail, flags_of("install"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "install" }) }
             .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run"), opts: decant.app.InstallOpts { post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f"), only_deps: has(found, "--only-dependencies") } })
         },
         "uninstall" => {
-            let names = split_flags(tail, ["--force", "--no-autoremove"], mut found)?
+            let names = split_flags(tail, flags_of("uninstall"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "uninstall" }) }
             .Ok(Cmd.Uninstall { names, force: has(found, "--force"), autoremove: !has(found, "--no-autoremove") })
         },
-        "upgrade" => { let names = split_flags(tail, ["--no-post-install"], mut found)?; .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install") }) },
+        "upgrade" => { let names = split_flags(tail, flags_of("upgrade"), mut found)?; .Ok(Cmd.Upgrade { names, post: !has(found, "--no-post-install") }) },
         "reinstall" => {
-            let names = split_flags(tail, ["--no-post-install"], mut found)?
+            let names = split_flags(tail, flags_of("reinstall"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "reinstall" }) }
             .Ok(Cmd.Reinstall { names, post: !has(found, "--no-post-install") })
         },
         "postinstall" => {
-            let names = split_flags(tail, [], mut found)?
+            let names = split_flags(tail, flags_of("postinstall"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "postinstall" }) }
             .Ok(Cmd.Postinstall { names })
         },
-        "list" => { let names = split_flags(tail, [], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "list" }) }; .Ok(Cmd.List) },
-        "doctor" => { let names = split_flags(tail, ["--fix", "--deps"], mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
+        "list" => { let names = split_flags(tail, flags_of("list"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "list" }) }; .Ok(Cmd.List) },
+        "doctor" => { let names = split_flags(tail, flags_of("doctor"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "doctor" }) }; .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") }) },
         "cleanup" => parse_cleanup(tail),
         "vulns" => parse_vulns(tail),
         "help" | "--help" | "-h" => .Ok(Cmd.Help),
@@ -163,44 +174,44 @@ fn parse_keg_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
     let found: Vec<str> = []
     match word {
         "rollback" => {
-            let names = split_flags(tail, [], mut found)?
+            let names = split_flags(tail, flags_of("rollback"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "rollback" }) }
             if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "rollback" }) }
             .Ok(Cmd.Rollback { name: names[0].clone() })
         },
         "autoremove" => {
-            let names = split_flags(tail, ["--dry-run", "-n"], mut found)?
+            let names = split_flags(tail, flags_of("autoremove"), mut found)?
             if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "autoremove" }) }
             .Ok(Cmd.Autoremove { dry_run: has(found, "--dry-run") || has(found, "-n") })
         },
         "unlink" => {
-            let names = split_flags(tail, [], mut found)?
+            let names = split_flags(tail, flags_of("unlink"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "unlink" }) }
             .Ok(Cmd.Unlink { names })
         },
         "search" => {
-            let words = split_flags(tail, ["--desc", "--formula", "--formulae"], mut found)?
+            let words = split_flags(tail, flags_of("search"), mut found)?
             if words.len() == 0 { return .Err(UsageError.MissingName { cmd: "search" }) }
             .Ok(Cmd.Search { query: std.text.join(words, " "), desc: has(found, "--desc") })
         },
         "uses" => {
-            let names = split_flags(tail, ["--recursive", "--installed", "--include-build", "--include-test", "--include-optional", "--formula", "--formulae"], mut found)?
+            let names = split_flags(tail, flags_of("uses"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "uses" }) }
             .Ok(Cmd.Uses { names, recursive: has(found, "--recursive"), installed: has(found, "--installed"),
                 include: decant.app.UsesInclude { build: has(found, "--include-build"), tests: has(found, "--include-test"), optional: has(found, "--include-optional") } })
         },
         "pin" => {
-            let names = split_flags(tail, [], mut found)?
+            let names = split_flags(tail, flags_of("pin"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "pin" }) }
             .Ok(Cmd.Pin { names })
         },
         "unpin" => {
-            let names = split_flags(tail, [], mut found)?
+            let names = split_flags(tail, flags_of("unpin"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "unpin" }) }
             .Ok(Cmd.Unpin { names })
         },
         "link" => {
-            let names = split_flags(tail, ["--force", "-f"], mut found)?
+            let names = split_flags(tail, flags_of("link"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "link" }) }
             .Ok(Cmd.Link { names, force: has(found, "--force") || has(found, "-f") })
         },
@@ -221,7 +232,7 @@ fn parse_cleanup(tail: Vec<str>) -> Result<Cmd, UsageError> {
         if n < 0 { return .Err(UsageError.BadValue { flag: "--prune", value: v.clone() }) }
         days = n
     }
-    let names = split_flags(rest, ["--dry-run", "-n"], mut found)?
+    let names = split_flags(rest, flags_of("cleanup"), mut found)?
     // a cleanup of the whole prefix autoremoves, one of named formulae does not (`Cleanup#clean!`, `cleanup.rb:466`)
     .Ok(Cmd.Cleanup { dry_run: has(found, "--dry-run") || has(found, "-n"), prune_days: days, autoremove: names.len() == 0, names })
 }
@@ -245,7 +256,7 @@ fn parse_vulns(tail: Vec<str>) -> Result<Cmd, UsageError> {
         }
         rest.push(t.clone())
     }
-    let names = split_flags(rest, ["--deps", "-d", "--json", "-j", "--list-skipped"], mut found)?
+    let names = split_flags(rest, flags_of("vulns"), mut found)?
     .Ok(Cmd.Vulns { names, min, with_deps: has(found, "--deps") || has(found, "-d"), json: has(found, "--json") || has(found, "-j"), list_skipped: has(found, "--list-skipped"), max_summary: width })
 }
 
@@ -254,12 +265,12 @@ fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
     let found: Vec<str> = []
     match word {
         "info" => {
-            let names = split_flags(tail, [], mut found)?
+            let names = split_flags(tail, flags_of("info"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "info" }) }
             .Ok(Cmd.Info { names })
         },
         "leaves" => {
-            let names = split_flags(tail, ["--installed-on-request", "-r", "--installed-as-dependency", "-p"], mut found)?
+            let names = split_flags(tail, flags_of("leaves"), mut found)?
             if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "leaves" }) }
             let on_request = has(found, "--installed-on-request") || has(found, "-r")
             let as_dependency = has(found, "--installed-as-dependency") || has(found, "-p")
@@ -269,9 +280,31 @@ fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         "outdated" => parse_outdated(tail),
         "deps" => parse_deps(tail),
         "shellenv" => {
-            let names = split_flags(tail, [], mut found)?
+            let names = split_flags(tail, flags_of("shellenv"), mut found)?
             if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "shellenv" }) }
             .Ok(Cmd.Shellenv { shell: if names.len() == 1 { .Some(names[0].clone()) } else { .None } })
+        },
+        _ => parse_meta(word, tail),
+    }
+}
+
+/// The commands that tell about decant itself.
+fn parse_meta(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    match word {
+        "commands" => {
+            let names = split_flags(tail, flags_of("commands"), mut found)?
+            if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "commands" }) }
+            let quiet = has(found, "-q") || has(found, "--quiet")
+            if has(found, "--include-aliases") && !quiet { return .Err(UsageError.NeedsFlag { flag: "--include-aliases", needs: "--quiet" }) }
+            .Ok(Cmd.Commands { quiet, aliases: has(found, "--include-aliases") })
+        },
+        "completions" => {
+            let names = split_flags(tail, flags_of("completions"), mut found)?
+            if names.len() == 0 { return .Err(UsageError.NeedsShell) }
+            if names.len() > 1 { return .Err(UsageError.TooManyNames { cmd: "completions" }) }
+            if !completion_shells().contains(names[0]) { return .Err(UsageError.BadShell { value: names[0].clone() }) }
+            .Ok(Cmd.Completions { shell: names[0].clone() })
         },
         _ => .Err(UsageError.UnknownCommand { word: word.clone() }),
     }
@@ -279,7 +312,7 @@ fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
 
 fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {
     let found: Vec<str> = []
-    let names = split_flags(tail, ["-q", "--quiet", "-v", "--verbose", "--json"], mut found)?
+    let names = split_flags(tail, flags_of("outdated"), mut found)?
     let shown: Vec<str> = []
     if has(found, "-q") || has(found, "--quiet") { shown.push("--quiet") }
     if has(found, "-v") || has(found, "--verbose") { shown.push("--verbose") }
@@ -291,7 +324,7 @@ fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {
 
 fn parse_deps(tail: Vec<str>) -> Result<Cmd, UsageError> {
     let found: Vec<str> = []
-    let names = split_flags(tail, ["--installed", "-1", "--direct", "--union"], mut found)?
+    let names = split_flags(tail, flags_of("deps"), mut found)?
     let installed = has(found, "--installed")
     if names.len() == 0 && !installed { return .Err(UsageError.MissingName { cmd: "deps" }) }
     .Ok(Cmd.Deps { names, opts: decant.app.DepsOpts { installed, direct: has(found, "-1") || has(found, "--direct"), union: has(found, "--union") } })

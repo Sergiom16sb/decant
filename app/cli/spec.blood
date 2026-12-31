@@ -1,0 +1,82 @@
+namespace decant.cli
+
+// The commands decant answers, as data: the name, what it does, the flags it takes and what its words are. The parser reads its flags from here (`flags_of`), `decant commands` lists
+// these, and `decant completions` writes its scripts from them (docs/adr/0037), so a flag that the parser takes is a flag the completions offer.
+
+/// What the words after a command's flags are, so a completion can offer them.
+@derive(Eq, Show, Copy)
+pub enum Words {
+    /// None: the command takes no names.
+    Nothing,
+    /// Formulae that are installed (`decant list`).
+    Installed,
+    /// Any formula: not completed (the index has 8 800 names and reading it is not what a Tab key should do).
+    Formula,
+    /// Free text (`search`).
+    Text,
+    /// A shell that `completions` writes for.
+    Shell,
+    /// A shell that `shellenv` writes for.
+    AnyShell,
+}
+
+pub struct Spec { name: str, desc: str, flags: Vec<str>, words: Words }
+
+fn spec(name: str, desc: str, flags: Vec<str>, words: Words) -> Spec { Spec { name: name.clone(), desc: desc.clone(), flags: flags.clone(), words } }
+
+/// Every command, in the order of the usage text.
+pub fn specs() -> Vec<Spec> {
+    [
+        spec("install", "Install formulae from their bottles", ["--dry-run", "--no-post-install", "--force", "-f", "--only-dependencies"], Words.Formula),
+        spec("uninstall", "Remove formulae", ["--force", "--no-autoremove"], Words.Installed),
+        spec("autoremove", "Remove formulae that were only installed as dependencies and are no longer needed", ["--dry-run", "-n"], Words.Nothing),
+        spec("upgrade", "Upgrade installed formulae", ["--no-post-install"], Words.Installed),
+        spec("reinstall", "Install formulae again", ["--no-post-install"], Words.Installed),
+        spec("postinstall", "Run the post-install steps of installed formulae", [], Words.Installed),
+        spec("rollback", "Go back to the version a formula had before its last upgrade", [], Words.Installed),
+        spec("unlink", "Remove the links of a formula from the prefix", [], Words.Installed),
+        spec("link", "Link the keg of a formula into the prefix", ["--force", "-f"], Words.Installed),
+        spec("pin", "Keep formulae at their version when upgrading", [], Words.Installed),
+        spec("unpin", "Let pinned formulae be upgraded again", [], Words.Installed),
+        spec("list", "List the installed formulae", [], Words.Nothing),
+        spec("doctor", "Check the prefix for problems", ["--fix", "--deps"], Words.Nothing),
+        spec("cleanup", "Remove old versions and cached downloads", ["--dry-run", "-n", "--prune="], Words.Installed),
+        spec("vulns", "Check installed formulae against known vulnerabilities", ["--deps", "-d", "--json", "-j", "--list-skipped", "--severity=", "--max-summary="], Words.Installed),
+        spec("search", "Search formulae by name or description", ["--desc", "--formula", "--formulae"], Words.Text),
+        spec("uses", "Show the formulae that depend on a formula", ["--recursive", "--installed", "--include-build", "--include-test", "--include-optional", "--formula", "--formulae"], Words.Formula),
+        spec("info", "Show what is known about a formula", [], Words.Formula),
+        spec("leaves", "List the installed formulae that no other installed formula needs", ["--installed-on-request", "-r", "--installed-as-dependency", "-p"], Words.Nothing),
+        spec("outdated", "List the installed formulae that have a newer version", ["-q", "--quiet", "-v", "--verbose", "--json"], Words.Installed),
+        spec("deps", "Show the dependencies of formulae", ["--installed", "-1", "--direct", "--union"], Words.Formula),
+        spec("shellenv", "Print the commands that put the prefix on PATH", [], Words.AnyShell),
+        spec("commands", "List the commands", ["-q", "--quiet", "--include-aliases"], Words.Nothing),
+        spec("completions", "Print the completion script of decant for a shell", [], Words.Shell),
+        spec("help", "Show the usage", [], Words.Nothing),
+        spec("version", "Show the version", [], Words.Nothing),
+    ]
+}
+
+/// Other words for the commands above: what `commands --quiet --include-aliases` adds.
+pub fn aliases() -> Vec<str> { ["--help", "-h", "--version", "-V"] }
+
+/// The flags that go before or after the command word, whatever the command.
+pub fn global_flags() -> Vec<str> { ["--prefix", "--verify-index", "--verify-attestations"] }
+
+/// The shells `completions` writes for.
+pub fn completion_shells() -> Vec<str> { ["bash", "zsh", "fish"] }
+
+/// The shells `shellenv` writes for.
+pub fn env_shells() -> Vec<str> { ["bash", "csh", "fish", "pwsh", "sh", "tcsh", "zsh"] }
+
+/// Whether `word` is the name of a command.
+pub fn is_command(word: str) -> bool {
+    for s in specs() { if s.name == word { return true } }
+    for a in aliases() { if a == word { return true } }
+    false
+}
+
+/// The flags of command `name` as the parser takes them; a flag that takes a value ends with `=`.
+pub fn flags_of(name: str) -> Vec<str> {
+    for s in specs() { if s.name == name { return s.flags.clone() } }
+    []
+}
