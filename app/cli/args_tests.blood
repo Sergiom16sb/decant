@@ -122,6 +122,17 @@ test "args: reinstall takes names, and --no-post-install" {
     assert parsed(["reinstall", "--verify-index", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Reinstall { names: ["a"], post: true }, verify_index: true })
 }
 
+test "args: search joins its words, uses takes names and the flags of Homebrew's" {
+    assert parsed(["search", "py", "thon"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Search { query: "py thon", desc: false }, verify_index: false })
+    assert parsed(["search", "--desc", "json"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Search { query: "json", desc: true }, verify_index: false })
+    assert parsed(["search"]) == .Err(UsageError.MissingName { cmd: "search" })
+    assert parsed(["uses", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uses { names: ["a", "b"], recursive: false, installed: false, include: decant.app.UsesInclude { build: false, tests: false, optional: false } }, verify_index: false })
+    assert parsed(["uses", "--recursive", "--installed", "--include-test", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uses { names: ["a"], recursive: true, installed: true, include: decant.app.UsesInclude { build: false, tests: true, optional: false } }, verify_index: false })
+    assert parsed(["uses"]) == .Err(UsageError.MissingName { cmd: "uses" })
+    assert parsed(["uses", "--installed", "--verify-index", "a"]) == .Err(UsageError.IndexNotRead { cmd: "uses" })
+    assert parsed(["uses", "--verify-index", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uses { names: ["a"], recursive: false, installed: false, include: decant.app.UsesInclude { build: false, tests: false, optional: false } }, verify_index: true })
+}
+
 test "args: pin and unpin take names and no flags" {
     assert parsed(["pin", "a", "b"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Pin { names: ["a", "b"] }, verify_index: false })
     assert parsed(["unpin", "a"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Unpin { names: ["a"] }, verify_index: false })

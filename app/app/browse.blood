@@ -1,0 +1,128 @@
+namespace decant.app
+
+// `search` and `uses` (docs/adr/0033): what Homebrew's `brew search` and `brew uses` do over the whole formula index. The functions here are pure; the index (the signed one,
+// `decant.sig.SignedIndex.summaries`) or the ledger is read by the caller.
+
+/// A name with the names it depends on: one formula of the index, or one installed formula.
+@derive(Eq, Show)
+pub struct Node { name: str, deps: Vec<str> }
+
+/// Which dependencies `uses` counts besides the run-time ones (`--include-build`, `--include-test`, `--include-optional`).
+@derive(Eq, Show, Copy)
+pub struct UsesInclude { build: bool, tests: bool, optional: bool }
+
+/// Homebrew's `Search.simplify_string`: lower case, and only letters, digits, `@` and `+` kept.
+pub fn simplify(s: str) -> str {
+    let out = ""
+    let low = s.lower()
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        // an ASCII byte is a whole character, so the one-byte slice is one
+        if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 64u8 || b == 43u8 { out = "${out}${low[i..i + 1]}" }
+    }
+    out
+}
+
+/// A number padded so that text order is numeric order; text stays as it is.
+fn padded(part: str) -> str {
+    let digits = part.len() > 0
+    for i in 0..part.len() { if part.byte(i) < 48u8 || part.byte(i) > 57u8 { digits = false } }
+    if digits && part.len() < 8 { "${std.text.repeat("0", 8 - part.len())}${part}" } else { part.clone() }
+}
+
+/// Homebrew sorts a search result by `[base name, version]` of `name@version`, a formula without a version first: `python` before `python@3.9` before `python@3.12`.
+fn sort_key(name: str) -> str {
+    let at = name.find("@") ?? name.len()
+    let base: str = name[0..at].clone()
+    let ver: str = if at < name.len() { name[at + 1..name.len()].clone() } else { "0" }
+    let parts: Vec<str> = []
+    for p in std.text.split(ver, ".") { parts.push(padded(p)) }
+    "${base}\u{1}${std.text.join(parts, ".")}"
+}
+
+/// The names (and aliases) of `entries` that contain `query` once both are simplified, sorted as Homebrew does. A formula is listed by the name that matched.
+pub fn search_names(entries: Vec<decant.sig.Summary>, query: str) -> Vec<str> {
+    let want = simplify(query)
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for e in entries {
+        let names: Vec<str> = [e.name.clone()]
+        for a in e.aliases { names.push(a.clone()) }
+        for n in names {
+            if simplify(n).contains(want) && !seen.contains(n.clone()) { seen.insert(n.clone()); out.push(n.clone()) }
+        }
+    }
+    out.sort_by_key(|n| sort_key(n))
+    out
+}
+
+/// `search --desc`: the formulae whose description contains `query`, as `name: description`, by name.
+pub fn search_descriptions(entries: Vec<decant.sig.Summary>, query: str) -> Vec<str> {
+    let want = simplify(query)
+    let hits: Vec<decant.sig.Summary> = []
+    for e in entries { if simplify(e.desc).contains(want) { hits.push(e.clone()) } }
+    hits.sort_by_key(|e| sort_key(e.name))
+    let out: Vec<str> = []
+    for h in hits { out.push("${h.name}: ${h.desc}") }
+    out
+}
+
+/// The nodes of the index for `uses`: each formula with its run-time dependencies and the kinds `include` adds.
+pub fn graph_of(entries: Vec<decant.sig.Summary>, include: UsesInclude) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for e in entries {
+        let deps = e.deps.clone()
+        if include.build { for d in e.build { deps.push(d.clone()) } }
+        if include.tests { for d in e.tests { deps.push(d.clone()) } }
+        if include.optional { for d in e.optional { deps.push(d.clone()) } }
+        out.push(Node { name: e.name.clone(), deps })
+    }
+    out
+}
+
+/// The nodes that depend on `target`, directly or, with `recursive`, through other dependents too.
+fn dependents_of_one(graph: Vec<Node>, target: str, recursive: bool) -> Set<str> {
+    let found: Set<str> = Set.new()
+    let frontier: Vec<str> = [target.clone()]
+    loop {
+        let next: Vec<str> = []
+        for n in graph {
+            if found.contains(n.name.clone()) { continue }
+            let hit = false
+            for f in frontier { if n.deps.contains(f.clone()) { hit = true } }
+            if hit { found.insert(n.name.clone()); next.push(n.name.clone()) }
+        }
+        if !recursive || next.len() == 0 { break }
+        frontier = next
+    }
+    found
+}
+
+/// What Homebrew's `brew uses NAME...` lists: the formulae that depend on every one of `targets` (the intersection), sorted by name.
+pub fn dependents(graph: Vec<Node>, targets: Vec<str>, recursive: bool) -> Vec<str> {
+    let common: Option<Set<str>> = .None
+    for t in targets {
+        let one = dependents_of_one(graph, t, recursive)
+        match common {
+            .None => { common = .Some(one) },
+            .Some(prev) => {
+                let both: Set<str> = Set.new()
+                for x in prev.items_view() { if one.contains(x.clone()) { both.insert(x.clone()) } }
+                common = .Some(both)
+            },
+        }
+    }
+    let out: Vec<str> = []
+    match common { .Some(c) => { for x in c.items_view() { out.push(x.clone()) } }, .None => {} }
+    out.sort_by_key(|n| n.clone())
+    out
+}
+
+/// The installed formulae as nodes, each with what its linked keg (else its newest) depends on: `uses --installed` reads the ledger and no network.
+pub fn installed_graph(prefix: str) -> Vec<Node> needs { std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let out: Vec<Node> = []
+    for i in installed_view(mut db)? { out.push(Node { name: i.name.clone(), deps: i.deps.clone() }) }
+    out
+}

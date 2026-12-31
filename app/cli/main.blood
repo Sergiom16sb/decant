@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] [--verify-index] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
+//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -391,21 +391,71 @@ priv fn libc_host(r: Resolved) -> decant.core.Host needs { std.sys.Stdio, std.sy
 
 priv fn serve(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
     let host = libc_host(r).with_post(r.post)
+    if needs_index(r.cmd) { return serve_browse(r) }
     if r.verify_index && reads_index(r.cmd) { return serve_signed(r, host) }
     provide { decant.app.RegistryCached(r.root.clone(), CACHE_SECONDS), decant.post.PostLive } { dispatch(r.cmd, r.root, host, r.auto) }
+}
+
+/// The signed index, fetched or from the cache and verified; the status to end with when it is not (2 for a signature that does not verify, 1 for a failure to fetch it).
+priv fn open_signed(r: Resolved) -> Result<decant.app.OpenedIndex, u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+    let opened = try { decant.app.open_index(r.root, CACHE_SECONDS, decant.sig.homebrew_keys())? } catch {
+        e => {
+            err(decant.app.render_index_error(e.clone()))
+            return .Err(match e { decant.app.IndexError.Rejected { .. } => 2, decant.app.IndexError.Net { .. } => 1 })
+        }
+    }
+    match opened.note { .Some(n) => { err(n) }, .None => {} }
+    .Ok(opened)
 }
 
 /// `--verify-index`: the formulae come from the signed index, and nothing else (ADR-0021). A signature that does not verify ends the
 /// command with a refusal (2); an index that cannot be fetched, with a failure (1). Neither falls back to the unsigned per-formula JSON.
 priv fn serve_signed(r: Resolved, host: decant.core.Host) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.post.Confined, decant.core.Registry, decant.core.Interrupt, std.tasks.Tasks } {
-    let opened = try { decant.app.open_index(r.root, CACHE_SECONDS, decant.sig.homebrew_keys())? } catch {
-        e => {
-            err(decant.app.render_index_error(e.clone()))
-            return match e { decant.app.IndexError.Rejected { .. } => 2, decant.app.IndexError.Net { .. } => 1 }
+    let opened = match open_signed(r) { .Ok(o) => o, .Err(code) => { return code } }
+    provide { decant.app.RegistrySigned(move opened.index), decant.post.PostLive } { dispatch(r.cmd, r.root, host, r.auto) }
+}
+
+/// `search` and `uses` read every formula, so they read the signed index (ADR-0033): `uses --installed` without `--include-*` needs the ledger only.
+priv fn needs_index(cmd: Cmd) -> bool {
+    match cmd { .Search { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
+}
+
+priv fn serve_browse(r: Resolved) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+    let opened = match open_signed(r) { .Ok(o) => o, .Err(code) => { return code } }
+    let entries = match opened.index.summaries() { .Ok(es) => es, .Err(why) => { err("the formula index is not readable: ${why.text()}"); return 2 } }
+    match r.cmd {
+        .Search { query, desc } => do_search(entries, query, desc),
+        .Uses { names, recursive, include, .. } => do_uses(opened.index, entries, names, recursive, include),
+        _ => 1,
+    }
+}
+
+/// `search`: names (and aliases) that contain the text, or with `--desc` the formulae whose description does. Nothing found is a failure, as in Homebrew. Regular expressions
+/// (`/text/`) need an engine Blood's std does not have: they are refused.
+priv fn do_search(entries: Vec<decant.sig.Summary>, query: str, desc: bool) -> u8 needs { std.sys.Stdio } {
+    if query.len() > 1 && query.starts_with("/") && query.ends_with("/") { err("search does not take a regular expression (/.../) yet"); return 2 }
+    let found = if desc { decant.app.search_descriptions(entries, query) } else { decant.app.search_names(entries, query) }
+    if found.len() == 0 { err("no formulae found for \"${query}\""); return 1 }
+    lines(found)
+    0
+}
+
+/// `uses NAME...`: from the index, or with `--installed` (and no `--include-*`) from the ledger. A name that is neither a formula nor an alias is refused.
+priv fn do_uses(index: decant.sig.SignedIndex, entries: Vec<decant.sig.Summary>, raw: Vec<str>, recursive: bool, include: decant.app.UsesInclude) -> u8 needs { std.sys.Stdio } {
+    let targets: Vec<str> = []
+    for n in raw {
+        if index.formula_json(n).is_some() { targets.push(n.clone()) } else {
+            match index.resolve(n) { .Some(real) => { targets.push(real) }, .None => { err("no available formula with the name \"${n}\""); return 2 } }
         }
     }
-    match opened.note { .Some(n) => { err(n) }, .None => {} }
-    provide { decant.app.RegistrySigned(move opened.index), decant.post.PostLive } { dispatch(r.cmd, r.root, host, r.auto) }
+    lines(decant.app.dependents(decant.app.graph_of(entries, include), targets, recursive))
+    0
+}
+
+priv fn do_uses_installed(prefix: str, raw: Vec<str>, recursive: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let graph = try { decant.app.installed_graph(prefix)? } catch { e => { return code_of(e) } }
+    lines(decant.app.dependents(graph, raw, recursive))
+    0
 }
 
 priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, decant.post.Confined, decant.core.Registry, std.tasks.Tasks } {
@@ -424,6 +474,8 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Postinstall { names } => do_postinstall(root, host, names),
         .Rollback { name } => do_rollback(root, host.built_for, name),
         .Unlink { names } => do_unlink(root, names),
+        .Uses { names, recursive, .. } => do_uses_installed(root, names, recursive),
+        .Search { .. } => 1,
         .Pin { names } => do_pin(root, names, true),
         .Unpin { names } => do_pin(root, names, false),
         .Link { names, force } => do_link(root, host.built_for, names, force),

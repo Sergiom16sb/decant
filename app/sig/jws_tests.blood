@@ -261,3 +261,10 @@ test "alias fields that are not lists of strings are ignored, not refused" {
     assert idx.resolve("b") == .Some("a")
     assert idx.resolve("x") == .None
 }
+
+test "summaries: each formula's name, aliases, description and the four kinds of dependency; what is missing or not a list is empty" {
+    let payload = "[{\"name\":\"a\",\"aliases\":[\"aa\"],\"desc\":\"The a tool\",\"dependencies\":[\"x\",\"y\"],\"build_dependencies\":[\"b\"],\"test_dependencies\":[\"t\"],\"optional_dependencies\":[\"o\"]},{\"name\":\"c\",\"desc\":null,\"dependencies\":\"x\"}]"
+    let idx = index_of(signed(payload, "homebrew-1", HEADER_JSON)?)?
+    let got = match idx.summaries() { .Ok(s) => s, .Err(_) => { fail std.NotFound {} } }
+    assert got == [Summary { name: "a", aliases: ["aa"], desc: "The a tool", deps: ["x", "y"], build: ["b"], tests: ["t"], optional: ["o"] }, Summary { name: "c", aliases: [], desc: "", deps: [], build: [], tests: [], optional: [] }]
+}

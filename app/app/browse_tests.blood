@@ -1,0 +1,65 @@
+namespace decant.app
+
+// `search` and `uses` (docs/adr/0033).
+
+fn sm(name: str, aliases: Vec<str>, desc: str, deps: Vec<str>) -> decant.sig.Summary {
+    decant.sig.Summary { name: name.clone(), aliases: aliases.clone(), desc: desc.clone(), deps: deps.clone(), build: [], tests: [], optional: [] }
+}
+
+fn catalog() -> Vec<decant.sig.Summary> {
+    [sm("python@3.12", ["python3.12"], "Interpreted language", ["openssl@3"]), sm("python@3.9", [], "Interpreted language", ["openssl@3"]),
+     sm("python@3.15", ["python", "python3"], "Interpreted language", ["openssl@3"]), sm("pyright", [], "Type checker", ["node"]),
+     sm("jq", [], "Lightweight JSON processor", ["oniguruma"]), sm("jo", [], "JSON output from a shell", []), sm("gtk+3", [], "Toolkit", []), sm("gtk4", [], "Toolkit 4", []), sm("openssl@3", [], "Cryptography and SSL/TLS Toolkit", ["ca-certificates"])]
+}
+
+test "search: names and aliases that contain the text, case and punctuation ignored, versions in order" {
+    assert search_names(catalog(), "PYTHON") == ["python", "python@3.9", "python@3.12", "python@3.15", "python3", "python3.12"]
+    assert search_names(catalog(), "py-thon") == ["python", "python@3.9", "python@3.12", "python@3.15", "python3", "python3.12"]
+    assert search_names(catalog(), "jq") == ["jq"]
+    assert search_names(catalog(), "nothing") == []
+    assert search_names(catalog(), "gtk+") == ["gtk+3"]
+    assert search_names(catalog(), "gtk") == ["gtk+3", "gtk4"]
+    assert search_names(catalog(), "@3") == ["openssl@3", "python@3.9", "python@3.12", "python@3.15"]
+}
+
+test "search --desc: the formulae whose description contains the text, as name: description" {
+    assert search_descriptions(catalog(), "json") == ["jo: JSON output from a shell", "jq: Lightweight JSON processor"]
+    assert search_descriptions(catalog(), "ssl tls") == ["openssl@3: Cryptography and SSL/TLS Toolkit"]
+    assert search_descriptions(catalog(), "jq") == []
+}
+
+fn graph() -> Vec<Node> {
+    [Node { name: "app", deps: ["lib", "tool"] }, Node { name: "tool", deps: ["lib"] }, Node { name: "plug", deps: ["app"] }, Node { name: "lib", deps: ["base"] }, Node { name: "other", deps: ["base", "tool"] }, Node { name: "base", deps: [] }]
+}
+
+test "uses: the direct dependents, then through the others with recursive, and the intersection of several names" {
+    assert dependents(graph(), ["lib"], false) == ["app", "tool"]
+    assert dependents(graph(), ["lib"], true) == ["app", "other", "plug", "tool"]
+    assert dependents(graph(), ["base"], false) == ["lib", "other"]
+    assert dependents(graph(), ["lib", "tool"], false) == ["app"]
+    assert dependents(graph(), ["lib", "tool"], true) == ["app", "other", "plug"]
+    assert dependents(graph(), ["plug"], true) == []
+    assert dependents(graph(), ["nothing"], true) == []
+}
+
+test "uses: build, test and optional dependencies count only when asked, and a cycle ends" {
+    let es: Vec<decant.sig.Summary> = [decant.sig.Summary { name: "a", aliases: [], desc: "", deps: ["x"], build: ["b"], tests: ["t"], optional: ["o"] }]
+    assert dependents(graph_of(es, UsesInclude { build: false, tests: false, optional: false }), ["b"], false) == []
+    assert dependents(graph_of(es, UsesInclude { build: false, tests: false, optional: false }), ["t"], false) == []
+    assert dependents(graph_of(es, UsesInclude { build: false, tests: false, optional: false }), ["o"], false) == []
+    assert dependents(graph_of(es, UsesInclude { build: true, tests: false, optional: false }), ["b"], false) == ["a"]
+    assert dependents(graph_of(es, UsesInclude { build: false, tests: true, optional: false }), ["t"], false) == ["a"]
+    assert dependents(graph_of(es, UsesInclude { build: false, tests: false, optional: true }), ["o"], false) == ["a"]
+    assert dependents(graph_of(es, UsesInclude { build: true, tests: true, optional: true }), ["x"], false) == ["a"]
+    let loop_: Vec<Node> = [Node { name: "p", deps: ["q"] }, Node { name: "q", deps: ["p"] }]
+    assert dependents(loop_, ["p"], true) == ["p", "q"]
+}
+
+test "uses --installed: the ledger says what the installed formulae need, with no network" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        assert dependents(installed_graph(PREFIX)?, ["lib"], true) == ["tool"]
+        assert dependents(installed_graph(PREFIX)?, ["tool"], true) == []
+    }
+}
