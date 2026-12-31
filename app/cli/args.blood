@@ -14,6 +14,9 @@ pub enum Cmd {
     Rollback { name: str },
     Unlink { names: Vec<str> },
     Pin { names: Vec<str> },
+    /// `search TEXT [--desc]`: the words are joined with a space, as Homebrew does.
+    Search { query: str, desc: bool },
+    Uses { names: Vec<str>, recursive: bool, installed: bool, include: decant.app.UsesInclude },
     Unpin { names: Vec<str> },
     Link { names: Vec<str>, force: bool },
     List,
@@ -55,7 +58,7 @@ fn is_flag(s: str) -> bool { s.len() > 1 && s.byte(0) == 45u8 }
 
 /// The commands that read formula metadata from the registry, and so from the signed index when `--verify-index` is on.
 pub fn reads_index(cmd: Cmd) -> bool {
-    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, _ => false }
+    match cmd { .Install { .. } => true, .Upgrade { .. } => true, .Reinstall { .. } => true, .Postinstall { .. } => true, .Doctor { deps, .. } => deps, .Info { .. } => true, .Outdated { .. } => true, .Deps { .. } => true, .Search { .. } => true, .Uses { installed, include, .. } => !installed || include.build || include.tests || include.optional, _ => false }
 }
 
 /// `--prefix DIR` and `--verify-index` may come before or after the command word; every other flag belongs to a command.
@@ -160,6 +163,17 @@ fn parse_keg_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             let names = split_flags(tail, [], mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "unlink" }) }
             .Ok(Cmd.Unlink { names })
+        },
+        "search" => {
+            let words = split_flags(tail, ["--desc", "--formula", "--formulae"], mut found)?
+            if words.len() == 0 { return .Err(UsageError.MissingName { cmd: "search" }) }
+            .Ok(Cmd.Search { query: std.text.join(words, " "), desc: has(found, "--desc") })
+        },
+        "uses" => {
+            let names = split_flags(tail, ["--recursive", "--installed", "--include-build", "--include-test", "--include-optional", "--formula", "--formulae"], mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "uses" }) }
+            .Ok(Cmd.Uses { names, recursive: has(found, "--recursive"), installed: has(found, "--installed"),
+                include: decant.app.UsesInclude { build: has(found, "--include-build"), tests: has(found, "--include-test"), optional: has(found, "--include-optional") } })
         },
         "pin" => {
             let names = split_flags(tail, [], mut found)?

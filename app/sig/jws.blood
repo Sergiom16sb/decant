@@ -198,6 +198,38 @@ fn other_names(el: std.json.DocNode, list: str, name: str, mut others: Map<str, 
     }
 }
 
+/// What `search` and `uses` read of each formula: its name and aliases, its description, and the names it depends on at run time (`dependencies`) and, for `uses --include-*`,
+/// at build, test and optional.
+@derive(Eq, Show)
+pub struct Summary { name: str, aliases: Vec<str>, desc: str, deps: Vec<str>, build: Vec<str>, tests: Vec<str>, optional: Vec<str> }
+
+fn strings_at(el: std.json.DocNode, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let arr = match el.get(key) { .Some(a) => a, .None => { return out } }
+    if !arr.is_array() { return out }
+    let it = arr.elems()
+    loop {
+        let one = match it.next(arr) { .Some(x) => x, .None => { break } }
+        match one.as_str() { .Some(t) => { out.push(t) }, .None => {} }
+    }
+    out
+}
+
+/// One `Summary` per formula, in the order of the payload. Reads the payload again (the index keeps formulae as text), so it is for the commands that look at all of them.
+pub fn SignedIndex.summaries(i: SignedIndex) -> Result<Vec<Summary>, Refusal> {
+    let doc = std.json.Doc.parse_bytes_with(i.payload, std.json.ParseOptions { max_depth: MAX_DEPTH, ..std.json.ParseOptions {} }) catch { std.json.Bad { .. } => { return .Err(Refusal.BadPayload) } }
+    let root = doc.root()
+    let out: Vec<Summary> = []
+    let elems = root.elems()
+    loop {
+        let el = match elems.next(root) { .Some(e) => e, .None => { break } }
+        let name = match el.get("name") { .Some(n) => match n.as_str() { .Some(s) => s, .None => { continue } }, .None => { continue } }
+        let desc = match el.get("desc") { .Some(d) => match d.as_str() { .Some(s) => s, .None => "" }, .None => "" }
+        out.push(Summary { name, aliases: strings_at(el, "aliases"), desc, deps: strings_at(el, "dependencies"), build: strings_at(el, "build_dependencies"), tests: strings_at(el, "test_dependencies"), optional: strings_at(el, "optional_dependencies") })
+    }
+    .Ok(out)
+}
+
 fn index_payload(move payload: str) -> Result<SignedIndex, Refusal> {
     let scanned = scan_payload(payload)?
     .Ok(SignedIndex { payload: payload, slots: scanned.0, others: scanned.1 })
