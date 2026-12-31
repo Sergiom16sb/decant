@@ -1,0 +1,35 @@
+namespace decant.core
+
+// docs/adr/0042: `link_overwrite`.
+
+fn listing(paths: str) -> Formula fails { FormulaError } {
+    Formula.from_json("{\"name\":\"foo\",\"versions\":{\"stable\":\"1.0\"},\"revision\":0,\"dependencies\":[],\"keg_only\":false,\"post_install_defined\":false,\"link_overwrite\":${paths}}")?
+}
+
+test "link_overwrite: a pattern's star stands for any run of characters, slashes included, and the rest is exact" {
+    assert any_star_match("bin/foo*", "bin/foo") && any_star_match("bin/foo*", "bin/foobar") && !any_star_match("bin/foo*", "bin/fo")
+    assert any_star_match("lib/libz.*", "lib/libz.so.1") && !any_star_match("lib/libz.*", "lib/libzz.so")
+    assert any_star_match("include/EGL/*", "include/EGL/egl.h") && any_star_match("share/man/man*/*ssl.gz", "share/man/man1/openssl.gz") && !any_star_match("share/man/man*/*ssl.gz", "share/man/man1/openssl.1")
+    assert any_star_match("*", "a/b/c") && any_star_match("a*b*c", "aXXbYYc") && !any_star_match("a*b*c", "aXXbYY")
+    assert any_star_match("", "") && !any_star_match("", "a") && any_star_match("a", "a") && !any_star_match("a", "ab")
+}
+
+test "link_overwrite: a path is allowed when it is listed, is under a listed directory, or matches a listed pattern" {
+    let f = listing("[\"bin/dwp\", \"lib/mono\", \"share/doc/groonga/\", \"include/ggml*\", \"lib/libz.*\"]")?
+    assert f.overwrites("bin/dwp") && !f.overwrites("bin/dwpx") && !f.overwrites("bin")
+    assert f.overwrites("lib/mono/4.5/x.dll") && f.overwrites("lib/mono") && !f.overwrites("lib/monolith")
+    assert f.overwrites("share/doc/groonga/README") && f.overwrites("share/doc/groonga") == false
+    assert f.overwrites("include/ggml.h") && f.overwrites("include/ggml-backend.h") && !f.overwrites("include/gguf.h")
+    assert f.overwrites("lib/libz.so.1") && !f.overwrites("lib/libpng.so")
+    assert !listing("[]")?.overwrites("bin/x")
+}
+
+test "link_overwrite: entries that are not relative text paths are dropped, and at most MAX_OVERWRITE are read" {
+    let f = listing("[\"ok/one\", \"/etc/passwd\", \"../escape\", \"a/../b\", 7, null, \"\", \"fine*\"]")?
+    assert f.link_overwrite == ["ok/one", "fine*"]
+    assert !f.overwrites("/etc/passwd") && !f.overwrites("../escape")
+    assert listing("\"bin/x\"")?.link_overwrite == [] && listing("null")?.link_overwrite == []
+    let many: Vec<str> = []
+    for i in 0..(MAX_OVERWRITE + 5) { many.push("\"p${i}\"") }
+    assert listing("[${std.text.join(many, ",")}]")?.link_overwrite.len() == MAX_OVERWRITE
+}

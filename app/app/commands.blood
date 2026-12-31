@@ -371,7 +371,7 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     let family = decant.core.versioned_link(s.formula, reason, names_present(mut db)?)
     let keg_only = match family { .Link => false, _ => s.formula.keg_only }
     if !keg_only { unlink_family(mut db, prefix, s.formula.name, mut report.post)? }
-    let staged = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, reason, keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+    let staged = install_over(mut db, prefix, host, s, reason, keg_only, digest, mut report.post)?
     match family { .Link => { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }, _ => {} }
     record_scheme(mut db, staged.id, s.formula)?
     link_aliases_of(mut db, prefix, staged.id, s.formula, mut report.post)?
@@ -639,10 +639,10 @@ fn upgrade_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, n:
         if cur.auto_linked { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }
         record_scheme(mut db, staged.id, s.formula)?
         own_interpreters(prefix, host, s.formula, mut lines)
-        switch_to(mut db, prefix, host.built_for, s.formula.name, s.formula.version) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        switch_over(mut db, prefix, host, s.formula, mut lines)?
         link_aliases_of(mut db, prefix, staged.id, s.formula, mut lines)?
     } else {
-        let dep = install_keg(mut db, prefix, host.built_for, digest, s.formula.name, s.formula.version, decant.core.Reason.Dependency, s.formula.keg_only, s.deps, now_secs()) catch { e => { fail UseError.Install { name: name.clone(), why: e } } }
+        let dep = install_over(mut db, prefix, host, s, decant.core.Reason.Dependency, s.formula.keg_only, digest, mut lines)?
         record_scheme(mut db, dep.id, s.formula)?
         link_aliases_of(mut db, prefix, dep.id, s.formula, mut lines)?
         own_interpreters(prefix, host, s.formula, mut lines)

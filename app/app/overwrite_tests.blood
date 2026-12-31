@@ -1,0 +1,106 @@
+namespace decant.app
+
+// docs/adr/0042: `link_overwrite`, at install and at upgrade.
+
+/// A bottle of `name` with each of `files` under `bin/`.
+fn bottle_with_bins(name: str, version: str, files: Vec<(str, str)>) -> Vec<u8> fails { tar.Error } {
+    let entries: Vec<Ent> = [tar_dir(name), tar_dir("${name}/${version}"), tar_dir("${name}/${version}/bin")]
+    for f in files { entries.push(tar_file("${name}/${version}/bin/${f.0}", f.1)) }
+    std.compress.gzip.compress(tarball(entries)?.view_of())
+}
+
+fn published_bins(name: str, version: str, files: Vec<(str, str)>, extra: str) -> Pub fails { tar.Error } {
+    let bytes = bottle_bytes_of(name, version, files)?
+    let sha = sha_hex(bytes)
+    Pub { json: (name.clone(), formula_text(name, version, [], sha, ":any_skip_relocation").replace("\"keg_only\":false", "\"keg_only\":false${extra}")), blob: (sha, bytes) }
+}
+
+fn bottle_bytes_of(name: str, version: str, files: Vec<(str, str)>) -> Vec<u8> fails { tar.Error } { bottle_with_bins(name, version, files)? }
+
+fn strays(files: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${PREFIX}/bin")?
+    for f in files { std.sys.Fs.write("${PREFIX}/bin/${f.0}", std.bytes.of_str(f.1))? }
+}
+
+fn overwrite_of(paths: str) -> str { ",\"link_overwrite\":${paths}" }
+
+test "link_overwrite: a file in the way that the formula lists is moved to cache/Backup, the keg is linked, and the note says so" {
+    let w = registry_of([published_bins("tool", "1.0", [("tool", "TOOL1")], overwrite_of("[\"bin/tool\"]"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        strays([("tool", "STRAY")])?
+        let r = try_install(["tool"])?
+        let rep = report_of(r)
+        assert list_kegs(PREFIX)? == ["tool 1.0 linked direct"]
+        assert read("bin/tool")? == "TOOL1"
+        assert read("cache/Backup/bin/tool")? == "STRAY"
+        assert rep.post.notes == ["tool: these files were overwritten during the link step:\n  bin/tool\nThey have been backed up to: ${PREFIX}/cache/Backup"]
+    }
+}
+
+test "link_overwrite: a pattern or a directory lists several files, and an earlier backup is not lost" {
+    let w = registry_of([published_bins("tool", "1.0", [("tool", "TOOL1"), ("tool-x", "X1")], overwrite_of("[\"bin/tool*\"]"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        std.sys.Fs.make_dir_all("${PREFIX}/cache/Backup/bin")?
+        std.sys.Fs.write("${PREFIX}/cache/Backup/bin/tool", std.bytes.of_str("OLDER"))?
+        strays([("tool", "S1"), ("tool-x", "S2")])?
+        let _ = try_install(["tool"])?
+        assert read("bin/tool")? == "TOOL1" && read("bin/tool-x")? == "X1"
+        assert read("cache/Backup/bin/tool")? == "OLDER" && read("cache/Backup/bin/tool.1")? == "S1" && read("cache/Backup/bin/tool-x")? == "S2"
+    }
+}
+
+test "link_overwrite: when one file in the way is not listed nothing is moved and the install is refused as before" {
+    let w = registry_of([published_bins("tool", "1.0", [("tool", "TOOL1"), ("other", "O1")], overwrite_of("[\"bin/tool\"]"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        strays([("tool", "S1"), ("other", "S2")])?
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.Install { why: InstallError.Link { why: LinkError.Conflicts { paths, .. } }, .. }) => paths.contains("bin/other") && paths.contains("bin/tool"), _ => false }
+        assert read("bin/tool")? == "S1" && read("bin/other")? == "S2" && !std.sys.Fs.exists("${PREFIX}/cache/Backup")?
+        assert list_kegs(PREFIX)?.len() == 0
+    }
+}
+
+test "link_overwrite: a file that another keg of the ledger owns is never taken over, whatever the list says" {
+    let w = registry_of([published("rival", "1.0", [], "RIVAL")?, published_bins("tool", "1.0", [("rival", "T")], overwrite_of("[\"bin/rival\"]"))?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["rival"])?
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.Install { why: InstallError.Link { why: LinkError.Conflicts { held, .. } }, .. }) => held.len() == 1 && held[0].1 == "rival", _ => false }
+        assert read("bin/rival")? == "RIVAL" && !std.sys.Fs.exists("${PREFIX}/cache/Backup")?
+        assert list_kegs(PREFIX)? == ["rival 1.0 linked direct"]
+    }
+}
+
+test "link_overwrite: at upgrade, a file that the new version links and that is in the way is moved aside; one that is not listed refuses the upgrade of that formula" {
+    let old = registry_of([published_bins("tool", "1.0", [("tool", "T1")], "")?])
+    let new = registry_of([published_bins("tool", "1.1", [("tool", "T11"), ("extra", "E11")], overwrite_of("[\"bin/extra\"]"))?])
+    let bad = registry_of([published_bins("tool", "1.1", [("tool", "T11"), ("extra", "E11")], "")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(old.0.clone(), old.1.clone()) } { let _ = try_install(["tool"])? }
+        strays([("extra", "STRAY")])?
+        provide { FakeRegistry(bad.0.clone(), bad.1.clone()) } {
+            let r: Result<(Vec<str>, PostLines, Vec<str>), UseError> = try { .Ok(upgrade_formulae(PREFIX, host()?, [], true)?) } catch { UseError.Install { name, why } => .Err(UseError.Install { name, why }), UseError.Io { what } => .Err(UseError.Io { what }), decant.core.PrefixError.Root => .Err(UseError.Io { what: "root" }), e => .Err(UseError.Io { what: "other" }) }
+            assert match r { .Err(UseError.Install { name, .. }) => name == "tool", _ => false }
+            assert read("bin/extra")? == "STRAY" && read("bin/tool")? == "T1"
+        }
+        provide { FakeRegistry(new.0.clone(), new.1.clone()) } {
+            let got = upgrade_with(decant.core.Deny.none())
+            assert std.text.join(got.0, "|") == "tool 1.0 -> 1.1"
+            assert got.1.notes.len() == 1 && got.1.notes[0].starts_with("tool: these files were overwritten during the link step:\n  bin/extra")
+        }
+        assert read("bin/extra")? == "E11" && read("bin/tool")? == "T11" && read("cache/Backup/bin/extra")? == "STRAY"
+    }
+}
+
+test "link_overwrite: what was moved aside can be put back where it was, directories and all" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("${PREFIX}/lib/deep")?
+        std.sys.Fs.write("${PREFIX}/lib/deep/a", std.bytes.of_str("A"))?
+        std.sys.Fs.write("${PREFIX}/lib/b", std.bytes.of_str("B"))?
+        let moved = take_aside(PREFIX, ["lib/deep/a", "lib/b"])?
+        assert moved.len() == 2 && !std.sys.Fs.exists("${PREFIX}/lib/b")? && !std.sys.Fs.exists("${PREFIX}/lib/deep/a")?
+        assert read("cache/Backup/lib/deep/a")? == "A" && read("cache/Backup/lib/b")? == "B"
+        put_back(PREFIX, moved)
+        assert read("lib/deep/a")? == "A" && read("lib/b")? == "B" && !std.sys.Fs.exists("${PREFIX}/cache/Backup/lib/b")?
+    }
+}
