@@ -20,3 +20,7 @@ Status: accepted, 2026-12-31 (the owner's decisions on [ADR-0054](0054-release-p
 ## Tests
 
 None of its own, as for ADR-0054. The version rule and the attestation are tried by running the workflow.
+
+**Seen live (2026-12-31).** `workflow_dispatch` on the release branch ([run 53010630385](https://github.com/Sergiom16sb/decant/actions/runs/53010630385)): the three builds and `attest` passed, `draft release` was skipped as it is without a tag. I downloaded the three archives: `gh attestation verify ARCHIVE --repo Sergiom16sb/decant` exits 0 for each, and 1 for the x86_64 archive with one byte appended; `shasum -a 256 -c` on the x86_64 archive is OK; its `decant version` prints `decant 0.1.0`; it holds the decant and Blood licences and notices.
+
+**Not checked:** the `draft` job (it needs a tag, and a tag is public: not run), the `xattr` instruction on a real Mac, and `gh attestation verify` of a **released** (not artifact) archive.
