@@ -1,0 +1,37 @@
+namespace decant.core
+
+// docs/adr/0062: the architecture a bottle was built for, recorded in the ledger so that a keg from
+// another CPU can be refused (ADR-0059 B04b). Pure: the host's architecture is passed in.
+
+/// The architecture of a bottle tag: `x86_64` for `x86_64_*`, `arm64` for `arm64_*`; an `all` bottle is
+/// architecture-independent and takes the host's architecture, as Homebrew's receipt does.
+pub fn bottle_arch(tag: BottleTag, host_arch: str) -> str {
+    let name = tag.name()
+    if name.starts_with("x86_64") { "x86_64" }
+    else if name.starts_with("arm64") { "arm64" }
+    else { host_arch.clone() }
+}
+
+/// The architecture a keg is taken to have: what the ledger recorded, or the host's when the row is
+/// from before schema 6 (`""`, ADR-0059).
+pub fn effective_arch(recorded: str, host_arch: str) -> str {
+    if recorded.len() == 0 { host_arch.clone() } else { recorded.clone() }
+}
+
+/// Whether a keg built for `recorded` was built for another CPU than `host_arch`. A row from before
+/// schema 6 is the host's architecture and never differs.
+pub fn arch_differs(recorded: str, host_arch: str) -> bool {
+    effective_arch(recorded, host_arch) != host_arch
+}
+
+/// Whether `s` is what the ledger may hold in `kegs.arch`: empty, or a short lower-case CPU name.
+pub fn arch_ok(s: str) -> bool {
+    if s.len() == 0 { return true }
+    if s.len() > 16 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if !ok { return false }
+    }
+    true
+}

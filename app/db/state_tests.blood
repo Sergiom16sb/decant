@@ -57,7 +57,7 @@ test "a keg round-trips with its dependencies, and dependents are found" {
         defer db.close()
         let id = add_keg(mut db, nm("wget")?, ver("1.25.0_1")?, dg("b")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 100, [nm("openssl@3")?, nm("libidn2")?])?
         let k = keg_by_id(mut db, id)?
-        assert k == .Some(decant.core.Keg { id, name: nm("wget")?, version: ver("1.25.0_1")?, store: dg("b")?, reason: decant.core.Reason.Direct, keg_only: false, auto_linked: false, scheme: 0, state: decant.core.KegState.Linked })
+        assert k == .Some(decant.core.Keg { id, name: nm("wget")?, version: ver("1.25.0_1")?, store: dg("b")?, reason: decant.core.Reason.Direct, keg_only: false, auto_linked: false, scheme: 0, arch: "", state: decant.core.KegState.Linked })
         assert dependents_of(mut db, nm("openssl@3")?)?.len() == 1
         assert dependents_of(mut db, nm("zlib")?)?.len() == 0
         assert kegs_named(mut db, nm("wget")?)?.len() == 1
@@ -204,8 +204,27 @@ test "schema 1 to the latest: an old state file keeps its kegs, none of them keg
         assert !kegs[0].keg_only
         assert !kegs[0].auto_linked
         assert kegs[0].scheme == 0
+        assert kegs[0].arch == ""
+        assert decant.core.effective_arch(kegs[0].arch, "x86_64") == "x86_64"
+        assert !decant.core.arch_differs(kegs[0].arch, "x86_64")
         assert stored_version(mut db.db)? == SCHEMA_VERSION
         assert all_pins(mut db)? == []
+    }
+}
+
+test "arch: recorded after the keg and read back with it, while a row made before schema 6 stays empty and is taken as the host's" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = open_test()?
+        defer db.close()
+        let a = add_keg(mut db, nm("a")?, ver("1")?, dg("a")?, decant.core.Reason.Direct, false, decant.core.KegState.Linked, 1, [])?
+        assert match keg_by_id(mut db, a)? { .Some(k) => k.arch == "", .None => false }
+        set_arch(mut db, a, "x86_64")?
+        let got = match keg_by_id(mut db, a)? { .Some(k) => k, .None => { assert false; return } }
+        assert got.arch == "x86_64"
+        assert decant.core.effective_arch(got.arch, "x86_64") == "x86_64"
+        assert decant.core.effective_arch(got.arch, "arm64") == "x86_64"
+        assert decant.core.arch_differs(got.arch, "arm64")
+        assert failure_of(try { set_arch(mut db, a, "X86/64")?; .Ok(1) } catch { e => .Err(e) }) == .Some(DbError.Corrupt { what: "keg arch" })
     }
 }
 

@@ -85,6 +85,52 @@ test "install: an installed dependency is not fetched again" {
     }
 }
 
+test "B04b: a keg of the same architecture installs, and the ledger records the architecture of each keg" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let r = try_install(["tool"])?
+        assert match r { .Ok(_) => true, .Err(_) => false }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        let db = open_db()?
+        defer decant.db.State.close(move db)
+        let kegs = decant.db.all_kegs(mut db)?
+        assert kegs.len() == 2
+        for k in kegs { assert k.arch == "x86_64" }
+    }
+}
+
+fn force_lib_arch(arch: str) needs { std.sys.Fs } fails { decant.db.DbError, decant.core.NameError } {
+    let db = open_db()?
+    defer decant.db.State.close(move db)
+    let lib = decant.db.kegs_named(mut db, nm("lib")?)?[0].clone()
+    decant.db.set_arch(mut db, lib.id, arch)?
+}
+
+test "B04b: a dependency built for another CPU refuses the install and changes nothing" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["lib"])?
+        force_lib_arch("arm64")?
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.Install { name, why: InstallError.ArchMismatch { dep, dep_arch, host_arch } }) => name == "tool" && dep == "lib" && dep_arch == "arm64" && host_arch == "x86_64", _ => false }
+        assert kegs_line()? == "lib 1.0 linked direct"
+        assert !exists("bin/tool")?
+        let got: Result<InstallReport, UseError> = match r { .Ok(_) => .Ok(no_report()), .Err(e) => .Err(e) }
+        assert match got { .Err(e) => e.is_refusal(), _ => false }
+    }
+}
+
+test "B04b: a dependency of an installed dependency built for another CPU refuses the install too" {
+    let w = registry_of([published("lib", "1.0", [], "LIB1")?, published("mid", "1.0", ["lib"], "MID1")?, published("tool", "1.0", ["mid"], "TOOL1")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["mid"])?
+        force_lib_arch("arm64")?
+        let r = try_install(["tool"])?
+        assert match r { .Err(UseError.Install { name, why: InstallError.ArchMismatch { dep, .. } }) => name == "tool" && dep == "lib", _ => false }
+        assert kegs_line()? == "lib 1.0 linked dependency, mid 1.0 linked direct"
+    }
+}
+
 test "install: a bottle whose bytes do not match the digest in the metadata installs nothing and leaves no work directory" {
     let good = published("tool", "1.0", [], "TOOL1")?
     let evil = bottle_bytes("tool", "1.0", "EVIL")?

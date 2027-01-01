@@ -1,0 +1,31 @@
+namespace decant.core
+
+// docs/adr/0062: the architecture a bottle tag says, and the refusal of a keg of another CPU.
+
+test "arch: a bottle tag names its CPU, and an all bottle takes the host's architecture" {
+    assert bottle_arch(t("x86_64_linux")?, "x86_64") == "x86_64"
+    assert bottle_arch(t("arm64_linux")?, "arm64") == "arm64"
+    assert bottle_arch(t("arm64_sequoia")?, "arm64") == "arm64"
+    assert bottle_arch(t("all")?, "x86_64") == "x86_64"
+    assert bottle_arch(t("all")?, "arm64") == "arm64"
+}
+
+test "arch: a keg from another CPU differs; the same one, or a row from before schema 6, does not" {
+    assert !arch_differs("x86_64", "x86_64")
+    assert !arch_differs("arm64", "arm64")
+    assert arch_differs("arm64", "x86_64")
+    assert arch_differs("x86_64", "arm64")
+    assert effective_arch("", "x86_64") == "x86_64"
+    assert effective_arch("arm64", "x86_64") == "arm64"
+    assert !arch_differs("", "x86_64")
+    assert !arch_differs("", "arm64")
+}
+
+test "arch: the ledger accepts an empty or short lower-case CPU name only" {
+    assert arch_ok("")
+    assert arch_ok("x86_64")
+    assert arch_ok("arm64")
+    assert !arch_ok("X86_64")
+    assert !arch_ok("arm/64")
+    assert !arch_ok("a".repeat(17))
+}

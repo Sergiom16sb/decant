@@ -56,6 +56,7 @@ fn do_act(a: Act, p: Keg3) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails {
         InstallError.Io { .. } => false,
         InstallError.HasDependents { .. } => false,
         InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.ArchMismatch { .. } => false,
         InstallError.NoSuchKeg { .. } => false,
     }
 }

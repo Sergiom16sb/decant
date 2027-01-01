@@ -16,6 +16,8 @@ pub enum InstallError {
     HasDependents { names: Vec<str> },
     /// Another version of this formula is linked; use `switch_to`.
     AnotherVersionLinked { version: str },
+    /// A dependency installed in the prefix was built for another CPU than this machine (docs/adr/0062).
+    ArchMismatch { dep: str, dep_arch: str, host_arch: str },
     NoSuchKeg { name: str, version: str },
 }
 
