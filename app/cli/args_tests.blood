@@ -316,3 +316,10 @@ test "args: install --include-test, and no other command takes it" {
     assert match listed(["install", "jq"]) { .Ok(Cmd.Install { opts, .. }) => !opts.include_test, _ => false }
     assert listed(["upgrade", "--include-test", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--include-test" })
 }
+
+test "root: only the commands that print a line and touch nothing run as root in a machine that is not a container (ADR-0060)" {
+    assert allowed_as_root(Cmd.Help) && allowed_as_root(Cmd.Version) && allowed_as_root(Cmd.Prefix { names: [], installed: false })
+    assert !allowed_as_root(Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts.plain() })
+    assert !allowed_as_root(bare_list())
+    assert !allowed_as_root(Cmd.Cache) && !allowed_as_root(Cmd.Config) && !allowed_as_root(Cmd.Uninstall { names: ["jq"], force: false, autoremove: true, ignore_dependencies: false, dry_run: true })
+}

@@ -1,0 +1,35 @@
+namespace decant.core
+
+// docs/adr/0060: who is refused, and where root is let through.
+
+fn of_user(uid: u32, dockerenv: bool, containerenv: bool, cgroup: str) -> RootFacts { RootFacts { uid, dockerenv, containerenv, cgroup: cgroup.clone() } }
+
+test "root: a user that is not root is never refused, in a container or out of it" {
+    assert !refuses_root(of_user(1000, false, false, ""))
+    assert !refuses_root(of_user(1000, true, false, "0::/docker/abc"))
+    assert !refuses_root(of_user(1, false, false, "0::/"))
+}
+
+test "root: uid 0 on a machine that shows no sign of a container is refused, with no cgroup file or an ordinary one" {
+    assert refuses_root(of_user(0, false, false, ""))
+    assert refuses_root(of_user(0, false, false, "0::/user.slice/user-0.slice/session-1.scope\n"))
+    assert refuses_root(of_user(0, false, false, "12:devices:/user.slice\n11:pids:/user.slice\n"))
+}
+
+test "root: the marker files of Docker and Podman let root through" {
+    assert !refuses_root(of_user(0, true, false, ""))
+    assert !refuses_root(of_user(0, false, true, ""))
+}
+
+test "root: each name in Homebrew's cgroup list lets root through, anywhere in the file" {
+    for marker in CONTAINER_CGROUPS {
+        let cg = "0::/system.slice/${marker}-1234.scope\n"
+        assert !refuses_root(of_user(0, false, false, cg))
+    }
+    assert !refuses_root(of_user(0, false, false, "12:devices:/user.slice\n1:name=systemd:/kubepods/burstable/pod1\n"))
+}
+
+test "root: a name that only looks like one of the list does not" {
+    assert refuses_root(of_user(0, false, false, "0::/dock/er\n"))
+    assert refuses_root(of_user(0, false, false, "0::/kube-pods\n"))
+}

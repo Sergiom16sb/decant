@@ -774,11 +774,31 @@ priv fn retries_setting() -> u64 needs { std.sys.Env } {
     if n > decant.app.MAX_RETRIES { decant.app.MAX_RETRIES } else { n }
 }
 
+/// The user is root and the machine is not a container (docs/adr/0060). Reads `/.dockerenv`, `/run/.containerenv` and `/proc/1/cgroup` only when the user is root.
+priv fn root_refused() -> bool needs { std.sys.Fs, decant.post.Identity } {
+    let uid = decant.post.effective_uid()
+    if uid != 0 { return false }
+    let cgroup = cgroup_text() ?? ""
+    decant.core.refuses_root(decant.core.RootFacts { uid, dockerenv: decant.app.path_exists("/.dockerenv"), containerenv: decant.app.path_exists("/run/.containerenv"), cgroup })
+}
+
+/// `/proc/1/cgroup`, or nothing where there is none (macOS) or it cannot be read.
+priv fn cgroup_text() -> Option<str> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text("/proc/1/cgroup")? } catch {
+        std.sys.IoError { .. } => { return .None },
+        std.Malformed { .. } => { return .None },
+    }
+    .Some(text)
+}
+
 pub fn main() -> u8 {
-    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host, decant.net.RegistryLive, decant.net.OsvLive, decant.post.Landlock, decant.post.ConfinedLive, std.sys.Threads.Live } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host, decant.net.RegistryLive, decant.net.OsvLive, decant.post.Landlock, decant.post.ConfinedLive, decant.post.Identity, std.sys.Threads.Live } {
         let args = std.os.args()
         match parse_args(args) {
-            .Ok(p) => provide { decant.app.RegistryRetrying(retries_setting()) } { run(p) },
+            .Ok(p) => {
+                if !allowed_as_root(p.cmd) && root_refused() { err(decant.core.ROOT_REFUSAL); return 1 }
+                provide { decant.app.RegistryRetrying(retries_setting()) } { run(p) }
+            },
             .Err(e) => { err(usage_text(e)); usage() },
         }
     }

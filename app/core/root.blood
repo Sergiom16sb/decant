@@ -1,0 +1,34 @@
+namespace decant.core
+
+// docs/adr/0060: decant refuses to run as root outside containers, as Homebrew does (`brew.sh:190-197`). Pure: the user id and what the
+// machine looks like are given in `RootFacts`, read once by the CLI.
+
+/// What `/proc/1/cgroup` says when the process runs in a container or a CI runner: Homebrew's own list (`azpl_job` is Azure Pipelines,
+/// `actions_job` GitHub Actions, `garden` Concourse).
+pub const CONTAINER_CGROUPS: [str; 5] = ["azpl_job", "actions_job", "docker", "garden", "kubepods"]
+
+/// The facts the decision needs.
+@derive(Eq, Show)
+pub struct RootFacts {
+    /// The effective user id.
+    uid: u32,
+    /// `/.dockerenv` exists.
+    dockerenv: bool,
+    /// `/run/.containerenv` exists (Podman).
+    containerenv: bool,
+    /// The text of `/proc/1/cgroup`, or "" where there is none (macOS, an unreadable file).
+    cgroup: str,
+}
+
+/// The process is in a container or a CI runner, by Homebrew's three tests.
+pub fn in_container(f: RootFacts) -> bool {
+    if f.dockerenv || f.containerenv { return true }
+    for marker in CONTAINER_CGROUPS { if f.cgroup.contains(marker) { return true } }
+    false
+}
+
+/// `decant` must not go on: the user is root and the machine is not a container.
+pub fn refuses_root(f: RootFacts) -> bool { f.uid == 0 && !in_container(f) }
+
+/// What is said when it refuses (Homebrew's words, with decant's reason).
+pub const ROOT_REFUSAL: str = "running decant as root is extremely dangerous and no longer supported: the programs of a formula's post-install steps and the prefix itself would belong to root. Run it as your own user."

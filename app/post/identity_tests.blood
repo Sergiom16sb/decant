@@ -1,0 +1,21 @@
+namespace decant.post
+
+// docs/adr/0060: `geteuid` answers what the kernel says about this process. On Linux `/proc/self/status` says the same thing in text, so the
+// two are compared; elsewhere there is no such file and only the call is made.
+
+test "identity: the effective user id is the second number of the Uid line of /proc/self/status" {
+    provide { std.sys.SystemFs, Identity } {
+        let uid = effective_uid()
+        if !std.os.linux() { return }
+        let status = try { std.sys.Fs.read_text("/proc/self/status")? } catch {
+            std.sys.IoError { .. } => { return },
+            std.Malformed { .. } => { return },
+        }
+        let line = ""
+        for l in std.text.split(status, "\n") { if l.starts_with("Uid:") { line = l.clone() } }
+        assert line.len() > 0
+        let fields = std.text.split(line, "\t")
+        assert fields.len() >= 3
+        assert fields[2] == "${uid}"
+    }
+}
