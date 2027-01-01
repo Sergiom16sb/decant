@@ -181,6 +181,10 @@ pub struct InstallReport {
     keg_only: Vec<str>,
     /// Where the time went.
     phases: Phases,
+    /// `name old -> new` for each requested formula that was installed, outdated and unpinned, and was upgraded instead of installed (docs/adr/0063, C16).
+    upgraded: Vec<str>,
+    /// One message for each formula that failed (fetch, keg or link) or was skipped because one of its dependencies failed; the exit status is 1 when any is here (docs/adr/0063, C17, B19).
+    failed: Vec<str>,
     /// `NAME VERSION: sha256 HEX` for each bottle whose archive matched its digest: what `install --verbose` prints as the verification step (docs/adr/0061).
     verified: Vec<str>,
 }
@@ -390,10 +394,10 @@ fn locked<T>(prefix: str, body: |mut decant.db.State| -> Result<T, UseError>) ->
 /// What an install is asked to do beyond the names: run the post-install steps, `force` is `install --force` (`gate_steps`), `only_deps` is `install --only-dependencies`, `as_dependency` records the
 /// names as dependencies, `skip_link` leaves them unlinked (`opt/` stays), and `force_bottle` is `install --force-bottle` (a formula's `pour_bottle_only_if` is not a refusal).
 @derive(Copy, Eq, Show)
-pub struct InstallOpts { post: bool, force: bool, only_deps: bool, as_dependency: bool, skip_link: bool, force_bottle: bool, overwrite: bool, include_test: bool }
+pub struct InstallOpts { post: bool, force: bool, only_deps: bool, as_dependency: bool, skip_link: bool, force_bottle: bool, overwrite: bool, include_test: bool, upgrade: bool }
 
-/// What the other commands ask of the gate and the planner: post-install steps on, and no flag.
-pub fn InstallOpts.plain() -> InstallOpts { InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }
+/// What the other commands ask of the gate and the planner: post-install steps on, no flag, and `install X` upgrades an outdated X (C16; `DECANT_NO_INSTALL_UPGRADE` turns it off in the CLI).
+pub fn InstallOpts.plain() -> InstallOpts { InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false, upgrade: true } }
 
 /// `install_formulae` with `InstallOpts`.
 pub fn install_formulae_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts) -> InstallReport needs { decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
@@ -410,46 +414,89 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     let installed = names_installed(mut db)?
     if asked_as == decant.core.Reason.Direct && !opts.only_deps { mark_asked(mut db, names)? }
     let t0 = std.sys.Clock.now()
-    // with `--only-dependencies` nothing is asked for: the dependencies of the names come in as dependencies, and the names are not installed
-    let steps = plan_of_install(names, host, installed, opts)?
-    let asked: Vec<decant.core.ValidName> = if opts.only_deps { [] } else { names.clone() }
+    let post = PostLines.empty()
+    let split = upgrade_outdated_names(mut db, prefix, host, names, installed, opts, asked_as, mut post)?
+    let to_install = split.0
+    let report = InstallReport { installed: [], already: [], post: post, keg_only: [], phases: Phases.zero(), upgraded: split.1, failed: split.2, verified: [] }
+    if to_install.len() == 0 { report.phases.plan = std.sys.Clock.now() - t0; return report }
+    let steps = plan_of_install(to_install, host, installed, opts)?
+    let asked: Vec<decant.core.ValidName> = if opts.only_deps { [] } else { to_install.clone() }
     let warnings = gate_steps(mut db, steps, asked, asked_as, installed, names_present(mut db)?, opts, host)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
-    let report = InstallReport { installed: [], already: already_of(asked, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero(), verified: [] }
+    report.already = already_of(asked, installed)
     for w in warnings { report.post.notes.push(w.clone()) }
     report.phases.plan = std.sys.Clock.now() - t0
-    // Every bottle first, several at a time; then the kegs, one at a time and in plan order (dependencies
-    // first), which is the only part that writes the state file and the links.
     let f0 = std.sys.Clock.now()
     let fetched = fetch_all(prefix, steps, FETCH_AT_ONCE)
     report.phases.fetch = std.sys.Clock.now() - f0
-    // A bottle that could not be fetched stops the install before any keg is made: the first one in plan
-    // order is the error, whatever the order the tasks finished in.
-    let total = steps.len()
-    let ready: Vec<Fetched> = []
-    let at: u64 = 0
-    for s in steps {
-        match fetched[at].clone() {
-            .Ok(g) => { ready.push(g) },
-            .Err(e) => {
-                if e == FetchError.Interrupted { fail UseError.Interrupted { installed: [], left: total } }
-                fail UseError.Fetch { name: s.formula.name.token(), why: e }
-            },
-        }
-        at = at + 1
-    }
-    at = 0
-    for s in steps {
-        stop_if_asked(report.installed, total - at)?
-        let got = ready[at].clone()
-        at = at + 1
-        keg_step(mut db, prefix, host, asked, asked_as, s, got, opts, mut report)?
-    }
+    run_install_steps(mut db, prefix, host, steps, fetched, asked, asked_as, opts, mut report)?
     report
 }
 
-/// Make one keg of the plan and add what it cost to the report.
-fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, s: decant.core.Step, got: Fetched, opts: InstallOpts, mut report: InstallReport) needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+/// C16 (docs/adr/0063): the names asked for that are installed, linked, outdated and unpinned are upgraded in place, not installed; install X never upgrades X's dependencies.
+/// Returns the names still to install, the `name old -> new` lines and one message per upgrade that failed.
+fn upgrade_outdated_names(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, installed: Set<str>, opts: InstallOpts, asked_as: decant.core.Reason, mut post: PostLines) -> (Vec<decant.core.ValidName>, Vec<str>, Vec<str>) needs { decant.core.Registry, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let to_install: Vec<decant.core.ValidName> = []
+    let upgraded: Vec<str> = []
+    let failed: Vec<str> = []
+    for n in names {
+        if !opts.upgrade || asked_as != decant.core.Reason.Direct || opts.only_deps || !installed.contains(n.token()) { to_install.push(n.clone()); continue }
+        let pin = decant.db.pinned_version(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if pin.is_some() { to_install.push(n.clone()); continue }
+        let up: Result<Option<str>, UseError> = try { .Ok(upgrade_one(mut db, prefix, host, n, UpgradeRun.plain(), mut post)?) } catch { e => .Err(e) }
+        match up {
+            .Ok(.Some(line)) => { upgraded.push(line) },
+            .Ok(.None) => { to_install.push(n.clone()) },
+            .Err(e) => { if e.is_interrupt() { fail e }; failed.push(render_error(e)) },
+        }
+    }
+    (to_install, upgraded, failed)
+}
+
+/// The keg loop of `install`: in plan order, one formula at a time; a failure is written in `report.failed` and the steps that do not depend on it go on (C17).
+fn run_install_steps(mut db: decant.db.State, prefix: str, host: decant.core.Host, steps: Vec<decant.core.Step>, fetched: Vec<Result<Fetched, FetchError>>, to_install: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, opts: InstallOpts, mut report: InstallReport) -> () needs { decant.core.Interrupt, decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let total = steps.len()
+    let failed_names: Set<str> = Set.new()
+    for i in 0..total {
+        stop_if_asked(report.installed, total - i)?
+        let s = steps[i].clone()
+        let got = fetched[i].clone()
+        let left = total - i
+        install_one(mut db, prefix, host, s, got, to_install, asked_as, opts, left, mut report, mut failed_names)?
+    }
+}
+
+/// One step of `run_install_steps`: a dependency that failed skips the step; a failed fetch or keg goes in `report.failed` and its dependents are skipped.
+fn install_one(mut db: decant.db.State, prefix: str, host: decant.core.Host, s: decant.core.Step, got: Result<Fetched, FetchError>, to_install: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, opts: InstallOpts, left: u64, mut report: InstallReport, mut failed_names: Set<str>) -> () needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
+    let name = s.formula.name.token()
+    let blocked = ""
+    for d in s.deps.clone() { if failed_names.contains(d.token()) { blocked = d.token() } }
+    if blocked.len() > 0 { report.failed.push("${name}: skipped, its dependency ${blocked} failed"); let _ = failed_names.insert(name); return }
+    match got.clone() {
+        .Err(e) => {
+            if e == FetchError.Interrupted { fail UseError.Interrupted { installed: report.installed.clone(), left: left } }
+            report.failed.push(render_error(UseError.Fetch { name: name.clone(), why: e }))
+            let _ = failed_names.insert(name)
+        },
+        .Ok(g) => {
+            let done: Result<bool, UseError> = try { .Ok(keg_step(mut db, prefix, host, to_install, asked_as, s, g, opts, mut report)?) } catch { e => .Err(e) }
+            match done {
+                .Ok(ok) => { if !ok { let _ = failed_names.insert(name.clone()) } },
+                .Err(e) => { if e.is_interrupt() { fail e }; report.failed.push(render_error(e)); let _ = failed_names.insert(name.clone()) },
+            }
+        },
+    }
+}
+
+/// What `install` says of a keg whose link step did not complete because a file decant does not own is in the way (docs/adr/0063, B19). The keg stays installed and unlinked.
+fn link_incomplete(prefix: str, name: str, paths: Vec<str>) -> str {
+    let shown: Vec<str> = []
+    for p in paths { shown.push("  ${decant.core.printable(p)}") }
+    "The link step did not complete successfully\n${name} is installed, but is not symlinked into ${prefix}\nPossible conflicting files are:\n${std.text.join(shown, "\n")}\nYou can try again using: decant link ${name}"
+}
+
+/// Make one keg of the plan and add what it cost to the report. False when the keg was left unlinked by a link conflict: its dependents are skipped (C17, B19).
+fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, s: decant.core.Step, got: Fetched, opts: InstallOpts, mut report: InstallReport) -> bool needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let name = s.formula.name.token()
     let digest = got.digest.clone()
     report.verified.push("${name} ${s.formula.version.raw()}: sha256 ${digest.hex()}")
@@ -464,6 +511,8 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     if !keg_only { unlink_family(mut db, prefix, s.formula.name, mut report.post)? }
     let staged = install_over(mut db, prefix, host, s, reason, keg_only, digest, if opts.overwrite { Overwrite.Anything } else { Overwrite.Listed }, mut report.post)?
     record_arch(mut db, staged.id, s, host)?
+    let ok = staged.unlinked.len() == 0
+    if !ok { report.failed.push(link_incomplete(prefix, name, staged.unlinked)) }
     match family { .Link => { decant.db.set_auto_linked(mut db, staged.id) catch { e => { fail UseError.Db { why: e } } } }, _ => {} }
     record_scheme(mut db, staged.id, s.formula)?
     link_aliases_of(mut db, prefix, staged.id, s.formula, mut report.post)?
@@ -475,12 +524,13 @@ fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names:
     link_runtime(prefix, host, mut report.post)?
     post_for(mut db, prefix, host, s.formula, opts.post, mut report.post)
     if keg_only { report.keg_only.push(name.clone()) }
-    if opts.skip_link && !keg_only && contains_name(names, s.formula.name) { skip_link(mut db, prefix, staged.id, mut report.post)? }
+    if opts.skip_link && ok && !keg_only && contains_name(names, s.formula.name) { skip_link(mut db, prefix, staged.id, mut report.post)? }
     match family {
         .Kept { because } => { report.post.notes.push("${name} is not linked because ${std.text.join(because, ", ")} ${if because.len() == 1 { "is" } else { "are" }} installed, as in Homebrew: it stays in opt/${name}") },
         _ => {},
     }
     report.phases.keg = report.phases.keg + (std.sys.Clock.now() - k0)
+    ok
 }
 
 /// `install --skip-link` (docs/adr/0049): the keg that was just made is unlinked, as `unlink` would, and `opt/NAME` stays. A keg-only formula needs nothing: it is not linked anyway.
@@ -1045,7 +1095,7 @@ fn audit_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, fix: b
     let gaps = decant.core.dep_gaps(recorded, cat, host)
     if !fix { return gaps }
     for g in gaps {
-        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false }, decant.core.Reason.Dependency)? }
+        if g.absent.len() > 0 { let _ = install_in(mut db, prefix, host, g.absent, InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false, upgrade: true }, decant.core.Reason.Dependency)? }
         for k in linked {
             if k.name != g.name { continue }
             decant.db.add_deps(mut db, k.id, g.absent) catch { e => { fail UseError.Db { why: e } } }

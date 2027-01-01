@@ -13,7 +13,7 @@ fn try_install_with(names: Vec<str>, post: bool) -> Result<InstallReport, UseErr
     try { .Ok(install_formulae(PREFIX, h, r, post)?) } catch { e => .Err(e) }
 }
 
-fn no_report() -> InstallReport { InstallReport { installed: [], already: [], post: PostLines.empty(), keg_only: [], phases: Phases.zero(), verified: [] } }
+fn no_report() -> InstallReport { InstallReport { installed: [], already: [], post: PostLines.empty(), keg_only: [], phases: Phases.zero(), upgraded: [], failed: [], verified: [] } }
 
 fn report_of(r: Result<InstallReport, UseError>) -> InstallReport { match r { .Ok(x) => x.clone(), .Err(_) => no_report() } }
 
@@ -58,16 +58,23 @@ test "install: the dependency first, both linked, reasons recorded, links and bo
     }
 }
 
-test "install: asking again changes nothing and downloads nothing" {
+fn count_blobs(asked: Vec<str>) -> u64 {
+    let n = 0u64
+    for a in asked { if a.starts_with("blob ") { n = n + 1 } }
+    n
+}
+
+test "install: asking again changes nothing and downloads nothing (the formula record is read for C16, no bottle is)" {
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        let seen = RegProbe.asked().len()
+        let seen = count_blobs(RegProbe.asked())
         let r = try_install(["tool"])?
         let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
         assert rep.installed.len() == 0
+        assert rep.upgraded.len() == 0 && rep.failed.len() == 0
         assert rep.already == ["tool"]
-        assert RegProbe.asked().len() == seen
+        assert count_blobs(RegProbe.asked()) == seen
         assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
     }
 }
@@ -137,7 +144,9 @@ test "install: a bottle whose bytes do not match the digest in the metadata inst
     let w = registry_of([Pub { json: good.json.clone(), blob: (good.blob.0.clone(), evil) }])
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let r = try_install(["tool"])?
-        assert match r { .Err(UseError.Fetch { why, .. }) => (match why { FetchError.Store { why: decant.store.StoreError.Mismatch } => true, _ => false }), _ => false }
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.installed.len() == 0 && rep.failed.len() == 1
+        assert rep.failed[0].contains("does not match the checksum")
         assert kegs_line()? == ""
         assert store_entries()? == 0
         assert tmp_entries()? == 0
@@ -180,8 +189,9 @@ test "install: a marker decant cannot place refuses the install, links nothing a
     let w = single("tool", formula_text("tool", "1.0", [], sha, ":any_skip_relocation"), sha, bytes)
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let r = try_install(["tool"])?
-        assert match r { .Err(e) => e.is_refusal(), .Ok(_) => false }
-        assert match r { .Err(UseError.Install { why: InstallError.Cellar { why: decant.store.CellarError.Relocate { path, .. } }, .. }) => path == "bin/tool", _ => false }
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.installed.len() == 0 && rep.failed.len() == 1
+        assert rep.failed[0].contains("bin/tool") && rep.failed[0].contains("cannot be relocated")
         assert kegs_line()? == ""
         assert !std.sys.Fs.exists("${PREFIX}/Cellar/tool")?
         assert !std.sys.Fs.exists("${PREFIX}/bin/tool")?
@@ -478,7 +488,7 @@ test "install: while another process holds the lock the command refuses and chan
     }
 }
 
-test "install: a bottle that cannot be fetched stops the install before any keg; the others are in the store" {
+test "install: a bottle that cannot be fetched fails that formula; its dependencies that arrived are installed and the rest stays in the store (C17)" {
     let lib = published("lib", "1.0", [], "LIB1")?
     let tool = published("tool", "1.0", ["lib"], "TOOL1")?
     let lib_sha = lib.blob.0.clone()
@@ -487,9 +497,10 @@ test "install: a bottle that cannot be fetched stops the install before any keg;
     let only_lib: Vec<(str, Vec<u8>)> = [full.1[0].clone()]
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(full.0.clone(), only_lib) } {
         let r = try_install(["tool"])?
-        assert match r { .Err(UseError.Fetch { name, .. }) => name == "tool", _ => false }
-        assert match r { .Err(e) => !e.is_refusal(), .Ok(_) => false }
-        assert kegs_line()? == ""
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.installed == ["lib 1.0"]
+        assert rep.failed.len() == 1 && rep.failed[0].contains("tool")
+        assert kegs_line()? == "lib 1.0 linked dependency"
         assert exists("store/${lib_sha}")?
         assert !exists("store/${tool_sha}")?
         assert !exists("bin/tool")?

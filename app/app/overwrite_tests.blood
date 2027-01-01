@@ -49,14 +49,15 @@ test "link_overwrite: a pattern or a directory lists several files, and an earli
     }
 }
 
-test "link_overwrite: when one file in the way is not listed nothing is moved and the install is refused as before" {
+test "link_overwrite: when one file in the way is not listed nothing is moved and the keg stays installed and unlinked" {
     let w = registry_of([published_bins("tool", "1.0", [("tool", "TOOL1"), ("other", "O1")], overwrite_of("[\"bin/tool\"]"))?])
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         strays([("tool", "S1"), ("other", "S2")])?
         let r = try_install(["tool"])?
-        assert match r { .Err(UseError.Install { why: InstallError.Link { why: LinkError.Conflicts { paths, .. } }, .. }) => paths.contains("bin/other") && paths.contains("bin/tool"), _ => false }
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.failed.len() == 1 && rep.failed[0].contains("The link step did not complete successfully")
         assert read("bin/tool")? == "S1" && read("bin/other")? == "S2" && !std.sys.Fs.exists("${PREFIX}/cache/Backup")?
-        assert list_kegs(PREFIX)?.len() == 0
+        assert list_kegs(PREFIX)? == ["tool 1.0 unlinked direct"]
     }
 }
 
@@ -65,7 +66,8 @@ test "link_overwrite: a file that another keg of the ledger owns is never taken 
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["rival"])?
         let r = try_install(["tool"])?
-        assert match r { .Err(UseError.Install { why: InstallError.Link { why: LinkError.Conflicts { held, .. } }, .. }) => held.len() == 1 && held[0].1 == "rival", _ => false }
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.failed.len() == 1 && rep.failed[0].contains("bin/rival") && rep.failed[0].contains("rival")
         assert read("bin/rival")? == "RIVAL" && !std.sys.Fs.exists("${PREFIX}/cache/Backup")?
         assert list_kegs(PREFIX)? == ["rival 1.0 linked direct"]
     }
@@ -109,12 +111,14 @@ test "link_overwrite: what was moved aside can be put back where it was, directo
 
 fn with_overwrite(o: InstallOpts) -> InstallOpts { InstallOpts { overwrite: true, ..o } }
 
-test "install --overwrite: a file in the way that the formula does not list is moved aside; without the flag the install is refused" {
+test "install --overwrite: a file in the way that the formula does not list is moved aside; without the flag the keg stays installed and unlinked" {
     let w = registry_of([published_bins("tool", "1.0", [("tool", "TOOL1")], "")?])
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         strays([("tool", "STRAY")])?
-        assert match try_install(["tool"])? { .Err(UseError.Install { why: InstallError.Link { .. }, .. }) => true, _ => false }
-        assert read("bin/tool")? == "STRAY" && list_kegs(PREFIX)?.len() == 0
+        let first = try_install(["tool"])?
+        let rep0 = match first { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep0.failed.len() == 1 && rep0.installed == ["tool 1.0"]
+        assert read("bin/tool")? == "STRAY" && list_kegs(PREFIX)? == ["tool 1.0 unlinked direct"]
         fake_loader()?
         let rep = install_formulae_with(PREFIX, host()?, roots(["tool"])?, with_overwrite(InstallOpts.plain()))?
         assert rep.installed == ["tool 1.0"] && read("bin/tool")? == "TOOL1" && read("cache/Backup/bin/tool")? == "STRAY"
@@ -130,7 +134,8 @@ test "install --overwrite: a file that another keg owns is still never taken" {
         let h = host()?
         let names = roots(["tool"])?
         let r: Result<InstallReport, UseError> = try { .Ok(install_formulae_with(PREFIX, h, names, with_overwrite(InstallOpts.plain()))?) } catch { e => .Err(e) }
-        assert match r { .Err(UseError.Install { why: InstallError.Link { why: LinkError.Conflicts { held, .. } }, .. }) => held.len() == 1, _ => false }
+        let rep = match r { .Ok(x) => x, .Err(e) => { let _ = dbg(e); assert false; return } }
+        assert rep.failed.len() == 1 && rep.failed[0].contains("bin/rival")
         assert read("bin/rival")? == "RIVAL" && !std.sys.Fs.exists("${PREFIX}/cache/Backup")? && list_kegs(PREFIX)? == ["rival 1.0 linked direct"]
     }
 }

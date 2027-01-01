@@ -25,9 +25,9 @@ fn from_link(e: LinkError) -> InstallError { InstallError.Link { why: e.clone() 
 fn db_fail(move e: decant.db.DbError) -> InstallError { InstallError.Db { why: e } }
 fn lift_install(e: decant.db.DbError) -> InstallError { InstallError.Db { why: e.clone() } }
 
-/// What `stage_keg` did.
+/// What `stage_keg` did. `unlinked` are the paths of a file decant does not own that kept the keg from being linked: the keg stays installed and unlinked (docs/adr/0063, B19).
 @derive(Eq, Show)
-pub struct Staged { id: i64, new_row: bool, new_files: bool, kept: Vec<str> }
+pub struct Staged { id: i64, new_row: bool, new_files: bool, kept: Vec<str>, unlinked: Vec<str> }
 
 fn find_version(kegs: Vec<decant.core.Keg>, version: decant.core.PkgVersion) -> Option<decant.core.Keg> {
     for k in kegs { if k.version == version { return .Some(k.clone()) } }
@@ -49,13 +49,13 @@ pub fn stage_keg(mut db: decant.db.State, prefix: str, built_for: str, digest: d
     let made_keg = decant.store.materialize(prefix, built_for, entry, name, version) catch { e => { fail InstallError.Cellar { why: e } } }
     let known = decant.db.kegs_named(mut db, name) catch { e => { fail db_fail(e) } }
     match find_version(known, version) {
-        .Some(k) => Staged { id: k.id, new_row: false, new_files: !had_files, kept: made_keg.kept.clone() },
+        .Some(k) => Staged { id: k.id, new_row: false, new_files: !had_files, kept: made_keg.kept.clone(), unlinked: [] },
         .None => {
             let made: Result<i64, InstallError> = decant.db.atomically(mut db, lift_install, |mut d| {
                 try { .Ok(add_row(mut d, name.clone(), version.clone(), digest.clone(), reason, keg_only, deps.clone(), now)?) } catch { e => .Err(e) }
             })
             match made {
-                .Ok(id) => Staged { id, new_row: true, new_files: !had_files, kept: made_keg.kept.clone() },
+                .Ok(id) => Staged { id, new_row: true, new_files: !had_files, kept: made_keg.kept.clone(), unlinked: [] },
                 .Err(e) => {
                     if !had_files { remove_dir_quiet(prefix, name.token(), dir) }
                     fail e
@@ -74,8 +74,17 @@ fn keg_of(mut db: decant.db.State, id: i64, name: decant.core.ValidName, version
     match found { .Some(k) => k, .None => { fail InstallError.NoSuchKeg { name: name.token(), version: version.raw() } } }
 }
 
-/// Stage and link. If linking is refused the keg this call made is removed again and the prefix is
-/// as it was. Another linked version of the same formula is refused (`switch_to` is the way).
+/// The paths of a conflict with files decant does not own (nothing another keg of the ledger holds). A link error with those keeps the keg installed and unlinked
+/// (docs/adr/0063, B19); any other link error leaves nothing of the keg.
+fn unowned_paths(e: LinkError) -> Option<Vec<str>> {
+    match e {
+        .Conflicts { paths, held } => { if held.len() == 0 && paths.len() > 0 { .Some(paths.clone()) } else { .None } },
+        _ => .None,
+    }
+}
+
+/// Stage and link. A conflict with a file decant does not own keeps the keg in the Cellar and the ledger, unlinked, and says which paths in `unlinked`; any other
+/// link error removes the keg this call made again and leaves the prefix as it was. Another linked version of the same formula is refused (`switch_to` is the way).
 pub fn install_keg(mut db: decant.db.State, prefix: str, built_for: str, digest: decant.core.Digest64, name: decant.core.ValidName, version: decant.core.PkgVersion,
                    reason: decant.core.Reason, keg_only: bool, deps: Vec<decant.core.ValidName>, now: i64) -> Staged needs { std.sys.Fs, std.tasks.Tasks } fails { InstallError } {
     let known = decant.db.kegs_named(mut db, name) catch { e => { fail db_fail(e) } }
@@ -85,6 +94,10 @@ pub fn install_keg(mut db: decant.db.State, prefix: str, built_for: str, digest:
     let staged = stage_keg(mut db, prefix, built_for, digest, name, version, reason, keg_only, deps, now)?
     let keg = keg_of(mut db, staged.id, name, version)?
     link_keg(mut db, prefix, keg) catch { e => {
+        match unowned_paths(e.clone()) {
+            .Some(paths) => { return Staged { id: staged.id, new_row: staged.new_row, new_files: staged.new_files, kept: staged.kept, unlinked: paths } },
+            .None => {},
+        }
         if staged.new_row { try { decant.db.remove_keg(mut db, staged.id)? } catch { x => { let _ = dbg("could not remove the keg row") } } }
         if staged.new_files { remove_dir_quiet(prefix, name.token(), decant.store.keg_dir(prefix, name, version)) }
         fail from_link(e)
