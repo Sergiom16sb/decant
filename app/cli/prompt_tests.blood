@@ -1,0 +1,46 @@
+namespace decant.cli
+
+// The ask prompt of `install` and `upgrade` (docs/adr/0063, C07).
+
+test "prompt: only with both ends tty, an unnamed formula in the plan, and no --yes or DECANT_NO_ASK" {
+    assert wants_prompt(PromptCase { skip: false, stdin_tty: true, stdout_tty: true, unnamed: true })
+    assert !wants_prompt(PromptCase { skip: true, stdin_tty: true, stdout_tty: true, unnamed: true })
+    assert !wants_prompt(PromptCase { skip: false, stdin_tty: false, stdout_tty: true, unnamed: true })
+    assert !wants_prompt(PromptCase { skip: false, stdin_tty: true, stdout_tty: false, unnamed: true })
+    assert !wants_prompt(PromptCase { skip: false, stdin_tty: true, stdout_tty: true, unnamed: false })
+}
+
+test "prompt: y and yes go on; n, no and the end of the input stop; anything else asks again" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("maybe\nyes\n")
+        assert ask_proceed("installation")
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("Do you want to proceed with the installation? [y/n]")
+        assert text.contains("Invalid input. Please press 'y' to proceed, or 'n' to abort.")
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("y\n")
+        assert ask_proceed("installation")
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("n\n")
+        assert !ask_proceed("upgrade")
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("no\n")
+        assert !ask_proceed("upgrade")
+    }
+    provide { std.sys.Stdio.Capture } {
+        assert !ask_proceed("installation")
+    }
+}
+
+test "prompt: an upgrade plan is unnamed with no names, and with names only when a line is outside them" {
+    let jq = decant.core.ValidName.parse("jq")?
+    let wget = decant.core.ValidName.parse("wget")?
+    assert unnamed_upgrades(["jq 1.0 -> 1.1"], [])
+    assert !unnamed_upgrades([], [])
+    assert !unnamed_upgrades(["jq 1.0 -> 1.1"], [jq.clone()])
+    assert unnamed_upgrades(["jq 1.0 -> 1.1", "wget 2.0 -> 2.1"], [jq.clone(), wget.clone()]) == false
+    assert unnamed_upgrades(["jq 1.0 -> 1.1", "wget 2.0 -> 2.1"], [jq.clone()])
+}

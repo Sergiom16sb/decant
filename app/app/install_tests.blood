@@ -43,46 +43,47 @@ fn refused_paths(r: Result<Staged, InstallError>) -> Vec<str> {
     match r { .Err(InstallError.Link { why: LinkError.Conflicts { paths, .. } }) => paths.clone(), _ => ["<not a conflict>"] }
 }
 
-/// Nothing of `hello` is in the prefix: no keg row, no Cellar directory, no symlink, no opt link.
-fn untouched(mut db: decant.db.State) -> bool needs { std.sys.Fs } fails { std.sys.IoError, decant.db.DbError } {
-    if decant.db.all_kegs(mut db)?.len() != 0 { return false }
-    if decant.db.all_link_paths(mut db)?.len() != 0 { return false }
-    if exists("Cellar")? && lister("Cellar")?.len() != 0 { return false }
-    if exists("opt/hello")? { return false }
-    !exists("share")?
+fn unlinked_of(r: Result<Staged, InstallError>) -> Vec<str> {
+    match r { .Ok(st) => st.unlinked.clone(), _ => ["<not staged>"] }
 }
 
-test "S16: a regular file in the way is not overwritten, and nothing else is changed" {
+test "B19: a regular file in the way is not overwritten; the keg stays installed and unlinked" {
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         std.sys.Fs.make_dir_all("${PREFIX}/bin")?
         std.sys.Fs.write("${PREFIX}/bin/hello", std.bytes.of_str("mine"))?
         let db = open_db()?
         defer db.close()
-        assert refused_paths(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
+        assert unlinked_of(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
         assert std.sys.Fs.read_text("${PREFIX}/bin/hello")? == "mine"
-        assert untouched(mut db)?
+        let kegs = decant.db.all_kegs(mut db)?
+        assert kegs.len() == 1 && kegs[0].state == decant.core.KegState.Unlinked
+        assert exists("Cellar/hello/2.12.3")?
+        assert !exists("opt/hello")?
+        assert decant.db.all_link_paths(mut db)?.len() == 0
     }
 }
 
-test "S16: a foreign symlink, a directory and etc files are refused the same way" {
+test "B19: a foreign symlink, a directory and etc files leave the keg installed and unlinked, untouched" {
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         std.sys.Fs.make_dir_all("${PREFIX}/bin")?
         std.sys.Fs.symlink("/usr/bin/hello", "${PREFIX}/bin/hello")?
         let db = open_db()?
         defer db.close()
-        assert refused_paths(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
+        assert unlinked_of(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
         assert target_of("bin/hello")? == "/usr/bin/hello"
-        assert untouched(mut db)?
+        assert decant.db.all_kegs(mut db)?.len() == 1
+        assert !exists("opt/hello")?
     }
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "hello", "2.12.3", hello_files(), none())?
         std.sys.Fs.make_dir_all("${PREFIX}/bin/hello")?
         let db = open_db()?
         defer db.close()
-        assert refused_paths(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
-        assert untouched(mut db)?
+        assert unlinked_of(install(mut db, "a", "hello", "2.12.3")?) == ["bin/hello"]
+        assert decant.db.all_kegs(mut db)?.len() == 1
+        assert lister("bin/hello")?.len() == 0
     }
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Test } {
         put_entry("a", "conf", "1.0", [("etc/conf.d/app.conf", "default")], none())?
@@ -90,8 +91,9 @@ test "S16: a foreign symlink, a directory and etc files are refused the same way
         std.sys.Fs.write("${PREFIX}/etc/conf.d/app.conf", std.bytes.of_str("edited by the user"))?
         let db = open_db()?
         defer db.close()
-        assert refused_paths(install(mut db, "a", "conf", "1.0")?) == ["etc/conf.d/app.conf"]
+        assert unlinked_of(install(mut db, "a", "conf", "1.0")?) == ["etc/conf.d/app.conf"]
         assert std.sys.Fs.read_text("${PREFIX}/etc/conf.d/app.conf")? == "edited by the user"
+        assert decant.db.all_kegs(mut db)?.len() == 1
     }
 }
 

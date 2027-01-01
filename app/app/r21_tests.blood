@@ -1,0 +1,81 @@
+namespace decant.app
+
+// R21 (docs/adr/0063, issue #108): C16 `install X` upgrades an outdated X; C17 a failed formula stops only its dependents; B19 a link conflict leaves the keg installed and unlinked.
+
+fn ok_report(r: Result<InstallReport, UseError>) -> InstallReport {
+    match r { .Ok(x) => x.clone(), .Err(_) => { assert false; no_report() } }
+}
+
+fn newer_tool() -> (Vec<(str, str)>, Vec<(str, Vec<u8>)>) fails { tar.Error } {
+    registry_of([published("lib", "1.1", [], "LIB11")?, published("tool", "1.1", ["lib"], "TOOL11")?])
+}
+
+test "C16: install X upgrades an outdated, unpinned X and leaves its dependencies where they are" {
+    let old = shop()?
+    let new = newer_tool()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(old.0.clone(), old.1.clone()) } { let _ = try_install(["tool"])? }
+        provide { FakeRegistry(new.0.clone(), new.1.clone()) } {
+            let rep = ok_report(try_install(["tool"])?)
+            assert rep.upgraded == ["tool 1.0 -> 1.1"]
+            assert rep.installed.len() == 0 && rep.already.len() == 0 && rep.failed.len() == 0
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 unlinked direct, tool 1.1 linked direct"
+        }
+    }
+}
+
+test "C16: a pinned X is not upgraded by install, and DECANT_NO_INSTALL_UPGRADE (upgrade: false) does not either" {
+    let old = shop()?
+    let new = newer_tool()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
+        provide { FakeRegistry(old.0.clone(), old.1.clone()) } { let _ = try_install(["tool"])? }
+        let _ = pin_formulae(PREFIX, roots(["tool"])?)?
+        provide { FakeRegistry(new.0.clone(), new.1.clone()) } {
+            let rep = ok_report(try_install(["tool"])?)
+            assert rep.upgraded.len() == 0 && rep.already == ["tool"] && rep.failed.len() == 0
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        }
+        // unpinned, but the upgrade is turned off: the library option is what DECANT_NO_INSTALL_UPGRADE sets in the CLI
+        let _ = unpin_formulae(PREFIX, roots(["tool"])?)?
+        provide { FakeRegistry(new.0.clone(), new.1.clone()) } {
+            let rep = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts { upgrade: false, ..InstallOpts.plain() })?
+            assert rep.upgraded.len() == 0 && rep.already == ["tool"]
+            assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        }
+    }
+}
+
+test "C17: a formula whose bottle fails does not stop an independent one; its dependent is skipped and says why" {
+    let good = published("good", "1.0", [], "GOOD1")?
+    let bad = published("bad", "1.0", [], "BAD1")?
+    let dep = published("dep", "1.0", ["bad"], "DEP1")?
+    let full = registry_of([good, bad, dep])
+    let bad_sha = full.1[1].0.clone()
+    let blobs: Vec<(str, Vec<u8>)> = []
+    for b in full.1.clone() { if b.0 != bad_sha { blobs.push(b.clone()) } }
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(full.0.clone(), blobs) } {
+        let rep = ok_report(try_install(["good", "bad", "dep"])?)
+        assert rep.installed == ["good 1.0"]
+        assert rep.failed.len() == 2
+        assert rep.failed[0].contains("bad") && !rep.failed[0].contains("skipped")
+        assert rep.failed[1] == "dep: skipped, its dependency bad failed"
+        assert kegs_line()? == "good 1.0 linked direct"
+    }
+}
+
+test "B19: a keg left unlinked by a file decant does not own is linked again by `decant link` once the file is gone" {
+    let w = registry_of([published("tool", "1.0", [], "TOOL1")?])
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        std.sys.Fs.make_dir_all("${PREFIX}/bin")?
+        std.sys.Fs.write("${PREFIX}/bin/tool", std.bytes.of_str("STRAY"))?
+        let rep = ok_report(try_install(["tool"])?)
+        assert rep.failed.len() == 1 && rep.failed[0].contains("The link step did not complete successfully")
+        assert rep.failed[0].contains("You can try again using: decant link tool")
+        assert rep.installed == ["tool 1.0"]
+        assert kegs_line()? == "tool 1.0 unlinked direct"
+        std.sys.Fs.remove("${PREFIX}/bin/tool")?
+        let _ = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["tool"])?, LinkOpts.none())?
+        assert kegs_line()? == "tool 1.0 linked direct"
+        assert std.sys.Fs.read_link("${PREFIX}/bin/tool")? == "../Cellar/tool/1.0/bin/tool"
+    }
+}
