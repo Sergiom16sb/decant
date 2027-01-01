@@ -24,7 +24,7 @@ fn cell_int(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 fails { DbError } {
 }
 
 fn keg_of_row(rs: bsqlite.RowSet, row: u64) -> decant.core.Keg fails { DbError } {
-    // columns: id, name, version, store_sha256, reason, state, keg_only, auto_linked, version_scheme
+    // columns: id, name, version, store_sha256, reason, state, keg_only, auto_linked, version_scheme, arch
     let id = cell_int(rs, row, 0)?
     let name = decant.core.ValidName.parse(cell_text(rs, row, 1)?) catch { e => { fail DbError.Corrupt { what: "keg name" } } }
     let version = decant.core.PkgVersion.parse(cell_text(rs, row, 2)?) catch { e => { fail DbError.Corrupt { what: "keg version" } } }
@@ -35,5 +35,7 @@ fn keg_of_row(rs: bsqlite.RowSet, row: u64) -> decant.core.Keg fails { DbError }
     let auto_linked = match cell_int(rs, row, 7)? { 0 => false, 1 => true, _ => { fail DbError.Corrupt { what: "keg auto_linked" } } }
     let scheme_n = cell_int(rs, row, 8)?
     if scheme_n < 0 { fail DbError.Corrupt { what: "keg version_scheme" } }
-    decant.core.Keg { id, name, version, store, reason, keg_only, auto_linked, scheme: scheme_n.to_u64(), state }
+    let arch = cell_text(rs, row, 9)?
+    if !decant.core.arch_ok(arch) { fail DbError.Corrupt { what: "keg arch" } }
+    decant.core.Keg { id, name, version, store, reason, keg_only, auto_linked, scheme: scheme_n.to_u64(), arch, state }
 }

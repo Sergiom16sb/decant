@@ -25,6 +25,8 @@ pub struct Keg {
     auto_linked: bool,
     /// The `version_scheme` of the formula when the keg was installed (schema 4, version.blood `is_newer`).
     scheme: u64,
+    /// The CPU architecture the bottle was built for (schema 6, docs/adr/0062). `""` for a keg made before the field, taken to be the host's (ADR-0059).
+    arch: str,
     state: KegState,
 }
 

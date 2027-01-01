@@ -125,6 +125,7 @@ kegs(id INTEGER PRIMARY KEY, name TEXT, version TEXT,         -- pkg_version, e.
      reason TEXT CHECK(reason IN ('direct','dependency')),
      state TEXT CHECK(state IN ('linked','unlinked')),
      keg_only INTEGER NOT NULL DEFAULT 0,                      -- schema 2: linked into opt/ only
+     arch TEXT NOT NULL DEFAULT '',                            -- schema 6: CPU of the bottle ("" = host's, ADR-0059)
      installed_at INTEGER, UNIQUE(name, version))
 CREATE UNIQUE INDEX one_linked ON kegs(name) WHERE state = 'linked';
 deps(keg_id INTEGER REFERENCES kegs ON DELETE CASCADE, dep_name TEXT, kind TEXT)

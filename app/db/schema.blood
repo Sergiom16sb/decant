@@ -4,7 +4,7 @@ namespace decant.db
 // of single statements run in one transaction together with the version bump, so a crash leaves
 // the old version or the new one. A file with a higher version is refused, never touched.
 
-pub const SCHEMA_VERSION: i64 = 5
+pub const SCHEMA_VERSION: i64 = 6
 
 fn migration_1() -> Vec<str> {
     [
@@ -36,7 +36,12 @@ fn migration_5() -> Vec<str> {
     ["CREATE TABLE pins(name TEXT PRIMARY KEY, version TEXT NOT NULL)"]
 }
 
-fn migration(version: i64) -> Vec<str> { if version == 1 { migration_1() } else if version == 2 { migration_2() } else if version == 3 { migration_3() } else if version == 4 { migration_4() } else { migration_5() } }
+/// Schema 6: the CPU architecture a keg's bottle was built for (docs/adr/0062). Rows of schema 5 have `""`, which is taken to be the host's architecture (ADR-0059).
+fn migration_6() -> Vec<str> {
+    ["ALTER TABLE kegs ADD COLUMN arch TEXT NOT NULL DEFAULT ''"]
+}
+
+fn migration(version: i64) -> Vec<str> { if version == 1 { migration_1() } else if version == 2 { migration_2() } else if version == 3 { migration_3() } else if version == 4 { migration_4() } else if version == 5 { migration_5() } else { migration_6() } }
 
 fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Text(std.bytes.of_str(s)) }
 

@@ -169,6 +169,7 @@ fn install_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std
         InstallError.Io { .. } => false,
         InstallError.HasDependents { .. } => false,
         InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.ArchMismatch { .. } => false,
         InstallError.NoSuchKeg { .. } => false,
     }
 }
@@ -181,6 +182,7 @@ fn stage_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std.t
         InstallError.Io { .. } => false,
         InstallError.HasDependents { .. } => false,
         InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.ArchMismatch { .. } => false,
         InstallError.NoSuchKeg { .. } => false,
     }
 }
@@ -246,6 +248,7 @@ fn uninstall_once(mut db: decant.db.State, name: decant.core.ValidName) -> bool 
         InstallError.Io { .. } => false,
         InstallError.HasDependents { .. } => false,
         InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.ArchMismatch { .. } => false,
         InstallError.NoSuchKeg { .. } => false,
     }
 }
@@ -297,6 +300,7 @@ fn switch_once(mut db: decant.db.State, p: Pkg) -> bool needs { std.sys.Fs, std.
         InstallError.Io { .. } => false,
         InstallError.HasDependents { .. } => false,
         InstallError.AnotherVersionLinked { .. } => false,
+        InstallError.ArchMismatch { .. } => false,
         InstallError.NoSuchKeg { .. } => false,
     }
 }

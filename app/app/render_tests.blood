@@ -5,6 +5,7 @@ test "render: a refusal names the formula and the way out" {
     assert render_error(UseError.Install { name: "lib", why: InstallError.HasDependents { names: ["tool 1.0", "x 2"] } }) == "cannot remove lib: needed by tool 1.0, x 2 (use --ignore-dependencies)"
     assert render_error(UseError.Catalog { why: CatalogError.Net { name: "nope", why: decant.core.NetError.Status { code: 404u16 } } }) == "no formula named nope"
     assert render_error(UseError.Locked) == "another decant is running (the lock is held)"
+    assert render_error(UseError.Install { name: "tool", why: InstallError.ArchMismatch { dep: "lib", dep_arch: "arm64", host_arch: "x86_64" } }) == "tool dependencies not built for the x86_64 CPU architecture:\n  lib was built for arm64\nuninstall lib and install it again"
 }
 
 test "render: text from the network cannot carry terminal control bytes" {

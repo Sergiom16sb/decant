@@ -84,6 +84,7 @@ fn install_text(name: str, e: InstallError) -> str {
             decant.store.CellarError.TooLarge { path } => "${p(name)}'s file ${p(path)} is too large to relocate; nothing was installed",
             _ => "could not build ${p(name)}: ${p(std.text.show(why))}",
         },
+        .ArchMismatch { dep, dep_arch, host_arch } => "${p(name)} dependencies not built for the ${p(host_arch)} CPU architecture:\n  ${p(dep)} was built for ${p(dep_arch)}\nuninstall ${p(dep)} and install it again",
         .NoSuchKeg { name: n, version } => "${p(n)} ${p(version)} is not installed",
         _ => "could not install ${p(name)}: ${p(std.text.show(e))}",
     }
