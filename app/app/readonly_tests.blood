@@ -55,6 +55,62 @@ test "info: a formula that is not installed says so, needs no ledger row, and se
     }
 }
 
+fn info_doc(names: Vec<str>) -> str needs { decant.core.Registry, std.sys.Fs } fails { decant.core.NameError, decant.core.PrefixError, UseError } {
+    std.text.join(info_json(PREFIX, host()?, roots(names)?)?, "\n")
+}
+
+test "info --json: a document of its own with the fields decant knows, and two formulae in the array (ADR-0061)" {
+    let w = shop_about()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let want = std.text.join([
+            "{",
+            "  \"formulae\": [",
+            "    {",
+            "      \"name\": \"lib\",",
+            "      \"desc\": \"\",",
+            "      \"homepage\": \"\",",
+            "      \"license\": \"\",",
+            "      \"versions\": { \"stable\": \"1.0\" },",
+            "      \"aliases\": [],",
+            "      \"keg_only\": false,",
+            "      \"dependencies\": [],",
+            "      \"installed\": [",
+            "        { \"version\": \"1.0\", \"linked\": true, \"keg_only\": false, \"installed_on_request\": false }",
+            "      ]",
+            "    },",
+            "    {",
+            "      \"name\": \"tool\",",
+            "      \"desc\": \"A tool\",",
+            "      \"homepage\": \"https://example.org/x\",",
+            "      \"license\": \"MIT\",",
+            "      \"versions\": { \"stable\": \"1.0\" },",
+            "      \"aliases\": [],",
+            "      \"keg_only\": false,",
+            "      \"dependencies\": [\"lib\"],",
+            "      \"installed\": [",
+            "        { \"version\": \"1.0\", \"linked\": true, \"keg_only\": false, \"installed_on_request\": true }",
+            "      ]",
+            "    }",
+            "  ],",
+            "  \"casks\": []",
+            "}",
+        ], "\n")
+        assert info_doc(["lib", "tool"])? == want
+    }
+}
+
+test "info --json: a formula that is not installed has an empty array, and a quote or a control byte in the record cannot break the document" {
+    let evil = described(published("tool", "1.0", [], "T")?, "\"desc\":\"say \\\"hi\\\"\\u001b\",\"license\":\"MIT\"")
+    let w = registry_of([evil])
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let doc = std.text.join(info_json(PREFIX, host()?, roots(["tool"])?)?, "\n")
+        assert doc.contains("\"installed\": []")
+        assert doc.contains("\"desc\": \"say \\\"hi\\\"\\u001b\",")
+        assert doc.contains("\"license\": \"MIT\",")
+    }
+}
+
 test "info: an unknown formula is the refusal install gives, and text from the API cannot carry terminal control bytes" {
     let evil = described(published("tool", "1.0", [], "T")?, "\"desc\":\"x\\u001b]0;owned\\u0007y\",\"license\":\"MIT\\u001b[31m\"")
     let w = registry_of([evil])

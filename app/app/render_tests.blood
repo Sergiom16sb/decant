@@ -37,3 +37,10 @@ test "render: an interrupt says what was finished, how much was left, and that a
     assert !UseError.Locked.is_interrupt()
     assert !UseError.Interrupted { installed: [], left: 0 }.is_refusal()
 }
+
+test "render: doctor --json is one object per finding, with the check that said it, and escapes its text (ADR-0061)" {
+    assert std.text.join(doctor_json([]), "\n") == "{\n  \"findings\": []\n}"
+    let two: Vec<(str, str)> = [("check_ledger", "orphan link at /dt/bin/x"), ("check_sandbox", "line one\nline \"two\"\\")]
+    let want = "{\n  \"findings\": [\n    { \"check\": \"check_ledger\", \"message\": \"orphan link at /dt/bin/x\" },\n    { \"check\": \"check_sandbox\", \"message\": \"line one\\nline \\\"two\\\"\\\\\" }\n  ]\n}"
+    assert std.text.join(doctor_json(two), "\n") == want
+}

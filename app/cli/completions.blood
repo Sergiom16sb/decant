@@ -7,6 +7,7 @@ namespace decant.cli
 fn flag_words(flag: str) -> Vec<str> {
     if flag == "--severity=" { return ["--severity=low", "--severity=medium", "--severity=high", "--severity=critical"] }
     if flag == "--prune=" { return ["--prune=all", "--prune="] }
+    if flag == "--json=" { return ["--json=v1", "--json=v2"] }
     [flag.clone()]
 }
 

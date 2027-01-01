@@ -10,7 +10,7 @@ pub fn allowed_as_root(cmd: Cmd) -> bool {
 
 @derive(Eq, Show)
 pub enum Cmd {
-    Install { names: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts },
+    Install { names: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts, verbose: bool, quiet: bool },
     Uninstall { names: Vec<str>, force: bool, autoremove: bool, ignore_dependencies: bool, dry_run: bool },
     Autoremove { dry_run: bool },
     Upgrade { names: Vec<str>, post: bool, dry_run: bool, vulnerable: bool, severity: Option<decant.core.Severity>, overwrite: bool, force: bool, minimum: Option<str> },
@@ -30,7 +30,7 @@ pub enum Cmd {
     /// `list [FLAGS] [NAME...]`.
     List { names: Vec<str>, opts: decant.app.ListOpts },
     /// `doctor [--fix] [--deps] [--list-checks] [CHECK...]`: `deps` is also set when `check_dependencies` is named.
-    Doctor { fix: bool, deps: bool, list: bool, only: Vec<str> },
+    Doctor { fix: bool, deps: bool, list: bool, json: bool, only: Vec<str> },
     Cleanup { dry_run: bool, prune_days: i64, names: Vec<str>, autoremove: bool },
     /// `shellenv [SHELL]`: the shell is named here, or read from `$SHELL` by the caller.
     Shellenv { shell: Option<str> },
@@ -38,7 +38,10 @@ pub enum Cmd {
     Prefix { names: Vec<str>, installed: bool },
     /// `cellar [NAME...]`.
     Cellar { names: Vec<str> },
-    Cache,
+    /// `tab --installed-on-request|--no-installed-on-request NAME...`: `requested` is the first.
+    Tab { names: Vec<str>, requested: bool },
+    /// `cache [NAME...]`: the cache directory, or the file kept for each formula.
+    Cache { names: Vec<str> },
     Config,
     /// `fetch [--deps] NAME...`.
     Fetch { names: Vec<str>, deps: bool },
@@ -48,7 +51,8 @@ pub enum Cmd {
     Home { names: Vec<str> },
     /// `missing [--hide=A,B] [NAME...]`.
     Missing { names: Vec<str>, hide: Vec<str> },
-    Info { names: Vec<str> },
+    /// `info [--json] NAME...`: the text, or the JSON document of docs/adr/0061.
+    Info { names: Vec<str>, json: bool },
     /// `leaves [--installed-on-request] [--installed-as-dependency]`.
     Leaves { filter: decant.app.LeafFilter },
     /// `outdated [-q | -v | --json] [NAME...]`.
@@ -86,6 +90,8 @@ pub enum UsageError {
     NeedsFlag { flag: str, needs: str },
     /// A flag that is about one formula, given with none or several (`--minimum-version`).
     NeedsOneName { flag: str },
+    /// A command that needs one of several flags and was given none (`tab`).
+    NeedsOneOf { cmd: str, flags: str },
     /// `completions` without a shell.
     NeedsShell,
     /// `completions SHELL` for a shell that has no script.
@@ -166,7 +172,8 @@ fn parse_command(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
         "install" => {
             let names = split_flags(tail, flags_of("install"), mut found)?
             if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "install" }) }
-            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run") || has(found, "-n"), opts: decant.app.InstallOpts { post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f"), only_deps: has(found, "--only-dependencies"), as_dependency: has(found, "--as-dependency"), skip_link: has(found, "--skip-link"), force_bottle: has(found, "--force-bottle"), overwrite: has(found, "--overwrite"), include_test: has(found, "--include-test") } })
+                if has(found, "-v") || has(found, "--verbose") { if has(found, "-q") || has(found, "--quiet") { return .Err(UsageError.Conflict { a: "--verbose", b: "--quiet" }) } }
+            .Ok(Cmd.Install { names, dry_run: has(found, "--dry-run") || has(found, "-n"), verbose: has(found, "-v") || has(found, "--verbose"), quiet: has(found, "-q") || has(found, "--quiet"), opts: decant.app.InstallOpts { post: !has(found, "--no-post-install"), force: has(found, "--force") || has(found, "-f"), only_deps: has(found, "--only-dependencies"), as_dependency: has(found, "--as-dependency"), skip_link: has(found, "--skip-link"), force_bottle: has(found, "--force-bottle"), overwrite: has(found, "--overwrite"), include_test: has(found, "--include-test") } })
         },
         "uninstall" => {
             let names = split_flags(tail, flags_of("uninstall"), mut found)?
@@ -288,15 +295,27 @@ fn parse_vulns(tail: Vec<str>) -> Result<Cmd, UsageError> {
     .Ok(Cmd.Vulns { names, min, with_deps: has(found, "--deps") || has(found, "-d"), json: has(found, "--json") || has(found, "-j"), list_skipped: has(found, "--list-skipped"), max_summary: width })
 }
 
+/// `info [--json|--json=v1|--json=v2] NAME...`: the three spellings mean the same document (no casks); another value is refused.
+fn parse_info(tail: Vec<str>) -> Result<Cmd, UsageError> {
+    let found: Vec<str> = []
+    let rest: Vec<str> = []
+    for t in tail {
+        if t.starts_with("--json=") {
+            let v: str = t[7..].clone()
+            if v != "v1" && v != "v2" { return .Err(UsageError.BadValue { flag: "--json", value: v.clone() }) }
+            found.push("--json")
+        } else { rest.push(t.clone()) }
+    }
+    let names = split_flags(rest, flags_of("info"), mut found)?
+    if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "info" }) }
+    .Ok(Cmd.Info { names, json: has(found, "--json") })
+}
+
 /// The read-only commands.
 fn parse_query(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
     let found: Vec<str> = []
     match word {
-        "info" => {
-            let names = split_flags(tail, flags_of("info"), mut found)?
-            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "info" }) }
-            .Ok(Cmd.Info { names })
-        },
+        "info" => parse_info(tail),
         "leaves" => {
             let names = split_flags(tail, flags_of("leaves"), mut found)?
             if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "leaves" }) }
@@ -384,7 +403,16 @@ fn parse_where(word: str, tail: Vec<str>) -> Result<Cmd, UsageError> {
             .Ok(Cmd.Fetch { names, deps: has(found, "--deps") })
         },
         "cellar" => { let names = split_flags(tail, flags_of("cellar"), mut found)?; .Ok(Cmd.Cellar { names }) },
-        "cache" => { let names = split_flags(tail, flags_of("cache"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "cache" }) }; .Ok(Cmd.Cache) },
+        "tab" => {
+            let names = split_flags(tail, flags_of("tab"), mut found)?
+            if names.len() == 0 { return .Err(UsageError.MissingName { cmd: "tab" }) }
+            let on = has(found, "--installed-on-request")
+            let off = has(found, "--no-installed-on-request")
+            if on && off { return .Err(UsageError.Conflict { a: "--installed-on-request", b: "--no-installed-on-request" }) }
+            if !on && !off { return .Err(UsageError.NeedsOneOf { cmd: "tab", flags: "--installed-on-request or --no-installed-on-request" }) }
+            .Ok(Cmd.Tab { names, requested: on })
+        },
+        "cache" => { let names = split_flags(tail, flags_of("cache"), mut found)?; .Ok(Cmd.Cache { names }) },
         "config" => { let names = split_flags(tail, flags_of("config"), mut found)?; if names.len() > 0 { return .Err(UsageError.TooManyNames { cmd: "config" }) }; .Ok(Cmd.Config) },
         _ => parse_describe(word, tail),
     }
@@ -476,7 +504,9 @@ fn parse_doctor(tail: Vec<str>) -> Result<Cmd, UsageError> {
     let only = split_flags(tail, flags_of("doctor"), mut found)?
     let known = decant.app.check_names()
     for o in only { if !known.contains(o.clone()) { return .Err(UsageError.BadValue { flag: "check", value: o.clone() }) } }
-    .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") || only.contains("check_dependencies"), list: has(found, "--list-checks"), only })
+    if has(found, "--json") && has(found, "--fix") { return .Err(UsageError.Conflict { a: "--json", b: "--fix" }) }
+    if has(found, "--json") && has(found, "--list-checks") { return .Err(UsageError.Conflict { a: "--json", b: "--list-checks" }) }
+    .Ok(Cmd.Doctor { fix: has(found, "--fix"), deps: has(found, "--deps") || only.contains("check_dependencies"), list: has(found, "--list-checks"), json: has(found, "--json"), only })
 }
 
 fn parse_outdated(tail: Vec<str>) -> Result<Cmd, UsageError> {

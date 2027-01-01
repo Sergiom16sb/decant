@@ -103,5 +103,6 @@ test "a flag with a value is completed with its whole words, and the shells are 
     assert flag_words("--prune=") == ["--prune=all", "--prune="]
     assert flag_words("--max-summary=") == ["--max-summary="]
     assert flag_words("--json") == ["--json"]
+    assert flag_words("--json=") == ["--json=v1", "--json=v2"]
     for sh in completion_shells() { assert parse_args(["completions", sh.clone()]).is_ok() }
 }

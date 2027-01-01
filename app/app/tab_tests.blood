@@ -1,0 +1,30 @@
+namespace decant.app
+
+// `tab`: marking installed formulae as asked for or as only a dependency (docs/adr/0061), and what `autoremove` makes of it.
+
+test "tab: a dependency marked as asked for stays when nothing needs it, and an asked-for formula marked as a dependency is taken by autoremove" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+        mark_formulae(PREFIX, roots(["lib"])?, true)?
+        assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked direct"
+        mark_formulae(PREFIX, roots(["tool"])?, false)?
+        assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked dependency"
+        assert autoremove_formulae(PREFIX, host()?, true)? == ["tool 1.0"]
+        assert kegs_line()? == "lib 1.0 linked direct, tool 1.0 linked dependency"
+        assert autoremove_formulae(PREFIX, host()?, false)? == ["tool 1.0"]
+        assert kegs_line()? == "lib 1.0 linked direct"
+    }
+}
+
+test "tab: a name that is not installed fails and changes none of the others" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        let _ = try_install(["tool"])?
+        let both = roots(["lib", "nope"])?
+        let refused: Result<(), UseError> = try { .Ok(mark_formulae(PREFIX, both, true)?) } catch { e => .Err(e) }
+        assert match refused { .Err(UseError.NotInstalled { name }) => name == "nope", _ => false }
+        assert kegs_line()? == "lib 1.0 linked dependency, tool 1.0 linked direct"
+    }
+}

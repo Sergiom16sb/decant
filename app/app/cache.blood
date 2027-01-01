@@ -8,7 +8,10 @@ namespace decant.app
 
 const HEADER: str = "decant-cache 1 "
 
-fn cache_path(root: str, name: decant.core.ValidName) -> str { "${root}/cache/formula/${name.token()}.json" }
+/// Where the record of formula `name` is kept under the prefix `root`.
+pub fn formula_cache_path(root: str, name: decant.core.ValidName) -> str { "${root}/cache/formula/${name.token()}.json" }
+
+fn cache_path(root: str, name: decant.core.ValidName) -> str { formula_cache_path(root, name) }
 
 fn secs() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
