@@ -7,7 +7,7 @@ namespace decant.sig
 // `Library/Homebrew/api/jws.rb` (`verify_and_parse_jws`).
 //
 // The check is pure: bytes in, a `SignedIndex` or a `Refusal` out. Nothing is read from disk or the
-// network here, and nothing in a refused file is used. What it leans on is unaudited in Blood 0.0.29:
+// network here, and nothing in a refused file is used. What it leans on is unaudited in Blood 0.0.30:
 // `std.crypto.Sha512` and `tls.rsa_pss_verify` (docs/SECURITY.md S20).
 
 /// Deepest JSON nesting accepted, for the envelope and for the payload (a formula is at most 32 deep inside the array).

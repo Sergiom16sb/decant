@@ -2,7 +2,7 @@ namespace decant.sig
 
 // The part of X.509 that the check of a Sigstore bundle needs (docs/adr/0036): a certificate cut into the pieces that are compared and verified, the signature of one certificate by
 // another, and the extensions of a Fulcio certificate. Nothing is read from disk or the network; all of it runs over bytes, with `tls.DerReader` and `tls.ecdsa_verify`, which are
-// unaudited in Blood 0.0.29 (docs/SECURITY.md S20). A certificate that is not what this reads is refused, not partly used.
+// unaudited in Blood 0.0.30 (docs/SECURITY.md S20). A certificate that is not what this reads is refused, not partly used.
 
 const TAG_SEQUENCE: u8 = 48u8
 const TAG_OCTET: u8 = 4u8
