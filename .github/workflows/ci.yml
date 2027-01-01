@@ -511,6 +511,13 @@ jobs:
           if [ "$explicit" = no ] && ! git diff --name-only "$base" "$head" | grep -q '^app/'; then
             echo "nothing under app/ changed: nothing to compare"; echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
+          if [ "$explicit" = no ]; then
+            old_toolchain=$(git show "$base:app/workspace.blood" 2>/dev/null | sed -nE 's/.*toolchain:[[:space:]]*"([^"]*)".*/\1/p' | head -n1 || true)
+            new_toolchain=$(git show "$head:app/workspace.blood" 2>/dev/null | sed -nE 's/.*toolchain:[[:space:]]*"([^"]*)".*/\1/p' | head -n1 || true)
+            if [ -n "$old_toolchain" ] && [ "$old_toolchain" != "$new_toolchain" ]; then
+              echo "toolchain changed ($old_toolchain -> $new_toolchain): nothing to compare"; echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
           echo "base=$base" >> "$GITHUB_OUTPUT"; echo "head=$head" >> "$GITHUB_OUTPUT"
       - name: Install Blood (SHA-256 checked)
         if: steps.pick.outputs.skip != 'true'
