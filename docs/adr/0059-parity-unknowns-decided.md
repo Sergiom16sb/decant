@@ -27,6 +27,15 @@ Phase 0 of the roadmap left ten rows of PARITY marked **unknown** whose answer i
 - C16 reverses `app/app/commands_tests.blood:69`, which pins "asking again changes nothing".
 - C07 changes the default for every interactive user and for the README and the release notes, which show `decant install jq` typed at a terminal. It does not change scripts, CI or the `verify-release` workflow, which have no terminal.
 
+## Details decided the same day (the owner took the recommendations)
+
+- **C21 / [#109](https://github.com/Sergiom16sb/decant/issues/109):** `uninstall` without flags removes only the active keg (Homebrew's `default_kegs`); decant removed every version before. `--force` takes all kegs of the name, ignores the pin and removes it, and does **not** skip the dependents check; `--ignore-dependencies` does (ADR-0048). malt's `--force` only skips the dependents check (`uninstall.zig:234`), so decant's old meaning was malt's.
+- **C07, C16, C17, B19 / [#108](https://github.com/Sergiom16sb/decant/issues/108):** the prompt also applies at `upgrade`, and only when stdin and stdout are terminals and the plan has something that was not asked for. `install X` upgrades X, not its dependencies. A failed formula's dependents are skipped, as malt and Homebrew do. A keg whose link fails stays recorded as `unlinked`, the exit status is non-zero.
+- **B04b / [#110](https://github.com/Sergiom16sb/decant/issues/110):** the ledger records the architecture of each keg; a keg from before the field is taken to be the host's.
+- **G05 / [#111](https://github.com/Sergiom16sb/decant/issues/111):** the confinement is built only if the 247-formula batch takes 20% more time or less in total.
+- **G13 / [#112](https://github.com/Sergiom16sb/decant/issues/112):** Homebrew's container test; `version`, `help` and `prefix` are exempt; no override variable.
+- **[#107](https://github.com/Sergiom16sb/decant/issues/107):** to do: `install -v/-q`, `doctor --json`, `info --json`, `tab`, `cache NAME`. **Won't:** B81 (`compatibility_version`, `rebuild`), B86 (`tap_git_head`, `urls`, `analytics`), `reinstall --build-from-source`, the `HOMEBREW_REPOSITORY` line of `shellenv`. The rest of the list (`deps --tree`, `outdated --greedy`/`--fetch-HEAD`, `vulns --fix-available`, download concurrency, the `.pyc` sweep, and the other flags of the table) is still open and the owner has not said.
+
 ## Not decided here
 
 How each is built. The issues say what is open in each; none of the ten is started.
