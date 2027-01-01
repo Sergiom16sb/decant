@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: "0.0.28"
+  BLOOD_VERSION: "0.0.29"
   BANDAGE_VERSION: "0.2.0"
 
 jobs:
@@ -26,9 +26,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: linux, arch: x86_64, runner: ubuntu-22.04,     blood_sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b }
-          - { os: linux, arch: arm64,  runner: ubuntu-22.04-arm, blood_sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce }
-          - { os: macos, arch: arm64,  runner: macos-15,         blood_sha: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 }
+          - { os: linux, arch: x86_64, runner: ubuntu-22.04,     blood_sha: 9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083 }
+          - { os: linux, arch: arm64,  runner: ubuntu-22.04-arm, blood_sha: 7d89c373b932ae318c022644e7101fa9a2cd792ff293e76012c19abcc5b51025 }
+          - { os: macos, arch: arm64,  runner: macos-15,         blood_sha: f9d08c66232ecf20bc9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

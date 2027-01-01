@@ -3,7 +3,7 @@ namespace decant.sig
 // A Sigstore bundle of a Homebrew bottle's build provenance, checked the way Homebrew's own verifier does (`Library/Homebrew/attestation/verifier.rb`, docs/adr/0036): the log's
 // promise and inclusion proof and checkpoint, the Fulcio certificate chain and its signed certificate timestamp, the identity of the workflow that signed, the DSSE signature, the
 // log entry and the in-toto statement, which has to name the bottle's digest. Pure: bytes in, a verdict out; the bundle comes from the network and is untrusted until the end.
-// Everything it leans on in Blood 0.0.28 is unaudited (`tls.ecdsa_verify`, `tls.DerReader`, `std.crypto`; docs/SECURITY.md S20).
+// Everything it leans on in Blood 0.0.29 is unaudited (`tls.ecdsa_verify`, `tls.DerReader`, `std.crypto`; docs/SECURITY.md S20).
 
 const BUNDLE_V03: str = "application/vnd.dev.sigstore.bundle.v0.3+json"
 const BUNDLE_V02: str = "application/vnd.dev.sigstore.bundle+json;version=0.2"

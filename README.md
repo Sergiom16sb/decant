@@ -42,7 +42,7 @@ The macOS binary is neither signed (beyond the ad-hoc signature of the linker) n
 
 ### From source
 
-You need the Blood toolchain **0.0.28** ([blood-lang.org](https://blood-lang.org)) and `git` (Blood fetches its packages with it).
+You need the Blood toolchain **0.0.29** ([blood-lang.org](https://blood-lang.org)) and `git` (Blood fetches its packages with it).
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"

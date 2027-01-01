@@ -11,7 +11,7 @@ Upstream state, read on 2026-12-28 (issues of `anomalyco/blood`, read only):
 | Issue | What | State |
 |---|---|---|
 | #10317 | `[std.crypto]` independent audit and production-readiness roadmap: asks whether swappable audited backends are the recommended near-term path, and which milestones come before an audit | open, opened 2026-12-28, no comments |
-| #9738, #10060, #9798 | `crypto.Crypto` service with an OpenSSL 3 backend on Linux (`crypto.openssl`), and an OpenSSL 3 client backend for `tls.Tls` (`tls.openssl`) | merged into `dev` on 2026-12-27 and 28; **included in Blood 0.0.26**, which decant pins (release highlights list `tls.Tls`, `crypto.Crypto` and `tls.openssl`) |
+| #9738, #10060, #9798 | `crypto.Crypto` service with an OpenSSL 3 backend on Linux (`crypto.openssl`), and an OpenSSL 3 client backend for `tls.Tls` (`tls.openssl`) | merged into `dev` on 2026-12-27 and 28; **included in Blood 0.0.26 and still present in Blood 0.0.29**, which decant pins (release highlights list `tls.Tls`, `crypto.Crypto` and `tls.openssl`) |
 | #8025 | the swap point `http.Tls` only covers `http.HttpStream`; `http.ClientFetch` still calls `pkg/tls` directly. `http.Client.ReactorWithTls` (0.0.26) takes a caller's `http.ClientTls`, which is the way around it (spike below) | open |
 | #2789 | notes from an independent review of tls and crypto (documentation drift, constant-time test matcher, hardening) | open, 1 comment |
 | #7226, #7842 | secret erasure: `--release` drops a helper whose only effect is `volatile_zero`; `std.text.zeroize` cannot reach moved short strings | open |
