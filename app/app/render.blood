@@ -160,6 +160,20 @@ fn names_text(ns: Vec<decant.core.ValidName>) -> str {
     std.text.join(out, ", ")
 }
 
+/// What `doctor --json` prints (docs/adr/0061): `{"findings": [{"check": NAME, "message": TEXT}, ...]}`, one entry for each thing `doctor` would say, in the order it says it. Homebrew's hidden `--json` adds
+/// a support `tier` that decant has no use for.
+pub fn doctor_json(found: Vec<(str, str)>) -> Vec<str> {
+    if found.len() == 0 { return ["{", "  \"findings\": []", "}"] }
+    let out: Vec<str> = ["{", "  \"findings\": ["]
+    for i in 0..found.len() {
+        let comma = if i + 1 < found.len() { "," } else { "" }
+        out.push("    { \"check\": ${decant.core.json_quote(found[i].0.clone())}, \"message\": ${decant.core.json_quote(found[i].1.clone())} }${comma}")
+    }
+    out.push("  ]")
+    out.push("}")
+    out
+}
+
 /// One line per keg that lacks dependencies (`doctor --deps`).
 pub fn render_gap(g: decant.core.DepGap) -> str {
     let parts: Vec<str> = []

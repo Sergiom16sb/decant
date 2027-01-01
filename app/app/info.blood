@@ -71,6 +71,63 @@ pub fn info_formulae(prefix: str, host: decant.core.Host, names: Vec<decant.core
     out
 }
 
+/// One formula of `info --json` as its JSON lines. Text is quoted with `json_quote`: descriptions, homepages and licenses are untrusted bytes.
+fn info_json_item(f: decant.core.Formula, deps: Vec<decant.core.ValidName>, kegs: Vec<decant.core.Keg>) -> Vec<str> {
+    let out: Vec<str> = ["    {", "      \"name\": ${decant.core.json_quote(f.name.token())},"]
+    out.push("      \"desc\": ${decant.core.json_quote(f.about.desc)},")
+    out.push("      \"homepage\": ${decant.core.json_quote(f.about.homepage)},")
+    out.push("      \"license\": ${decant.core.json_quote(f.about.license)},")
+    out.push("      \"versions\": { \"stable\": ${decant.core.json_quote(f.version.raw())} },")
+    let as_json: Vec<str> = []
+    for a in f.aliases.clone() { as_json.push(decant.core.json_quote(a)) }
+    out.push("      \"aliases\": [${std.text.join(as_json, ", ")}],")
+    out.push("      \"keg_only\": ${if f.keg_only { "true" } else { "false" }},")
+    let dnames: Vec<str> = []
+    for d in deps.clone() { dnames.push(decant.core.json_quote(d.token())) }
+    out.push("      \"dependencies\": [${std.text.join(dnames, ", ")}],")
+    if kegs.len() == 0 {
+        out.push("      \"installed\": []")
+    } else {
+        out.push("      \"installed\": [")
+        for i in 0..kegs.len() {
+            let k = kegs[i].clone()
+            let on_request = if k.reason == decant.core.Reason.Direct { "true" } else { "false" }
+            let linked = if k.state == decant.core.KegState.Linked { "true" } else { "false" }
+            let comma = if i + 1 < kegs.len() { "," } else { "" }
+            out.push("        { \"version\": ${decant.core.json_quote(k.version.raw())}, \"linked\": ${linked}, \"keg_only\": ${if k.keg_only { "true" } else { "false" }}, \"installed_on_request\": ${on_request} }${comma}")
+        }
+        out.push("      ]")
+    }
+    out.push("    }")
+    out
+}
+
+/// `decant info --json NAME...`: a document of decant's making (docs/adr/0061). The field names that Homebrew's `--json=v2` also has mean the same here
+/// (`name`, `desc`, `homepage`, `license`, `versions.stable`, `aliases`, `keg_only`, `dependencies`, `installed[].version`/`linked`/`keg_only`/`installed_on_request`);
+/// the fields of Homebrew's document that come from the formula's Ruby or its bottles (options, urls, bottle hashes, caveats, analytics) are not here.
+pub fn info_json(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>) -> Vec<str> needs { decant.core.Registry, std.sys.Fs } fails { UseError } {
+    let db = open_state_at(prefix)?
+    defer decant.db.State.close(move db)
+    let blocks: Vec<Vec<str>> = []
+    for n in names {
+        let f = load_formula(n) catch { e => { fail UseError.Catalog { why: e } } }
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        blocks.push(info_json_item(f, f.deps_for(host), kegs))
+    }
+    let out: Vec<str> = ["{", "  \"formulae\": ["]
+    for i in 0..blocks.len() {
+        for j in 0..blocks[i].len() {
+            let last = j + 1 == blocks[i].len()
+            let line = blocks[i][j].clone()
+            out.push(if last && i + 1 < blocks.len() { "${line}," } else { line })
+        }
+    }
+    out.push("  ],")
+    out.push("  \"casks\": []")
+    out.push("}")
+    out
+}
+
 /// Which leaves `leaves` lists: all of them, the ones that were asked for, or the ones that only came in as a dependency.
 @derive(Eq, Show, Copy)
 pub enum LeafFilter { All, OnRequest, AsDependency }

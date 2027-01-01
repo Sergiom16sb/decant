@@ -1,7 +1,7 @@
 namespace decant.cli
 
 // decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...]
-//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | migrate [-n] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--json] [--list-skipped] [NAME...] | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | commands [-q] [--include-aliases] | completions bash|zsh|fish | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
+//        | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | tab --[no-]installed-on-request NAME... | migrate [-n] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--json] [--list-skipped] [NAME...] | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | commands [-q] [--include-aliases] | completions bash|zsh|fish | info NAME... | leaves [-r | -p] | outdated [-q | -v | --json] [NAME...] | deps [--installed] [-1] [--union] [NAME...] | version | help
 //
 // Exit status: 0 done; 1 something broke (network, disk, state file); 2 refused or misused (the text
 // says what to change). Learning project: not for real installs (docs/SECURITY.md, README).
@@ -16,7 +16,7 @@ priv fn out(text: str) needs { std.sys.Stdio } {
 priv fn err(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("decant: ${text}") }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    err("usage: decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | reinstall [--no-post-install] NAME... | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...] | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | commands [-q] [--include-aliases] | completions bash|zsh|fish | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
+    err("usage: decant [--prefix DIR] [--verify-index] [--verify-attestations] install [--dry-run] [--no-post-install] [--force] NAME... | uninstall [--force] [--no-autoremove] NAME... | autoremove [-n] | upgrade [--no-post-install] [NAME...] | reinstall [--no-post-install] NAME... | postinstall NAME... | rollback NAME | unlink NAME... | pin NAME... | unpin NAME... | tab --[no-]installed-on-request NAME... | search [--desc] TEXT | uses [--recursive] [--installed] [--include-build] [--include-test] [--include-optional] NAME... | vulns [-d] [--severity=S] [--max-summary=N] [--list-skipped] [--json] [NAME...] | link [--force] NAME... | list | doctor [--fix] [--deps] | cleanup [-n] [--prune=DAYS] [NAME...] | shellenv [SHELL] | commands [-q] [--include-aliases] | completions bash|zsh|fish | info NAME... | leaves [--installed-on-request | --installed-as-dependency] | outdated [--quiet | --verbose | --json] [NAME...] | deps [--installed] [--direct] [--union] [NAME...] | version")
     2
 }
 
@@ -32,6 +32,7 @@ priv fn usage_text(e: UsageError) -> str {
         .Conflict { a, b } => "${a} and ${b} cannot be given together",
         .NeedsFlag { flag, needs } => "${flag} goes with ${needs}",
         .NeedsOneName { flag } => "${flag} needs exactly one formula name",
+        .NeedsOneOf { cmd, flags } => "${cmd} needs ${flags}",
         .NeedsShell => "completions needs a shell: ${std.text.join(completion_shells(), ", ")}",
         .BadShell { value } => "there are no completions for ${decant.core.printable(value)} (${std.text.join(completion_shells(), ", ")})",
         .NoBottles { cmd } => "--verify-attestations checks the build provenance of the bottles that install, upgrade, reinstall and migrate download; ${cmd} downloads none",
@@ -81,7 +82,7 @@ priv fn installed_names(prefix: str, names: Vec<decant.core.ValidName>) -> Resul
     .Ok(out)
 }
 
-priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts, auto: decant.app.AutoClean, verbose: bool, quiet: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = formula_names(prefix, typed)
     if dry_run {
@@ -90,20 +91,23 @@ priv fn do_install(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
         return 0
     }
     let rep = try { decant.app.install_formulae_with(prefix, host, names, opts)? } catch { e => { return code_of(e) } }
-    for a in rep.already { out("${decant.core.printable(a)} is already installed") }
-    for i in rep.installed { out("installed ${i}") }
-    let post_status = report_post(rep.post)
+    if verbose { for v in rep.verified { err("verified ${v}") } }
+    if !quiet {
+        for a in rep.already { out("${decant.core.printable(a)} is already installed") }
+        for i in rep.installed { out("installed ${i}") }
+    }
+    let post_status = report_post(rep.post, quiet)
     for n in rep.keg_only { err("${n} is keg-only: it is not linked into bin or lib, only into opt/${n}") }
-    if rep.installed.len() > 0 { err(timing_line(rep.phases)) }
+    if rep.installed.len() > 0 && !quiet { err(timing_line(rep.phases)) }
     // what `--only-dependencies` installed is nobody's dependency yet: the autoremove of a full cleanup would take it at once (ADR-0034)
     let after = if opts.only_deps { decant.app.AutoClean { enabled: auto.enabled, periodic_days: auto.periodic_days, autoremove: false, skip: auto.skip.clone() } } else { auto }
-    auto_clean(prefix, host, rep.installed, after)
+    auto_clean(prefix, host, rep.installed, after, quiet)
     post_status
 }
 
 /// What Homebrew does after an install or an upgrade by itself (ADR-0030): clean up the formulae that were touched, or all of it when a full cleanup is due. `done` are
 /// lines that start with a formula name (`name version`, `name old -> new`). Its output is on stderr and a failure of it is a note, not a failure of the command.
-priv fn auto_clean(prefix: str, host: decant.core.Host, done: Vec<str>, auto: decant.app.AutoClean) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+priv fn auto_clean(prefix: str, host: decant.core.Host, done: Vec<str>, auto: decant.app.AutoClean, quiet: bool) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let touched: Vec<decant.core.ValidName> = []
     for d in done {
         let at = d.find(" ") ?? d.len()
@@ -111,7 +115,7 @@ priv fn auto_clean(prefix: str, host: decant.core.Host, done: Vec<str>, auto: de
         match decant.core.ValidName.parse(first) { .Ok(n) => { touched.push(n) }, .Err(_) => {} }
     }
     let lines = try { decant.app.auto_cleanup(prefix, host, touched, auto)? } catch { e => { err("cleanup after the command did not finish: ${decant.app.render_error(e)}"); return } }
-    for l in lines { err("cleanup: ${l}") }
+    if !quiet { for l in lines { err("cleanup: ${l}") } }
 }
 
 /// What the post-install steps said and did: their notes and failures to stderr. The status is 1 when some stopped (Homebrew exits non-zero too); the kegs are installed either way.
@@ -123,10 +127,12 @@ priv fn report_caveats(cs: Vec<(str, str)>, hints: Vec<str>) needs { std.sys.Std
     for c in cs { std.sys.Stdio.eprintln("==> ${c.0}"); std.sys.Stdio.eprintln(c.1) }
 }
 
-priv fn report_post(p: decant.app.PostLines) -> u8 needs { std.sys.Stdio } {
-    for n in p.notes { err(n) }
-    for d in p.done { err("post-install ran: ${d}") }
-    for s in p.skipped { err("post-install of ${s} was skipped; run `decant postinstall ${s}` to run it") }
+priv fn report_post(p: decant.app.PostLines, quiet: bool) -> u8 needs { std.sys.Stdio } {
+    if !quiet {
+        for n in p.notes { err(n) }
+        for d in p.done { err("post-install ran: ${d}") }
+        for s in p.skipped { err("post-install of ${s} was skipped; run `decant postinstall ${s}` to run it") }
+    }
     for f in p.failed { err("post-install did not complete: ${f}; run `decant postinstall NAME` to try again") }
     for r in p.refused { err("not upgraded, ${r}") }
     report_caveats(p.caveats, p.hints)
@@ -183,8 +189,8 @@ priv fn do_upgrade(prefix: str, host: decant.core.Host, raw: Vec<str>, run: deca
         err("Not upgrading ${got.2.len()} pinned ${if got.2.len() == 1 { "package" } else { "packages" }}:")
         for h in got.2 { err(h) }
     }
-    let status = report_post(got.1)
-    if !dry_run { auto_clean(prefix, host, got.0, auto) }
+    let status = report_post(got.1, false)
+    if !dry_run { auto_clean(prefix, host, got.0, auto, false) }
     if status == 0 && got.2.len() > 0 && names.len() > 0 { return 1 }
     status
 }
@@ -194,8 +200,8 @@ priv fn do_reinstall(prefix: str, host: decant.core.Host, raw: Vec<str>, opts: d
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let got = try { decant.app.reinstall_formulae(prefix, host, names, opts)? } catch { e => { return code_of(e) } }
     for d in got.0 { out("reinstalled ${d}") }
-    let status = report_post(got.1)
-    auto_clean(prefix, host, got.0, auto)
+    let status = report_post(got.1, false)
+    auto_clean(prefix, host, got.0, auto, false)
     status
 }
 
@@ -207,7 +213,7 @@ priv fn do_migrate(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: 
         let got = try { decant.app.migrate_formula(prefix, host, n, dry_run)? } catch { e => { return code_of(e) } }
         if got.0.len() == 0 { err("nothing to migrate for ${decant.core.printable(n.token())}") }
         for m in got.0 { out("${if dry_run { "would migrate" } else { "migrated" }} ${m.old} ${std.text.join(m.versions, ", ")} to ${m.new}") }
-        let s = report_post(got.1)
+        let s = report_post(got.1, false)
         if s != 0 { status = s }
     }
     status
@@ -218,7 +224,7 @@ priv fn do_postinstall(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
     let got = try { decant.app.postinstall_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
     if got.done.len() == 0 && got.failed.len() == 0 { out("nothing to run") }
-    report_post(got)
+    report_post(got, false)
 }
 
 priv fn do_unlink(prefix: str, raw: Vec<str>, dry_run: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
@@ -238,6 +244,13 @@ priv fn do_pin(prefix: str, raw: Vec<str>, pin: bool) -> u8 needs { std.sys.Stdi
     0
 }
 
+priv fn do_tab(prefix: str, raw: Vec<str>, requested: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
+    try { decant.app.mark_formulae(prefix, names, requested)? } catch { e => { return code_of(e) } }
+    0
+}
+
 priv fn do_link(prefix: str, built_for: str, raw: Vec<str>, o: decant.app.LinkOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = match installed_names(prefix, typed) { .Ok(n) => n, .Err(code) => { return code } }
@@ -253,24 +266,63 @@ priv fn do_rollback(prefix: str, built_for: str, raw: str) -> u8 needs { std.sys
     0
 }
 
-priv fn do_doctor(prefix: str, host: decant.core.Host, fix: bool, deps: bool, list: bool, only: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+/// The ledger findings of `doctor` as `(check, text)`, with how many were fixed and how many the repair left.
+priv fn say_ledger(prefix: str, built_for: str, fix: bool, only: Vec<str>) -> Result<(Vec<(str, str)>, u64, u64), u8> needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    if !decant.app.is_selected(only, "check_ledger") { return .Ok(([], 0, 0)) }
+    let got = try { decant.app.run_doctor(prefix, built_for, fix)? } catch { e => { return .Err(code_of(e)) } }
+    let pairs: Vec<(str, str)> = []
+    for f in got.0 { pairs.push(("check_ledger", decant.app.render_finding(f))) }
+    .Ok((pairs, got.1.fixed, got.1.left.len()))
+}
+
+/// The host findings of `doctor` (`check_loader_link`), with how many were fixed.
+priv fn say_host(prefix: str, host: decant.core.Host, fix: bool, only: Vec<str>) -> Result<(Vec<(str, str)>, u64), u8> needs { std.sys.Stdio, std.sys.Fs } {
+    if !decant.app.is_selected(only, "check_loader_link") { return .Ok(([], 0)) }
+    let got = try { decant.app.run_host_check(prefix, host, fix)? } catch { e => { return .Err(code_of(e)) } }
+    let pairs: Vec<(str, str)> = []
+    for f in got.0 { pairs.push(("check_loader_link", decant.app.render_host_finding(f))) }
+    .Ok((pairs, got.1))
+}
+
+/// The dependency gaps of `doctor` (`check_dependencies` / `--deps`).
+priv fn say_gaps(prefix: str, host: decant.core.Host, fix: bool, deps: bool, only: Vec<str>) -> Result<Vec<(str, str)>, u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
+    let audit = if only.len() == 0 { deps } else { only.contains("check_dependencies") }
+    if !audit { return .Ok([]) }
+    let gaps = try { decant.app.audit_deps(prefix, host, fix)? } catch { e => { return .Err(code_of(e)) } }
+    let pairs: Vec<(str, str)> = []
+    for g in gaps { pairs.push(("check_dependencies", decant.app.render_gap(g))) }
+    .Ok(pairs)
+}
+
+/// `doctor` prints a blank line after each paragraph of advice, as Homebrew does.
+fn is_advice_check(check: str) -> bool {
+    check == "check_for_broken_symlinks" || check == "check_missing_deps" || check == "check_for_unlinked_but_not_keg_only" || check == "check_for_stray_files" || check == "check_user_path" || check == "check_sandbox"
+}
+
+priv fn do_doctor(prefix: str, host: decant.core.Host, fix: bool, deps: bool, list: bool, json: bool, only: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     if list {
         for c in decant.app.all_checks() { out(c.name) }
         return 0
     }
-    let ledger = if decant.app.is_selected(only, "check_ledger") { try { decant.app.run_doctor(prefix, host.built_for, fix)? } catch { e => { return code_of(e) } } } else { (Vec.new<decant.app.Finding>(), decant.app.Repaired { fixed: 0, left: [] }) }
-    for f in ledger.0 { out(decant.app.render_finding(f)) }
-    let machine = if decant.app.is_selected(only, "check_loader_link") { try { decant.app.run_host_check(prefix, host, fix)? } catch { e => { return code_of(e) } } } else { (Vec.new<decant.app.HostFinding>(), 0u64) }
-    for f in machine.0 { out(decant.app.render_host_finding(f)) }
-    let audit = if only.len() == 0 { deps } else { only.contains("check_dependencies") }
-    let gaps: Vec<decant.core.DepGap> = if audit { try { decant.app.audit_deps(prefix, host, fix)? } catch { e => { return code_of(e) } } } else { [] }
-    for g in gaps { out(decant.app.render_gap(g)) }
-    let advice = try { decant.app.run_advice(prefix, decant.app.DoctorFacts { path: host.env.path.clone(), no_sandbox: host.env.no_sandbox.clone() }, only)? } catch { e => { return code_of(e) } }
-    for a in advice { out(a); out("") }
-    let clean = ledger.0.len() == 0 && machine.0.len() == 0 && gaps.len() == 0 && advice.len() == 0
+    let ledger = match say_ledger(prefix, host.built_for, fix, only) { .Ok(x) => x, .Err(code) => { return code } }
+    let machine = match say_host(prefix, host, fix, only) { .Ok(x) => x, .Err(code) => { return code } }
+    let gaps = match say_gaps(prefix, host, fix, deps, only) { .Ok(x) => x, .Err(code) => { return code } }
+    let advice = try { decant.app.advice_of(prefix, decant.app.DoctorFacts { path: host.env.path.clone(), no_sandbox: host.env.no_sandbox.clone() }, only)? } catch { e => { return code_of(e) } }
+    let said: Vec<(str, str)> = []
+    for p in ledger.0 { said.push(p.clone()) }
+    for p in machine.0 { said.push(p.clone()) }
+    for p in gaps { said.push(p.clone()) }
+    let advice_len = advice.len()
+    for a in advice { said.push(a.clone()) }
+    let clean = said.len() == 0
+    if json { lines(decant.app.doctor_json(said)); return if clean { 0 } else { 1 } }
+    for s in said {
+        out(s.1)
+        if is_advice_check(s.0) { out("") }
+    }
     if clean { out("nothing wrong") }
-    if fix { out("fixed ${ledger.1.fixed + machine.1 + gaps.len()}, left ${ledger.1.left.len()}") }
-    if clean || (fix && ledger.1.left.len() == 0 && advice.len() == 0) { 0 } else { 1 }
+    if fix { out("fixed ${ledger.1 + machine.1 + gaps.len()}, left ${ledger.2}") }
+    if clean || (fix && ledger.2 == 0 && advice_len == 0) { 0 } else { 1 }
 }
 
 priv fn do_cleanup(prefix: str, host: decant.core.Host, raw: Vec<str>, dry_run: bool, prune_days: i64, autoremove: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
@@ -307,10 +359,14 @@ priv fn do_fetch(prefix: str, host: decant.core.Host, raw: Vec<str>, with_deps: 
     0
 }
 
-priv fn do_info(prefix: str, host: decant.core.Host, raw: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
+priv fn do_info(prefix: str, host: decant.core.Host, raw: Vec<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry } {
     let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
     let names = formula_names(prefix, typed)
-    let ls = try { decant.app.info_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
+    let ls = if json {
+        try { decant.app.info_json(prefix, host, names)? } catch { e => { return code_of(e) } }
+    } else {
+        try { decant.app.info_formulae(prefix, host, names)? } catch { e => { return code_of(e) } }
+    }
     lines(ls)
     0
 }
@@ -424,7 +480,7 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
         .Shellenv { shell } => { shellenv(prefix.path(), shell); return .Err(0) },
         .Prefix { names, installed } => { return .Err(do_prefix(prefix.path(), names, installed)) },
         .Cellar { names } => { return .Err(do_cellar(prefix.path(), names)) },
-        .Cache => { out(decant.app.cache_dir(prefix.path())); return .Err(0) },
+        .Cache { names } => { return .Err(do_cache(prefix.path(), names)) },
         .Missing { names, hide } => { return .Err(do_missing(prefix.path(), names, hide)) },
         _ => {},
     }
@@ -443,6 +499,14 @@ priv fn resolve(p: Parsed) -> Result<Resolved, u8> needs { std.sys.Stdio, std.sy
         c => c,
     }
     .Ok(Resolved { cmd, root, host, post: post_info(arch, found.1), force_libc, force_compiler, verify_index: p.verify_index, auto: auto_clean_settings(), github_token: match std.sys.Env.var("DECANT_GITHUB_TOKEN") { .Some(t) => t, .None => "" }, github_api: std.sys.Env.var("DECANT_NO_GITHUB_API").is_none(), attest: p.attest || std.sys.Env.var("DECANT_VERIFY_ATTESTATIONS").is_some() })
+}
+
+/// `decant cache [NAME...]`: the cache directory, or for each name the file the formula's record is kept in, whether it is there or not (Homebrew's `--cache FORMULA` does the same for the bottle it downloads; decant keeps no download, docs/adr/0061).
+priv fn do_cache(prefix: str, raw: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    if raw.len() == 0 { out(decant.app.cache_dir(prefix)); return 0 }
+    let typed = match names_of(raw) { .Ok(n) => n, .Err(m) => { err(m); return 2 } }
+    for n in typed { out(decant.app.formula_cache_path(prefix, n)) }
+    0
 }
 
 /// `decant prefix [--installed] [NAME...]`.
@@ -704,7 +768,7 @@ priv fn run(p: Parsed) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, s
 
 priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.AutoClean) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, decant.core.Registry, decant.core.Interrupt, decant.core.PostRunner, std.tasks.Tasks } {
     match cmd {
-        .Install { names, dry_run, opts } => do_install(root, host, names, dry_run, opts, auto),
+        .Install { names, dry_run, opts, verbose, quiet } => do_install(root, host, names, dry_run, opts, auto, verbose, quiet),
         .Uninstall { names, force, autoremove, ignore_dependencies, dry_run } => do_uninstall(root, host, names, decant.app.UninstallOpts { force, autoremove, ignore_dependencies, dry_run }),
         .Autoremove { dry_run } => do_autoremove(root, host, dry_run),
         .Upgrade { names, .. } => do_upgrade(root, host, names, upgrade_run_of(cmd), auto),
@@ -718,11 +782,12 @@ priv fn dispatch(cmd: Cmd, root: str, host: decant.core.Host, auto: decant.app.A
         .Vulns { .. } => 1,
         .Pin { names } => do_pin(root, names, true),
         .Unpin { names } => do_pin(root, names, false),
+        .Tab { names, requested } => do_tab(root, names, requested),
         .Link { names, force, dry_run, overwrite } => do_link(root, host.built_for, names, decant.app.LinkOpts { force, dry_run, overwrite }),
         .List { names, opts } => do_list(root, names, opts),
-        .Doctor { fix, deps, list, only } => do_doctor(root, host, fix, deps, list, only),
+        .Doctor { fix, deps, list, json, only } => do_doctor(root, host, fix, deps, list, json, only),
         .Cleanup { dry_run, prune_days, names, autoremove } => do_cleanup(root, host, names, dry_run, prune_days, autoremove),
-        .Info { names } => do_info(root, host, names),
+        .Info { names, json } => do_info(root, host, names, json),
         .Fetch { names, deps } => do_fetch(root, host, names, deps),
         .Leaves { filter } => do_leaves(root, filter),
         .Outdated { names, show } => do_outdated(root, names, show),

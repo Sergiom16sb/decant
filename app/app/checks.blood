@@ -184,32 +184,32 @@ fn index_of(xs: Vec<str>, x: str) -> u64 {
 fn listing(title: str, items: Vec<str>) -> str { "${title}\n  ${std.text.join(items, "\n  ")}" }
 
 /// The paragraphs the new checks say, in the order of `all_checks`, for the checks selected.
-pub fn run_advice(prefix: str, facts: DoctorFacts, only: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
-    let out: Vec<str> = []
+pub fn advice_of(prefix: str, facts: DoctorFacts, only: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs } fails { UseError } {
+    let out: Vec<(str, str)> = []
     let wants_ledger = is_selected(only, "check_for_unlinked_but_not_keg_only") || is_selected(only, "check_missing_deps")
     if is_selected(only, "check_for_broken_symlinks") {
         let broken = broken_links(prefix)?
-        if broken.len() > 0 { out.push(listing("Broken symlinks were found:", broken)) }
+        if broken.len() > 0 { out.push(("check_for_broken_symlinks", listing("Broken symlinks were found:", broken))) }
     }
     if wants_ledger && db_exists(prefix) {
         if is_selected(only, "check_missing_deps") {
             let gone = missing_view(prefix, [], [])?
-            if gone.lines.len() > 0 { out.push("Some installed formulae are missing dependencies.\n${listing("Run `decant missing` for which ones:", gone.lines)}\nYou should `decant install` the missing dependencies.") }
+            if gone.lines.len() > 0 { out.push(("check_missing_deps", "Some installed formulae are missing dependencies.\n${listing("Run `decant missing` for which ones:", gone.lines)}\nYou should `decant install` the missing dependencies.")) }
         }
         if is_selected(only, "check_for_unlinked_but_not_keg_only") {
             let db = open_state_at(prefix)?
             defer decant.db.State.close(move db)
             let names = unlinked_not_keg_only(mut db)?
-            if names.len() > 0 { out.push(listing("You have unlinked kegs in your Cellar.\nLeaving kegs unlinked can lead to build trouble and cause formulae that depend on those kegs to fail to run properly. Run `decant link` on these:", names)) }
+            if names.len() > 0 { out.push(("check_for_unlinked_but_not_keg_only", listing("You have unlinked kegs in your Cellar.\nLeaving kegs unlinked can lead to build trouble and cause formulae that depend on those kegs to fail to run properly. Run `decant link` on these:", names))) }
         }
     }
     if is_selected(only, "check_for_stray_files") {
         let stray = stray_files(prefix)
-        if stray.len() > 0 { out.push(listing("Files that decant did not link were found: shared or static libraries, .la, .pc files or headers.\nIf you did not put them there on purpose they could cause problems when building software against the prefix, and may need to be deleted.\n\nUnexpected files:", stray)) }
+        if stray.len() > 0 { out.push(("check_for_stray_files", listing("Files that decant did not link were found: shared or static libraries, .la, .pc files or headers.\nIf you did not put them there on purpose they could cause problems when building software against the prefix, and may need to be deleted.\n\nUnexpected files:", stray))) }
     }
-    if is_selected(only, "check_user_path") { for a in path_advice(prefix, facts.path) { out.push(a.clone()) } }
+    if is_selected(only, "check_user_path") { for a in path_advice(prefix, facts.path) { out.push(("check_user_path", a.clone())) } }
     if is_selected(only, "check_sandbox") && facts.no_sandbox.len() > 0 {
-        out.push("decant cannot confine post-install programs on this machine: ${facts.no_sandbox}.\nThey run without a sandbox unless DECANT_SANDBOX=require is set, which refuses to run them.")
+        out.push(("check_sandbox", "decant cannot confine post-install programs on this machine: ${facts.no_sandbox}.\nThey run without a sandbox unless DECANT_SANDBOX=require is set, which refuses to run them."))
     }
     out
 }

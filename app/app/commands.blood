@@ -130,6 +130,8 @@ pub struct InstallReport {
     keg_only: Vec<str>,
     /// Where the time went.
     phases: Phases,
+    /// `NAME VERSION: sha256 HEX` for each bottle whose archive matched its digest: what `install --verbose` prints as the verification step (docs/adr/0061).
+    verified: Vec<str>,
 }
 
 /// What the post-install steps of the formulae of a command did, one line per formula.
@@ -196,15 +198,21 @@ fn etc_var(prefix: str, f: decant.core.Formula) needs { std.sys.Fs } fails { Use
     let _ = decant.store.install_etc_var(prefix, f.name, f.version) catch { e => { fail UseError.Install { name: f.name.token(), why: InstallError.Cellar { why: e } } } }
 }
 
+/// The plan of `names` for `plan_install_with` and `install_in`: the roots, the catalogue, `make_plan`, and with `--only-dependencies` nothing is asked for: the
+/// dependencies of the names come in as dependencies, and the names themselves are not installed.
+fn plan_of_install(names: Vec<decant.core.ValidName>, host: decant.core.Host, installed: Set<str>, opts: InstallOpts) -> Vec<decant.core.Step> needs { decant.core.Registry, std.tasks.Tasks } fails { UseError } {
+    let planned = plan_roots(names, host, installed, opts)?
+    let cat = load_catalog(planned, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
+    let steps = decant.core.make_plan(planned, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
+    if opts.only_deps { dependency_steps(steps) } else { steps }
+}
+
 /// The plan only: what `install` would do, with no lock and no write; `force` is `install --force`: what the formulae say against installing them is not a refusal (`gate_steps`).
 pub fn plan_install_with(prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, opts: InstallOpts) -> Vec<decant.core.Step> needs { decant.core.Registry, std.sys.Fs, std.tasks.Tasks } fails { UseError } {
     let db = open_state_at(prefix)?
     defer decant.db.State.close(move db)
     let installed = names_installed(mut db)?
-    let planned = plan_roots(names, host, installed, opts)?
-    let cat = load_catalog(planned, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
-    let steps = decant.core.make_plan(planned, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
-    let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
+    let steps = plan_of_install(names, host, installed, opts)?
     let _ = gate_steps(steps, if opts.only_deps { [] } else { names }, if opts.as_dependency { decant.core.Reason.Dependency } else { decant.core.Reason.Direct }, installed, names_present(mut db)?, opts, host)?
     steps
 }
@@ -343,15 +351,11 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
     let installed = names_installed(mut db)?
     if asked_as == decant.core.Reason.Direct && !opts.only_deps { mark_asked(mut db, names)? }
     let t0 = std.sys.Clock.now()
-    let planned = plan_roots(names, host, installed, opts)?
-    let cat = load_catalog(planned, host, installed) catch { e => { fail UseError.Catalog { why: e } } }
-    let steps = decant.core.make_plan(planned, cat, host, installed) catch { e => { fail UseError.Plan { why: e } } }
-    // with `--only-dependencies` nothing is asked for: the dependencies of the names come in as dependencies, and the names are not installed
-    let steps = if opts.only_deps { dependency_steps(steps) } else { steps }
+    let steps = plan_of_install(names, host, installed, opts)?
     let asked: Vec<decant.core.ValidName> = if opts.only_deps { [] } else { names.clone() }
     let warnings = gate_steps(steps, asked, asked_as, installed, names_present(mut db)?, opts, host)?
     if steps.len() > 0 { prepare_loader(prefix, host)? }
-    let report = InstallReport { installed: [], already: already_of(asked, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero() }
+    let report = InstallReport { installed: [], already: already_of(asked, installed), post: PostLines.empty(), keg_only: [], phases: Phases.zero(), verified: [] }
     for w in warnings { report.post.notes.push(w.clone()) }
     report.phases.plan = std.sys.Clock.now() - t0
     // Every bottle first, several at a time; then the kegs, one at a time and in plan order (dependencies
@@ -388,6 +392,7 @@ fn install_in(mut db: decant.db.State, prefix: str, host: decant.core.Host, name
 fn keg_step(mut db: decant.db.State, prefix: str, host: decant.core.Host, names: Vec<decant.core.ValidName>, asked_as: decant.core.Reason, s: decant.core.Step, got: Fetched, opts: InstallOpts, mut report: InstallReport) needs { decant.core.PostRunner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { UseError } {
     let name = s.formula.name.token()
     let digest = got.digest.clone()
+    report.verified.push("${name} ${s.formula.version.raw()}: sha256 ${digest.hex()}")
     report.phases.download = report.phases.download + got.phases.download
     report.phases.verify = report.phases.verify + got.phases.verify
     report.phases.extract = report.phases.extract + got.phases.extract
@@ -685,6 +690,23 @@ fn unpin_in(mut db: decant.db.State, names: Vec<decant.core.ValidName>) -> Vec<s
         if !(decant.db.unpin(mut db, n) catch { e => { fail UseError.Db { why: e } } }) { notes.push("${n.token()} not pinned") }
     }
     notes
+}
+
+/// `decant tab --installed-on-request|--no-installed-on-request NAME...` (Homebrew's `brew tab`, docs/adr/0061): record every installed version of each formula as asked for by the user or as
+/// only a dependency, which is what `autoremove` reads. Nothing is said when it works; a name that is not installed fails before anything changes.
+pub fn mark_formulae(prefix: str, names: Vec<decant.core.ValidName>, requested: bool) needs { std.sys.Fs } fails { UseError } {
+    locked(prefix, |mut db| try { .Ok(mark_in(mut db, names, requested)?) } catch { e => .Err(e) })?
+}
+
+fn mark_in(mut db: decant.db.State, names: Vec<decant.core.ValidName>, requested: bool) needs { std.sys.Fs } fails { UseError } {
+    let reason = if requested { decant.core.Reason.Direct } else { decant.core.Reason.Dependency }
+    let all: Vec<decant.core.Keg> = []
+    for n in names {
+        let kegs = decant.db.kegs_named(mut db, n) catch { e => { fail UseError.Db { why: e } } }
+        if kegs.len() == 0 { fail UseError.NotInstalled { name: n.token() } }
+        for k in kegs { all.push(k.clone()) }
+    }
+    for k in all { decant.db.set_reason(mut db, k.id, reason) catch { e => { fail UseError.Db { why: e } } } }
 }
 
 /// Move each linked formula to the newest version the formula API offers. Returns `name old -> new`, the post-install lines, and `name pinned -> new` for each pinned formula the API has a newer version of

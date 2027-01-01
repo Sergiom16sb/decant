@@ -4,13 +4,20 @@ namespace decant.app
 
 fn facts(path: Vec<str>, no_sandbox: str) -> DoctorFacts { DoctorFacts { path: path.clone(), no_sandbox: no_sandbox.clone() } }
 
+/// The paragraphs without the name of the check that said them.
+fn advice_text(prefix: str, facts: DoctorFacts, only: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { UseError } {
+    let out: Vec<str> = []
+    for a in advice_of(prefix, facts, only)? { out.push(a.1.clone()) }
+    out
+}
+
 fn good_path() -> Vec<str> { ["/dt/bin", "/usr/bin"] }
 
 test "checks: a healthy prefix with its bin first in PATH and a sandbox says nothing" {
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        assert run_advice(PREFIX, facts(good_path(), ""), [])? == []
+        assert advice_text(PREFIX, facts(good_path(), ""), [])? == []
     }
 }
 
@@ -24,8 +31,11 @@ test "checks: a symlink that leads nowhere is named, and a good one is not" {
         std.sys.Fs.symlink("loopb", "/dt/bin/loopa")?
         std.sys.Fs.symlink("loopa", "/dt/bin/loopb")?
         std.sys.Fs.symlink("tool", "/dt/bin/fine")?
-        assert run_advice(PREFIX, facts(good_path(), ""), [])? == ["Broken symlinks were found:\n  bin/dead\n  bin/dead2\n  bin/loopa\n  bin/loopb"]
-        assert run_advice(PREFIX, facts(good_path(), ""), ["check_user_path"])? == []
+        assert advice_text(PREFIX, facts(good_path(), ""), [])? == ["Broken symlinks were found:\n  bin/dead\n  bin/dead2\n  bin/loopa\n  bin/loopb"]
+        assert advice_text(PREFIX, facts(good_path(), ""), ["check_user_path"])? == []
+        // each paragraph keeps the name of the check that said it, for `doctor --json`
+        let named = advice_of(PREFIX, facts(good_path(), ""), [])?
+        assert named == [("check_for_broken_symlinks", "Broken symlinks were found:\n  bin/dead\n  bin/dead2\n  bin/loopa\n  bin/loopb")]
     }
 }
 
@@ -34,11 +44,11 @@ test "checks: a formula whose dependency is gone, and one with no linked keg tha
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
         let _ = unlink_formulae(PREFIX, roots(["lib"])?, false)?
-        let a = run_advice(PREFIX, facts(good_path(), ""), [])?
+        let a = advice_text(PREFIX, facts(good_path(), ""), [])?
         assert a.len() == 1 && a[0].starts_with("You have unlinked kegs in your Cellar.") && a[0].ends_with("on these:\n  lib")
         let _ = link_formulae(PREFIX, decant.core.BUILT_FOR_LINUX, roots(["lib"])?, LinkOpts.none())?
         without_lib()?
-        let b = run_advice(PREFIX, facts(good_path(), ""), [])?
+        let b = advice_text(PREFIX, facts(good_path(), ""), [])?
         assert b.len() == 1 && b[0].starts_with("Some installed formulae are missing dependencies.") && b[0].contains("  tool: lib") == false && b[0].contains("\n  lib\n")
     }
 }
@@ -49,7 +59,7 @@ test "checks: an old version left unlinked by an upgrade is not a formula withou
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test } {
         provide { FakeRegistry(w.0.clone(), w.1.clone()) } { let _ = try_install(["tool"])? }
         provide { FakeRegistry(n.0.clone(), n.1.clone()) } { let _ = upgrade_formulae(PREFIX, host()?, [], true)? }
-        assert run_advice(PREFIX, facts(good_path(), ""), ["check_for_unlinked_but_not_keg_only"])? == []
+        assert advice_text(PREFIX, facts(good_path(), ""), ["check_for_unlinked_but_not_keg_only"])? == []
     }
 }
 
@@ -58,14 +68,14 @@ test "checks: PATH without the prefix bin, with a system directory before it, an
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
         let hint = "Consider adding it with `eval \"$$(decant shellenv)\"`."
-        assert run_advice(PREFIX, facts([], ""), ["check_user_path"])? == ["decant's /dt/bin was not found in your PATH.\n${hint}"]
-        assert run_advice(PREFIX, facts(["/usr/bin", "/dt/bin"], ""), ["check_user_path"])? == ["/usr/bin occurs before /dt/bin in your PATH.\nThis means that system-provided programs will be used instead of those provided by decant.\n${hint}"]
-        assert run_advice(PREFIX, facts(["/opt/x/bin", "/dt/bin", "/usr/bin"], ""), ["check_user_path"])? == []
+        assert advice_text(PREFIX, facts([], ""), ["check_user_path"])? == ["decant's /dt/bin was not found in your PATH.\n${hint}"]
+        assert advice_text(PREFIX, facts(["/usr/bin", "/dt/bin"], ""), ["check_user_path"])? == ["/usr/bin occurs before /dt/bin in your PATH.\nThis means that system-provided programs will be used instead of those provided by decant.\n${hint}"]
+        assert advice_text(PREFIX, facts(["/opt/x/bin", "/dt/bin", "/usr/bin"], ""), ["check_user_path"])? == []
         std.sys.Fs.make_dir_all("/dt/sbin")?
-        assert run_advice(PREFIX, facts(good_path(), ""), ["check_user_path"])? == []
+        assert advice_text(PREFIX, facts(good_path(), ""), ["check_user_path"])? == []
         std.sys.Fs.write("/dt/sbin/daemon", std.bytes.of_str("x"))?
-        assert run_advice(PREFIX, facts(good_path(), ""), ["check_user_path"])? == ["decant's /dt/sbin was not found in your PATH but you have installed formulae that put executables in /dt/sbin.\n${hint}"]
-        assert run_advice(PREFIX, facts(["/dt/bin", "/dt/sbin"], ""), ["check_user_path"])? == []
+        assert advice_text(PREFIX, facts(good_path(), ""), ["check_user_path"])? == ["decant's /dt/sbin was not found in your PATH but you have installed formulae that put executables in /dt/sbin.\n${hint}"]
+        assert advice_text(PREFIX, facts(["/dt/bin", "/dt/sbin"], ""), ["check_user_path"])? == []
     }
 }
 
@@ -73,9 +83,9 @@ test "checks: no sandbox is said with its reason, and only when that check is se
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        let a = run_advice(PREFIX, facts(good_path(), "this kernel has no Landlock (or a filter hides it)"), [])?
+        let a = advice_text(PREFIX, facts(good_path(), "this kernel has no Landlock (or a filter hides it)"), [])?
         assert a == ["decant cannot confine post-install programs on this machine: this kernel has no Landlock (or a filter hides it).\nThey run without a sandbox unless DECANT_SANDBOX=require is set, which refuses to run them."]
-        assert run_advice(PREFIX, facts(good_path(), "x"), ["check_user_path"])? == []
+        assert advice_text(PREFIX, facts(good_path(), "x"), ["check_user_path"])? == []
     }
 }
 
@@ -91,7 +101,7 @@ test "checks: a keg-only formula that was unlinked is not reported as an unlinke
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = install_as(bash_env(), ["tool"])?
         let _ = unlink_formulae(PREFIX, roots(["tool"])?, false)?
-        assert run_advice(PREFIX, facts(good_path(), ""), ["check_for_unlinked_but_not_keg_only"])? == []
+        assert advice_text(PREFIX, facts(good_path(), ""), ["check_for_unlinked_but_not_keg_only"])? == []
     }
 }
 
@@ -99,7 +109,7 @@ test "checks: regular library, pkg-config and header files that no keg linked ar
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
         let _ = try_install(["tool"])?
-        assert run_advice(PREFIX, facts(good_path(), ""), ["check_for_stray_files"])? == []
+        assert advice_text(PREFIX, facts(good_path(), ""), ["check_for_stray_files"])? == []
         std.sys.Fs.make_dir_all("/dt/lib/pkgconfig")?
         std.sys.Fs.make_dir_all("/dt/share/pkgconfig")?
         std.sys.Fs.make_dir_all("/dt/include/deep/er")?
@@ -110,7 +120,7 @@ test "checks: regular library, pkg-config and header files that no keg linked ar
         std.sys.Fs.write("/dt/lib/README", std.bytes.of_str("x"))?
         std.sys.Fs.write("/dt/lib/python3.12/site-packages/m.so", std.bytes.of_str("x"))?
         std.sys.Fs.write("/dt/include/notes.txt", std.bytes.of_str("x"))?
-        let a = run_advice(PREFIX, facts(good_path(), ""), ["check_for_stray_files"])?
+        let a = advice_text(PREFIX, facts(good_path(), ""), ["check_for_stray_files"])?
         assert a.len() == 1
         assert a[0].ends_with("Unexpected files:\n  lib/libx.so\n  lib/liby.so.1.2\n  lib/libz.dylib\n  lib/libq.a\n  lib/libq.la\n  lib/pkgconfig/q.pc\n  share/pkgconfig/s.pc\n  include/deep/er/q.h\n  include/top.h")
     }

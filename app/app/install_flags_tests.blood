@@ -16,6 +16,20 @@ test "install --as-dependency: the names are recorded as dependencies, so autore
     }
 }
 
+test "install: the report names every bottle it verified with its digest, what `install --verbose` prints" {
+    let w = shop()?
+    provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {
+        fake_loader()?
+        let rep = install_formulae_with(PREFIX, host()?, roots(["tool"])?, InstallOpts.plain())?
+        assert rep.installed == ["lib 1.0", "tool 1.0"]
+        assert rep.verified.len() == 2
+        assert rep.verified[0][0..13] == "lib 1.0: sha2"
+        assert rep.verified[1][0..14] == "tool 1.0: sha2"
+        assert rep.verified[0].len() == "lib 1.0: sha256 ".len() + 64
+        assert rep.verified[0] != rep.verified[1]
+    }
+}
+
 test "install --skip-link: the formula asked for is in the Cellar and opt/ but not in the prefix, its dependencies are linked, doctor is content, and link finishes the job" {
     let w = shop()?
     provide { std.tasks.Tasks.Deterministic, decant.core.NoInterrupt, FakePost(""), std.sys.MemFs, std.sys.Clock.Test, FakeRegistry(w.0.clone(), w.1.clone()) } {

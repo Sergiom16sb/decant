@@ -9,14 +9,14 @@ fn listed(a: Vec<str>) -> Result<Cmd, UsageError> {
 }
 
 test "args: each command and its flags" {
-    assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
-    assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
+    assert parsed(["install", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq", "wget"], dry_run: false, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
+    assert parsed(["install", "--dry-run", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
     assert parsed(["uninstall", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Uninstall { names: ["jq"], force: true, autoremove: true, ignore_dependencies: false, dry_run: false }, verify_index: false, attest: false })
     assert parsed(["upgrade"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true, dry_run: false, vulnerable: false, severity: .None, overwrite: false, force: false, minimum: .None }, verify_index: false, attest: false })
     assert parsed(["rollback", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Rollback { name: "jq" }, verify_index: false, attest: false })
     assert parsed(["list"]) == .Ok(Parsed { prefix: .None, cmd: bare_list(), verify_index: false, attest: false })
-    assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false, list: false, only: [] }, verify_index: false, attest: false })
-    assert parsed(["doctor", "--deps", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: true, list: false, only: [] }, verify_index: false, attest: false })
+    assert parsed(["doctor", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: false, list: false, json: false, only: [] }, verify_index: false, attest: false })
+    assert parsed(["doctor", "--deps", "--fix"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: true, deps: true, list: false, json: false, only: [] }, verify_index: false, attest: false })
     assert parsed(["cleanup"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Cleanup { dry_run: false, prune_days: 120, names: [], autoremove: true }, verify_index: false, attest: false })
     assert parsed(["--version"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Version, verify_index: false, attest: false })
     assert parsed(["help"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Help, verify_index: false, attest: false })
@@ -43,7 +43,7 @@ test "args: a name that looks like a flag is never taken as a name" {
 }
 
 test "args: --no-post-install turns the steps off for install and upgrade, and postinstall takes names" {
-    assert parsed(["install", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts { post: false, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
+    assert parsed(["install", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: false, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
     assert parsed(["upgrade", "--no-post-install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: ["jq"], post: false, dry_run: false, vulnerable: false, severity: .None, overwrite: false, force: false, minimum: .None }, verify_index: false, attest: false })
     assert parsed(["postinstall", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq", "wget"] }, verify_index: false, attest: false })
     assert parsed(["postinstall"]) == .Err(UsageError.MissingName { cmd: "postinstall" })
@@ -59,9 +59,8 @@ test "args: shellenv takes at most one shell name and no flags" {
 }
 
 test "args: info needs names; leaves takes the two filters, in long or short form, never both" {
-    assert parsed(["info", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq", "wget"] }, verify_index: false, attest: false })
+    assert parsed(["info", "jq", "wget"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq", "wget"], json: false }, verify_index: false, attest: false })
     assert parsed(["info"]) == .Err(UsageError.MissingName { cmd: "info" })
-    assert parsed(["info", "--json", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--json" })
     assert parsed(["leaves"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.All }, verify_index: false, attest: false })
     assert parsed(["leaves", "-r"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.OnRequest }, verify_index: false, attest: false })
     assert parsed(["leaves", "--installed-on-request"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Leaves { filter: decant.app.LeafFilter.OnRequest }, verify_index: false, attest: false })
@@ -72,13 +71,13 @@ test "args: info needs names; leaves takes the two filters, in long or short for
 }
 
 test "args: --verify-index works before or after the command and only on commands that read formulae" {
-    assert parsed(["--verify-index", "install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: true, attest: false })
-    assert parsed(["install", "jq", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: true, attest: false })
-    assert parsed(["install", "--dry-run", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: true, attest: false })
+    assert parsed(["--verify-index", "install", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: true, attest: false })
+    assert parsed(["install", "jq", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: true, attest: false })
+    assert parsed(["install", "--dry-run", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: true, attest: false })
     assert parsed(["upgrade", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Upgrade { names: [], post: true, dry_run: false, vulnerable: false, severity: .None, overwrite: false, force: false, minimum: .None }, verify_index: true, attest: false })
     assert parsed(["postinstall", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Postinstall { names: ["jq"] }, verify_index: true, attest: false })
-    assert parsed(["doctor", "--deps", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: false, deps: true, list: false, only: [] }, verify_index: true, attest: false })
-    assert parsed(["info", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq"] }, verify_index: true, attest: false })
+    assert parsed(["doctor", "--deps", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Doctor { fix: false, deps: true, list: false, json: false, only: [] }, verify_index: true, attest: false })
+    assert parsed(["info", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Info { names: ["jq"], json: false }, verify_index: true, attest: false })
     assert parsed(["outdated", "--verify-index"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Outdated { names: [], show: decant.app.OutdatedShow.Names }, verify_index: true, attest: false })
     assert parsed(["deps", "--verify-index", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Deps { names: ["jq"], opts: decant.app.DepsOpts { installed: false, direct: false, union: false } }, verify_index: true, attest: false })
     assert parsed(["leaves", "--verify-index"]) == .Err(UsageError.IndexNotRead { cmd: "leaves" })
@@ -87,6 +86,15 @@ test "args: --verify-index works before or after the command and only on command
     assert parsed(["list", "--verify-index"]) == .Err(UsageError.IndexNotRead { cmd: "list" })
     assert parsed(["uninstall", "--verify-index", "jq"]) == .Err(UsageError.IndexNotRead { cmd: "uninstall" })
     assert parsed(["cleanup", "--verify-index"]) == .Err(UsageError.IndexNotRead { cmd: "cleanup" })
+}
+
+test "args: info --json, --json=v1 and --json=v2 are the same flag, and another value is refused" {
+    assert listed(["info", "--json", "jq"]) == .Ok(Cmd.Info { names: ["jq"], json: true })
+    assert listed(["info", "--json=v2", "jq", "wget"]) == .Ok(Cmd.Info { names: ["jq", "wget"], json: true })
+    assert listed(["info", "--json=v1", "jq"]) == .Ok(Cmd.Info { names: ["jq"], json: true })
+    assert listed(["info", "--json=v3", "jq"]) == .Err(UsageError.BadValue { flag: "--json", value: "v3" })
+    assert listed(["info", "--json"]) == .Err(UsageError.MissingName { cmd: "info" })
+    assert listed(["info", "jq"]) == .Ok(Cmd.Info { names: ["jq"], json: false })
 }
 
 test "args: the index check is off unless it is asked for" {
@@ -113,14 +121,14 @@ test "args: outdated takes names and one output flag; deps needs a name unless i
 }
 
 test "args: install takes --force or -f, anywhere among its flags and names, and no other command takes it as an install flag" {
-    assert parsed(["install", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
-    assert parsed(["install", "jq", "-f", "--dry-run"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
+    assert parsed(["install", "--force", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
+    assert parsed(["install", "jq", "-f", "--dry-run"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: true, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: true, force: true, only_deps: false, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
     assert !(parsed(["install", "jq"])? ).verify_index
     assert parsed(["pin", "--force", "jq"]) == .Err(UsageError.UnknownFlag { flag: "--force" })
 }
 
 test "args: install --only-dependencies" {
-    assert parsed(["install", "--only-dependencies", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: true, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
+    assert parsed(["install", "--only-dependencies", "jq"]) == .Ok(Parsed { prefix: .None, cmd: Cmd.Install { names: ["jq"], dry_run: false, verbose: false, quiet: false, opts: decant.app.InstallOpts { post: true, force: false, only_deps: true, as_dependency: false, skip_link: false, force_bottle: false, overwrite: false, include_test: false } }, verify_index: false, attest: false })
 }
 
 test "args: reinstall takes names, and --no-post-install" {
@@ -231,8 +239,9 @@ test "args: prefix, cellar, cache and config" {
     assert listed(["prefix", "--installed", "jq", "wget"]) == .Ok(Cmd.Prefix { names: ["jq", "wget"], installed: true })
     assert listed(["prefix", "--installed"]) == .Err(UsageError.NeedsFlag { flag: "--installed", needs: "a formula name" })
     assert listed(["cellar", "jq"]) == .Ok(Cmd.Cellar { names: ["jq"] })
-    assert listed(["cache"]) == .Ok(Cmd.Cache)
-    assert listed(["cache", "jq"]) == .Err(UsageError.TooManyNames { cmd: "cache" })
+    assert listed(["cache"]) == .Ok(Cmd.Cache { names: [] })
+    assert listed(["cache", "jq", "wget"]) == .Ok(Cmd.Cache { names: ["jq", "wget"] })
+    assert listed(["cache", "--bogus"]) == .Err(UsageError.UnknownFlag { flag: "--bogus" })
     assert listed(["config"]) == .Ok(Cmd.Config)
     assert listed(["config", "--env"]) == .Err(UsageError.UnknownFlag { flag: "--env" })
 }
@@ -266,6 +275,14 @@ test "args: install --as-dependency, --skip-link and --force-bottle" {
     assert match listed(["install", "jq"]) { .Ok(Cmd.Install { opts, .. }) => !opts.as_dependency && !opts.skip_link && !opts.force_bottle, _ => false }
 }
 
+test "args: install -v/--verbose and -q/--quiet, and they conflict" {
+    assert listed(["install", "-v", "jq"]) == .Ok(Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts.plain(), verbose: true, quiet: false })
+    assert listed(["install", "--verbose", "jq"]) == .Ok(Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts.plain(), verbose: true, quiet: false })
+    assert listed(["install", "-q", "jq"]) == .Ok(Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts.plain(), verbose: false, quiet: true })
+    assert listed(["install", "jq"]) == .Ok(Cmd.Install { names: ["jq"], dry_run: false, opts: decant.app.InstallOpts.plain(), verbose: false, quiet: false })
+    assert listed(["install", "-v", "-q", "jq"]) == .Err(UsageError.Conflict { a: "--verbose", b: "--quiet" })
+}
+
 test "args: fetch takes names and --deps, and reads the index like the commands that install" {
     assert listed(["fetch", "jq", "wget"]) == .Ok(Cmd.Fetch { names: ["jq", "wget"], deps: false })
     assert listed(["fetch", "--deps", "--formula", "jq"]) == .Ok(Cmd.Fetch { names: ["jq"], deps: true })
@@ -283,10 +300,14 @@ test "args: upgrade --vulnerable and --severity" {
 }
 
 test "args: doctor --list-checks and check names" {
-    assert listed(["doctor", "--list-checks"]) == .Ok(Cmd.Doctor { fix: false, deps: false, list: true, only: [] })
-    assert listed(["doctor", "check_user_path", "check_missing_deps"]) == .Ok(Cmd.Doctor { fix: false, deps: false, list: false, only: ["check_user_path", "check_missing_deps"] })
-    assert listed(["doctor", "check_dependencies"]) == .Ok(Cmd.Doctor { fix: false, deps: true, list: false, only: ["check_dependencies"] })
+    assert listed(["doctor", "--list-checks"]) == .Ok(Cmd.Doctor { fix: false, deps: false, list: true, json: false, only: [] })
+    assert listed(["doctor", "check_user_path", "check_missing_deps"]) == .Ok(Cmd.Doctor { fix: false, deps: false, list: false, json: false, only: ["check_user_path", "check_missing_deps"] })
+    assert listed(["doctor", "check_dependencies"]) == .Ok(Cmd.Doctor { fix: false, deps: true, list: false, json: false, only: ["check_dependencies"] })
     assert listed(["doctor", "check_nothing"]) == .Err(UsageError.BadValue { flag: "check", value: "check_nothing" })
+    assert listed(["doctor", "--json"]) == .Ok(Cmd.Doctor { fix: false, deps: false, list: false, json: true, only: [] })
+    assert listed(["doctor", "--json", "check_user_path"]) == .Ok(Cmd.Doctor { fix: false, deps: false, list: false, json: true, only: ["check_user_path"] })
+    assert listed(["doctor", "--json", "--fix"]) == .Err(UsageError.Conflict { a: "--json", b: "--fix" })
+    assert listed(["doctor", "--json", "--list-checks"]) == .Err(UsageError.Conflict { a: "--json", b: "--list-checks" })
 }
 
 test "args: --overwrite on install, upgrade and link" {
@@ -319,7 +340,16 @@ test "args: install --include-test, and no other command takes it" {
 
 test "root: only the commands that print a line and touch nothing run as root in a machine that is not a container (ADR-0060)" {
     assert allowed_as_root(Cmd.Help) && allowed_as_root(Cmd.Version) && allowed_as_root(Cmd.Prefix { names: [], installed: false })
-    assert !allowed_as_root(Cmd.Install { names: ["jq"], dry_run: true, opts: decant.app.InstallOpts.plain() })
+    assert !allowed_as_root(Cmd.Install { names: ["jq"], dry_run: true, verbose: false, quiet: false, opts: decant.app.InstallOpts.plain() })
     assert !allowed_as_root(bare_list())
-    assert !allowed_as_root(Cmd.Cache) && !allowed_as_root(Cmd.Config) && !allowed_as_root(Cmd.Uninstall { names: ["jq"], force: false, autoremove: true, ignore_dependencies: false, dry_run: true })
+    assert !allowed_as_root(Cmd.Cache { names: [] }) && !allowed_as_root(Cmd.Config) && !allowed_as_root(Cmd.Uninstall { names: ["jq"], force: false, autoremove: true, ignore_dependencies: false, dry_run: true })
+}
+
+test "args: tab takes one of the two marks and names, and refuses both, neither and no name (ADR-0061)" {
+    assert listed(["tab", "--installed-on-request", "jq", "wget"]) == .Ok(Cmd.Tab { names: ["jq", "wget"], requested: true })
+    assert listed(["tab", "--no-installed-on-request", "jq"]) == .Ok(Cmd.Tab { names: ["jq"], requested: false })
+    assert listed(["tab", "--formula", "--installed-on-request", "jq"]) == .Ok(Cmd.Tab { names: ["jq"], requested: true })
+    assert listed(["tab", "--installed-on-request", "--no-installed-on-request", "jq"]) == .Err(UsageError.Conflict { a: "--installed-on-request", b: "--no-installed-on-request" })
+    assert listed(["tab", "jq"]) == .Err(UsageError.NeedsOneOf { cmd: "tab", flags: "--installed-on-request or --no-installed-on-request" })
+    assert listed(["tab", "--installed-on-request"]) == .Err(UsageError.MissingName { cmd: "tab" })
 }
