@@ -1,6 +1,6 @@
 Workspace {
     members: ["core", "sig", "db", "store", "post", "net", "app", "cli"]
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     // `http` pulls in three packages that want host authority; approved here once, for decant.net only
     // (docs/K0-findings.md F13).
     grants: [

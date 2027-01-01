@@ -95,7 +95,7 @@ cd app/cli && blood build -o /tmp/decant-bin/decant
 
 ## arm64 Linux and macOS
 
-`.github/batch.sh` runs in CI as the jobs `batch (arm64 Linux)` (`ubuntu-24.04-arm`) and `batch (macOS arm64)` (`macos-15`), selected only by the `[batch]` commit tag. Both install the pinned list `.github/batch-formulae.txt` (247 names: the most installed formulae plus a random draw, each with a bottle for that platform when the list was made) one after the other into one prefix, then start up to six programs of each keg and check its libraries (`ldd` on Linux, the load commands of every Mach-O file on macOS). The toolchain is Blood 0.0.29 (the batch observation below was run with Blood 0.0.28). The script counts a formula installed, skipped (`no bottle for this host`, not a failure) or failed, separately.
+`.github/batch.sh` runs in CI as the jobs `batch (arm64 Linux)` (`ubuntu-24.04-arm`) and `batch (macOS arm64)` (`macos-15`), selected only by the `[batch]` commit tag. Both install the pinned list `.github/batch-formulae.txt` (247 names: the most installed formulae plus a random draw, each with a bottle for that platform when the list was made) one after the other into one prefix, then start up to six programs of each keg and check its libraries (`ldd` on Linux, the load commands of every Mach-O file on macOS). The toolchain is Blood 0.0.30 (the batch observation below was run with Blood 0.0.28). The script counts a formula installed, skipped (`no bottle for this host`, not a failure) or failed, separately.
 
 Observed on 2026-12-30, commit `ci/batch-arm-mac` rebased on `main` at `96c86c8`, CI run [52798752211](https://github.com/Sergiom16sb/decant/actions/runs/52798752211) (the macOS job got its runner on the second rerun of the cancelled job):
 
