@@ -3,6 +3,11 @@ namespace decant.cli
 // The command line, parsed into a value before anything runs. No environment variable changes where
 // decant writes (docs/SECURITY.md S15): the prefix is a compile-time default or `--prefix`.
 
+/// The commands that run as root without the refusal of docs/adr/0060: they print a line and touch nothing (Homebrew lets `--prefix` through).
+pub fn allowed_as_root(cmd: Cmd) -> bool {
+    match cmd { .Help => true, .Version => true, .Prefix { .. } => true, _ => false }
+}
+
 @derive(Eq, Show)
 pub enum Cmd {
     Install { names: Vec<str>, dry_run: bool, opts: decant.app.InstallOpts },

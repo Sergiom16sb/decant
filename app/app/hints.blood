@@ -9,7 +9,8 @@ fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-fn has_dir(dir: str) -> bool needs { std.sys.Fs } {
+/// The path exists (a file or a directory); an unreadable one does not.
+pub fn path_exists(dir: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(dir)? } catch { std.sys.IoError { .. } => false }
 }
 
@@ -23,8 +24,8 @@ pub fn keg_dirs(keg: str, name: str) -> decant.core.KegDirs needs { std.sys.Fs }
     let elisp = false
     for n in names_in("${keg}/share/emacs/site-lisp/${name}") { if n.ends_with(".el") || n.ends_with(".elc") { elisp = true } }
     decant.core.KegDirs {
-        bin: has_dir("${keg}/bin"), sbin: has_dir("${keg}/sbin"), lib: has_dir("${keg}/lib"), include: has_dir("${keg}/include"),
-        lib_pkgconfig: has_dir("${keg}/lib/pkgconfig"), share_pkgconfig: has_dir("${keg}/share/pkgconfig"), lib_cmake: has_dir("${keg}/lib/cmake"), share_cmake: has_dir("${keg}/share/cmake"),
+        bin: path_exists("${keg}/bin"), sbin: path_exists("${keg}/sbin"), lib: path_exists("${keg}/lib"), include: path_exists("${keg}/include"),
+        lib_pkgconfig: path_exists("${keg}/lib/pkgconfig"), share_pkgconfig: path_exists("${keg}/share/pkgconfig"), lib_cmake: path_exists("${keg}/lib/cmake"), share_cmake: path_exists("${keg}/share/cmake"),
         bash: names_in("${keg}/etc/bash_completion.d").len() > 0, fish: names_in("${keg}/share/fish/vendor_completions.d").len() > 0, pwsh: names_in("${keg}/share/pwsh/completions").len() > 0,
         fish_functions: names_in("${keg}/share/fish/vendor_functions.d").len() > 0,
         zsh: any_of("${keg}/share/zsh/site-functions", true), zsh_functions: any_of("${keg}/share/zsh/site-functions", false), elisp,

@@ -1,0 +1,11 @@
+namespace decant.post
+
+// docs/adr/0060: who is running decant. One C function, `geteuid`, which takes nothing and cannot fail; it is in the same manifest entry
+// (`ffi`) as the Landlock calls, so it is reviewed with them (docs/SECURITY.md S09).
+
+pub shareable extern service Identity {
+    fn effective_uid() -> u32 = "geteuid"
+}
+
+/// The effective user id of this process.
+pub fn effective_uid() -> u32 needs { Identity } { Identity.effective_uid() }
