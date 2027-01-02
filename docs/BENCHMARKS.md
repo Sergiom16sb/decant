@@ -5,9 +5,9 @@ Current measured comparison with the tools that solve the same problem: **Homebr
 | Platform | Workflow run | Job | Result |
 |---|---|---|---|
 | Linux x86_64 | [53326242984](https://github.com/Sergiom16sb/decant/actions/runs/53326242984) attempt 1 | `bench (x86_64)` | success |
-| macOS arm64 | [53326242984](https://github.com/Sergiom16sb/decant/actions/runs/53326242984) attempt 3 | `bench (macOS arm64)` | success |
+| macOS arm64 | [53335089466](https://github.com/Sergiom16sb/decant/actions/runs/53335089466) attempt 2 | `bench (macOS arm64)` | success |
 
-The commit measured is `f0405da` (an empty `ci/bench-r26` commit on `main` at `1e55df7`): the decant binary is built from source from that commit by Blood 0.0.30, the same toolchain as the gate. The raw report of each job is uploaded as its workflow artifact (`bench` for Linux, `bench-mac` for macOS), retention 30 days.
+The Linux run is commit `f0405da` (an empty `ci/bench-r26` commit on `main` at `1e55df7`) and the macOS run is `92ec21d` (an empty `ci/bench-r26-mac2` commit on `main` at `eecd6b2`, which carries the Homebrew curl-cache fix); `app/` is identical between them (later commits touch only docs and CI). The decant binary is built from source by Blood 0.0.30, the same toolchain as the gate. The raw report of each job is uploaded as its workflow artifact (`bench` for Linux, `bench-mac` for macOS), retention 30 days.
 
 ## Method
 
@@ -73,58 +73,55 @@ From decant's own `time:` line. The keg stage is the one that differs most betwe
 
 ## macOS arm64
 
-Runner: 3 CPUs, 7 GB, Darwin 24.6.0 arm64, macOS 15.8.3 (`macos-15`). Run [53326242984](https://github.com/Sergiom16sb/decant/actions/runs/53326242984) attempt 3, job `bench (macOS arm64)`. Versions: Homebrew 7.0.21, zerobrew 0.4.2, nanobrew 0.1.216, malt 0.25.10.
+Runner: 3 CPUs, 7 GB, Darwin 24.6.0 arm64, macOS 15.8.3 (`macos-15`). Run [53335089466](https://github.com/Sergiom16sb/decant/actions/runs/53335089466) attempt 2, job `bench (macOS arm64)`, commit `92ec21d`. Versions: Homebrew 7.0.21, zerobrew 0.4.2, nanobrew 0.1.216, malt 0.25.10.
 
 | formula | mode | decant | brew | zerobrew | nanobrew | malt |
 |---|---|---:|---:|---:|---:|---:|
-| tree | cold | 785 (708-909) | 4703 (3655-5352) | 1216 (943-1356) | 503 (401-853) | 330 (311-355) |
-| tree | warm | 450 (387-501) | 4105 (3475-4996) | - | - | - |
-| tree | noop | 9 (7-21) | 768 (524-906) | 279 (263-359) | 47 (36-150) | 15 (8-20) |
-| jq | cold | 860 (689-974) | 6432 (5983-7197) | 884 (776-2172) | 650 (571-756) | 443 (388-499) |
-| jq | warm | 522 (517-538) | 7013 (6805-7085) | - | - | - |
-| jq | noop | 13 (10-13) | 513 (474-712) | 201 (192-222) | 29 (27-39) | 12 (9-13) |
-| wget | cold | 12016 (10824-12059) | - | - | 12635 (11857-16827) | 9288 (8978-9626) |
-| wget | warm | 9699 (9454-10696) | - | - | - | - |
-| wget | noop | 14 (11-35) | - | - | 68 (67-70) | 12 (11-16) |
-| git | cold | 4226 (4149-5345) | - | - | 15389 (15230-16449) | 3280 (3233-4338) |
-| git | warm | 3462 (3366-3486) | - | - | - | - |
-| git | noop | 17 (10-18) | - | - | 52 (48-63) | 11 (6-18) |
-| openssl@3 | cold | 9684 (9038-9929) | - | - | 4128 (3513-4440) | 7769 (7283-9246) |
-| openssl@3 | warm | 7274 (6771-7312) | - | - | - | - |
-| openssl@3 | noop | 13 (12-21) | - | - | 52 (51-52) | 9 (8-16) |
+| tree | cold | 708 (703-1033) | 3719 (3657-4132) | 1219 (1203-1227) | 645 (598-969) | 465 (458-488) |
+| tree | warm | 456 (332-531) | 3088 (3032-3168) | - | - | - |
+| tree | noop | 12 (7-12) | 712 (551-714) | 214 (200-250) | 77 (74-88) | 12 (12-16) |
+| jq | cold | 931 (743-965) | 6002 (5852-6263) | 1900 (1561-2694) | 899 (819-1008) | 672 (635-841) |
+| jq | warm | 478 (420-595) | 6197 (5994-6317) | - | - | - |
+| jq | noop | 7 (7-8) | 523 (496-725) | 401 (218-485) | 82 (71-85) | 11 (9-14) |
+| wget | cold | 10619 (9894-10682) | 37637 (32641-39989) | - | 11995 (11003-12816) | 8554 (8161-8882) |
+| wget | warm | 8398 (8049-9852) | 37393 (34020-38783) | - | - | - |
+| wget | noop | 16 (12-24) | 536 (499-604) | - | 109 (101-139) | 14 (7-16) |
+| git | cold | 4820 (4201-6633) | 14291 (11110-14855) | - | 16040 (15261-17564) | 4285 (4146-4495) |
+| git | warm | 2905 (2743-3072) | 13037 (12500-14426) | - | - | - |
+| git | noop | 19 (16-26) | 699 (642-751) | - | 123 (108-132) | 10 (10-10) |
+| openssl@3 | cold | 9032 (8499-10417) | 24266 (22666-27077) | - | 4139 (3981-4565) | 7988 (7682-8238) |
+| openssl@3 | warm | 5580 (5404-7106) | 19243 (18175-22875) | - | - | - |
+| openssl@3 | noop | 19 (12-31) | 525 (484-535) | - | 101 (79-125) | 13 (10-16) |
 
 Latency of small commands (median of 15 runs, ms):
 
 | command | decant | brew |
 |---|---:|---:|
-| `--version` | 10 | 49 |
-| `list` | 13 | 33 |
+| `--version` | 5 | 57 |
+| `list` | 7 | 18 |
 
 ### Where decant's time goes (last cold run of each formula, ms)
 
 | formula | plan | fetch | keg |
 |---|---:|---:|---:|
-| tree | 0 | 220 | 30 |
-| jq | 7 | 240 | 51 |
-| wget | 41 | 1609 | 8369 |
-| git | 39 | 1282 | 2252 |
-| openssl@3 | 14 | 1458 | 7465 |
+| tree | 0 | 282 | 18 |
+| jq | 16 | 298 | 50 |
+| wget | 85 | 1840 | 8040 |
+| git | 239 | 2426 | 3132 |
+| openssl@3 | 29 | 1461 | 6937 |
 
 ### Failures in this macOS run
 
-- **Homebrew, `wget`, `git`, `openssl@3` (all modes):** the bench reset uninstalled `libpsl` and `openssl@3`, which Homebrew's own brewed `/opt/homebrew/Cellar/curl/8.24.0/bin/curl` needs; Homebrew's cached curl choice kept pointing at the now-broken binary, so its downloads died with `Library not loaded: libpsl.5.dylib`. This is a harness bug, not a Homebrew failure; fixed in `eecd6b2` (clear `$HOMEBREW_CACHE/tool-selection` after the reset) and re-measured separately (see below). The `tree` and `jq` Homebrew rows above are valid.
 - **zerobrew, `wget`, `git`, `openssl@3` (cold and noop):** zerobrew falls back to a source build on macOS and its shim fails with `undefined method 'livecheck' for an instance of ResourceDSL`; it installed `tree` and `jq` (rows above). This is zerobrew's behaviour on this runner, kept as measured.
-- **decant, nanobrew and malt:** no failures in this run.
+- **decant, Homebrew, nanobrew and malt:** no failures in this run. (Attempt 3 of run 53326242984 had lost Homebrew's `wget`/`git`/`openssl@3` rows to a bench-harness bug; the fix in `eecd6b2` is what this run measures.)
 
 **What the macOS numbers show:**
 
-- Against Homebrew, on the two formulae it could install: decant is 6-7.5x faster cold (`tree` 785 vs 4703; `jq` 860 vs 6432), 9-13x warm and 40-85x noop; `--version` 10 vs 49 ms and `list` 13 vs 33 ms.
-- malt (macOS-native) is faster than decant on every cold install here: 2.4x on `tree`, 1.9x on `jq`, about 1.3x on `wget`, `git` and `openssl@3`; noop times are close (9-17 ms decant, 9-15 ms malt).
-- nanobrew is faster than decant on `tree`, `jq` and `openssl@3` cold, and about tied on `wget` (ranges overlap); decant is 3.6x faster on `git` cold and 2-5x faster on every noop.
-- zerobrew could not install the three bigger formulae; on `tree` decant is faster (785 vs 1216 ms cold), on `jq` it is a tie inside the ranges (860 vs 884 ms).
-- decant's keg stage dominates the big formulae on macOS too: 8.4 s for `wget`, 2.3 s for `git`, 7.5 s for `openssl@3` against 30-51 ms for `tree`/`jq`.
-
-**Homebrew re-measure on macOS:** the fix (`eecd6b2`) was pushed and run [53335089466](https://github.com/Sergiom16sb/decant/actions/runs/53335089466) (`[bench-mac]`) launched; its `bench (macOS arm64)` job was cancelled in the queue without a runner (the same GitHub concurrency that cancelled attempts 1 and 2 of run 53326242984). The table above is the valid attempt 3 of run 53326242984, with Homebrew on the two formulae it could install; a later macOS run with `eecd6b2` replaces this paragraph and fills the three missing Homebrew rows.
+- Against Homebrew: decant is 2.7x to 6.4x faster cold (`tree` 708 vs 3719; `jq` 931 vs 6002; `wget` 10619 vs 37637; `git` 4820 vs 14291; `openssl@3` 9032 vs 24266), 3.5x to 13x warm and 28x to 75x noop; `--version` 5 vs 57 ms and `list` 7 vs 18 ms.
+- malt is faster than decant on every cold install here, by 1.1x to 1.5x (`tree` 465 vs 708; `jq` 672 vs 931; `wget` 8554 vs 10619; `git` 4285 vs 4820; `openssl@3` 7988 vs 9032); noop times are close (decant 7-19 ms, malt 10-14 ms).
+- nanobrew is faster than decant on `tree` (1.1x), about tied on `jq` (899 vs 931, ranges overlap) and 2.2x faster on `openssl@3`; decant is 1.1x faster on `wget` and 3.3x faster on `git` cold, and 5x to 12x faster on every noop.
+- zerobrew could not install the three bigger formulae; on `tree` decant is 1.7x faster cold (708 vs 1219) and on `jq` 2.0x faster (931 vs 1900).
+- decant's keg stage dominates the big formulae on macOS too: 8.0 s for `wget`, 3.1 s for `git`, 6.9 s for `openssl@3` against 18-50 ms for `tree`/`jq`.
 
 ## What was not measured
 
