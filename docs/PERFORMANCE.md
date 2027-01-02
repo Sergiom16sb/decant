@@ -1,5 +1,7 @@
 # Performance
 
+> Current comparison (2027-01-02, with Homebrew, zerobrew, nanobrew and malt on macOS, all tools with their default post-install steps): [BENCHMARKS.md](BENCHMARKS.md). This file is the engineering log of the earlier runs (2026-12-28/30) and the optimisations that came from them.
+
 Measured in CI, [`.github/bench.sh`](../.github/bench.sh), job `bench` (runs when a commit message contains `[bench]`). Run 52329916343, 2026-12-28: `ubuntu-24.04` runner, 2 CPUs, 8 GB, x86_64, glibc 2.39, a data-centre network. Median of 3 runs, wall clock in milliseconds. Homebrew was the runner's own installation, timed with `--skip-post-install`; decant never runs post-install steps, zerobrew 0.4.2 and nanobrew 0.1.216 are the release binaries (SHA-256 pinned).
 
 - **cold**: nothing installed, nothing cached (decant: empty prefix; brew: formula and dependencies uninstalled, download cache emptied; zerobrew: its directories removed; nanobrew: its tree restored from an empty snapshot).
