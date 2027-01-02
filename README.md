@@ -108,10 +108,10 @@ An administrator can forbid formulae and licences with `DECANT_FORBIDDEN_FORMULA
 
 ## Speed
 
-Measured in CI on 2027-01-02 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md), commit `f0405da`, 7 alternated rounds on a 4-CPU Linux x86_64 runner and 3 rounds on a 3-CPU macOS arm64 runner, every tool with its default post-install steps):
+Measured in CI on 2027-01-02 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md), Linux run `f0405da`, macOS run `92ec21d`; 7 alternated rounds on a 4-CPU Linux x86_64 runner and 3 rounds on a 3-CPU macOS arm64 runner, every tool with its default post-install steps):
 
 - **Linux x86_64, cold install (median):** decant 295 ms `tree`, 291 ms `jq`, 4.4 s `wget`, 6.4 s `git`, 4.2 s `openssl@3` against Homebrew 7.0.17 2.5 s, 3.2 s, 14.6 s, 36.2 s, 7.9 s; zerobrew 0.4.2 0.8 s, 0.8 s, 4.0 s, 4.4 s, 4.1 s; nanobrew 0.1.216 0.32 s, 0.40 s, 3.1 s, 2.8 s, 2.4 s. Noop: decant 5-8 ms vs Homebrew 367-412 ms.
-- **macOS arm64:** decant 785 ms `tree` and 860 ms `jq` cold against Homebrew 7.0.21 4.7 s and 6.4 s, nanobrew 0.5 s and 0.65 s, malt 0.33 s and 0.44 s. On `wget`, `git` and `openssl@3`, malt is faster cold (about 1.3x) and nanobrew is faster on `openssl@3` and `tree`/`jq`; decant is 3.6x faster than nanobrew on `git` cold and 2-5x faster on every noop. Homebrew's `wget`/`git`/`openssl@3` rows were lost to a bench-harness bug (fixed later, re-measure pending); zerobrew fails to build them on macOS.
+- **macOS arm64 (cold, median):** decant 708 ms `tree`, 931 ms `jq`, 10.6 s `wget`, 4.8 s `git`, 9.0 s `openssl@3` against Homebrew 7.0.21 3.7 s, 6.0 s, 37.6 s, 14.3 s, 24.3 s; zerobrew (only `tree`/`jq`, its shim fails the others on macOS) 1.2 s, 1.9 s; nanobrew 0.65 s, 0.90 s, 12.0 s, 16.0 s, 4.1 s; malt 0.47 s, 0.67 s, 8.6 s, 4.3 s, 8.0 s. malt is faster cold by 1.1x-1.5x; decant is faster than nanobrew on `wget`/`git` and 5x-12x faster on every noop.
 - **Limits:** large formulae spend seconds in decant's keg stage (durable writes); the full tables with ranges, the failures and what was not measured are in [BENCHMARKS](docs/BENCHMARKS.md). [PERFORMANCE](docs/PERFORMANCE.md) keeps the earlier 2026-12-28 measurements (brew timed with `--skip-post-install`), superseded by this one.
 
 ## Roadmap
