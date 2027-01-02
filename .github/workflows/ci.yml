@@ -282,7 +282,7 @@ jobs:
           /home/linuxbrew/.linuxbrew/bin/brew --version | head -1
           "$HOME/.local/bin/zb" --version
       - name: Bench
-        run: DECANT_BASE="$RUNNER_TEMP/decant-main" BREW_RUNS=3 .github/bench.sh "$RUNNER_TEMP/decant" 7 "tree jq wget git"
+        run: DECANT_BASE="$RUNNER_TEMP/decant-main" BREW_RUNS=3 .github/bench.sh "$RUNNER_TEMP/decant" 7 "tree jq wget git openssl@3"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -589,7 +589,7 @@ jobs:
       - name: Bench
         env:
           HOMEBREW_CURL_PATH: /usr/bin/curl
-        run: BREW_RUNS=2 BREW_KEEP='^(gettext|bash)$' /opt/homebrew/bin/bash .github/bench.sh "$RUNNER_TEMP/decant" 3 "jq wget git"
+        run: BREW_RUNS=3 BREW_KEEP='^(gettext|bash)$' /opt/homebrew/bin/bash .github/bench.sh "$RUNNER_TEMP/decant" 3 "tree jq wget git openssl@3"
       - name: Where the warm keg stage of git goes (user and system CPU against wall clock)
         shell: /bin/bash -e {0}
         run: |

@@ -5,7 +5,7 @@
 #   dns   decant under eatmydata (fsync made a no-op): the cost of its durability, an upper bound
 #   noop  the formula is installed already and the command is run again
 # The median of RUNS runs is reported with the range (min-max), in milliseconds; rounds are alternated between the tools. A tool that is missing or fails prints n/a.
-# Post-install steps are skipped where the tool lets us (decant never runs them).
+# Every tool runs its default post-install behaviour: no skip flag is passed to any of them.
 # usage: bench.sh PATH_TO_DECANT RUNS "formula formula ..."
 set -uo pipefail
 # It uninstalls Homebrew formulae, empties Homebrew's download cache and wipes the other tools' roots: GitHub Actions runners only (CI is set in some developer shells, so it is not the test).
@@ -17,6 +17,8 @@ if [ "$(uname -s)" = Darwin ]; then BREW=/opt/homebrew/bin/brew; else BREW=/home
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
 OUT=${BENCH_OUT:-/tmp/bench}
 mkdir -p "$OUT"
+rm -f "$OUT"/fail-*.log
+COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 
 now_ms() { local t=${EPOCHREALTIME/./}; echo $(( t / 1000 )); }   # bash 5 (macOS ships 3.2: run this script with Homebrew's bash)
 ms_of() { # command... -> prints wall ms; returns the command's status
@@ -46,7 +48,7 @@ dns_install() { eatmydata "$DECANT" --prefix "$DT" install "$@"; }
 dns_reset_cold() { rm -rf "$DT"; }
 dns_have() { command -v eatmydata >/dev/null && [ -x "$DECANT" ]; }
 
-brew_install() { "$BREW" install --skip-post-install "$@"; }
+brew_install() { "$BREW" install "$@"; }
 # BREW_KEEP is an extended regex of dependencies that stay installed: on macOS this script runs with Homebrew's own bash, which needs gettext.
 brew_reset_warm() { "$BREW" uninstall --force --ignore-dependencies $("$BREW" deps --formula "$@" 2>/dev/null | grep -vE "${BREW_KEEP:-^\$}") "$@" >/dev/null 2>&1; }
 brew_reset_cold() { brew_reset_warm "$@"; rm -rf "$("$BREW" --cache)/downloads"; }
@@ -145,10 +147,30 @@ brew_have && L_brew_version=$(lat "$BREW" --version) && L_brew_list=$(lat "$BREW
   echo "| list | $L_decant_list | ${L_brew_list:--} |"
   echo "| install --dry-run jq (plan, with the network) | $L_decant_dry | - |"
   echo
+  if compgen -G "$OUT/fail-*.log" >/dev/null; then
+    echo "### Failures in this run (tool-formula-mode; last line of the log)"
+    echo
+    echo '```'
+    for lf in "$OUT"/fail-*.log; do echo "$(basename "$lf" .log): $(grep -v '^$' "$lf" | tail -1 | cut -c1-200)"; done
+    echo '```'
+    echo
+  fi
+  echo "### Versions, environment and flags"
+  echo
+  echo '```'
+  echo "commit: $COMMIT"
+  echo "decant: $("$DECANT" --version 2>&1 | head -1)"
+  echo "brew: $(brew_have && "$BREW" --version 2>&1 | head -1 || echo n/a)"
+  echo "zerobrew: $(zb_have && zb --version 2>&1 | head -1 || echo n/a)"
+  echo "nanobrew: $(nb_have && nb version 2>&1 | head -1 || echo n/a)"
+  mt_have && echo "malt: $(malt version 2>&1 | head -1)"
+  echo "flags: every tool runs its defaults, including its post-install steps (no skip flag; no extra flags except decant --prefix $DT)"
+  echo '```'
+  echo
   if [ "$(uname -s)" = Darwin ]; then
-    echo "Runner: $(getconf _NPROCESSORS_ONLN) CPUs, $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, $(uname -m), macOS $(sw_vers -productVersion). Homebrew $("$BREW" --version | head -1), zerobrew $(zb --version 2>&1 | head -1), nanobrew $(nb version 2>&1 | head -1), malt $(malt version 2>&1 | head -1)."
+    echo "Runner: $(getconf _NPROCESSORS_ONLN) CPUs, $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, $(uname -srm), macOS $(sw_vers -productVersion)."
   else
-    echo "Runner: $(nproc) CPUs, $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -m), glibc $(ldd --version | head -1 | awk '{print $NF}')."
+    echo "Runner: $(nproc) CPUs, $(awk '/MemTotal/ {printf "%.0f GB", $2/1048576}' /proc/meminfo), $(uname -srm), glibc $(ldd --version | head -1 | awk '{print $NF}')."
   fi
 } | tee "$OUT/bench.md"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$OUT/bench.md" >> "$GITHUB_STEP_SUMMARY"
