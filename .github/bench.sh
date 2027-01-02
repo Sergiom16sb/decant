@@ -50,7 +50,10 @@ dns_have() { command -v eatmydata >/dev/null && [ -x "$DECANT" ]; }
 
 brew_install() { "$BREW" install "$@"; }
 # BREW_KEEP is an extended regex of dependencies that stay installed: on macOS this script runs with Homebrew's own bash, which needs gettext.
-brew_reset_warm() { "$BREW" uninstall --force --ignore-dependencies $("$BREW" deps --formula "$@" 2>/dev/null | grep -vE "${BREW_KEEP:-^\$}") "$@" >/dev/null 2>&1; }
+# Clearing the tool-selection cache matters on macOS: the reset can uninstall a dependency of Homebrew's
+# own brewed curl (libpsl, openssl@3), and Homebrew caches the curl path it picked before the reset;
+# the next launch probes again and falls back to the system curl.
+brew_reset_warm() { "$BREW" uninstall --force --ignore-dependencies $("$BREW" deps --formula "$@" 2>/dev/null | grep -vE "${BREW_KEEP:-^\$}") "$@" >/dev/null 2>&1; rm -rf "$("$BREW" --cache)/tool-selection"; }
 brew_reset_cold() { brew_reset_warm "$@"; rm -rf "$("$BREW" --cache)/downloads"; }
 brew_have() { [ -x "$BREW" ]; }
 
