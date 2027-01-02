@@ -108,7 +108,11 @@ An administrator can forbid formulae and licences with `DECANT_FORBIDDEN_FORMULA
 
 ## Speed
 
-On a 2-CPU Linux runner, cold installs took 166 ms (`tree`), 335 ms (`jq`), 3.9 s (`wget`, 9 formulae) and 4.6 s (`git`) against 3.0 s, 4.6 s, 39.7 s and 74.5 s for `brew`; zerobrew and nanobrew are in [PERFORMANCE](docs/PERFORMANCE.md). That run is from 2026-12-28 and is **out of date**: since then decant installs more dependencies and runs post-install steps. `brew` was timed with `--skip-post-install`. Four formulae on one machine are not a benchmark of Homebrew.
+Measured in CI on 2027-01-02 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md), commit `f0405da`, 7 alternated rounds on a 4-CPU Linux x86_64 runner and 3 rounds on a 3-CPU macOS arm64 runner, every tool with its default post-install steps):
+
+- **Linux x86_64, cold install (median):** decant 295 ms `tree`, 291 ms `jq`, 4.4 s `wget`, 6.4 s `git`, 4.2 s `openssl@3` against Homebrew 7.0.17 2.5 s, 3.2 s, 14.6 s, 36.2 s, 7.9 s; zerobrew 0.4.2 0.8 s, 0.8 s, 4.0 s, 4.4 s, 4.1 s; nanobrew 0.1.216 0.32 s, 0.40 s, 3.1 s, 2.8 s, 2.4 s. Noop: decant 5-8 ms vs Homebrew 367-412 ms.
+- **macOS arm64:** decant 785 ms `tree` and 860 ms `jq` cold against Homebrew 7.0.21 4.7 s and 6.4 s, nanobrew 0.5 s and 0.65 s, malt 0.33 s and 0.44 s. On `wget`, `git` and `openssl@3`, malt is faster cold (about 1.3x) and nanobrew is faster on `openssl@3` and `tree`/`jq`; decant is 3.6x faster than nanobrew on `git` cold and 2-5x faster on every noop. Homebrew's `wget`/`git`/`openssl@3` rows were lost to a bench-harness bug (fixed later, re-measure pending); zerobrew fails to build them on macOS.
+- **Limits:** large formulae spend seconds in decant's keg stage (durable writes); the full tables with ranges, the failures and what was not measured are in [BENCHMARKS](docs/BENCHMARKS.md). [PERFORMANCE](docs/PERFORMANCE.md) keeps the earlier 2026-12-28 measurements (brew timed with `--skip-post-install`), superseded by this one.
 
 ## Roadmap
 
@@ -138,7 +142,8 @@ Known limits, from the 247-formula batch: `btrfs-progs` conflicts with `krb5` (b
 | [docs/SECURITY.md](docs/SECURITY.md), [SECURITY.md](SECURITY.md) | threat model and checklist; how to report a vulnerability |
 | [docs/PRODUCTION.md](docs/PRODUCTION.md) | what stands between decant and real use |
 | [docs/COVERAGE.md](docs/COVERAGE.md) | the batch of 247 real formulae: method, results, what failed and why |
-| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | benchmarks against Homebrew, zerobrew and nanobrew, and where the time goes |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | current comparison against Homebrew, zerobrew, nanobrew and (macOS) malt, with method, ranges and limits |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | engineering log of the optimisations and earlier measurements |
 | [docs/CONCURRENCY.md](docs/CONCURRENCY.md), [docs/INTERRUPTS.md](docs/INTERRUPTS.md) | how Blood does concurrency and where decant uses it; what Ctrl-C does |
 | [docs/PLAN.md](docs/PLAN.md) | milestones, acceptance and kill criteria, with their status |
 | [docs/PROBLEMS.md](docs/PROBLEMS.md), [docs/UPSTREAM.md](docs/UPSTREAM.md) | friction met with Blood and its tools; what was reported upstream |
